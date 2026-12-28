@@ -163,6 +163,41 @@ priv fn hoisted_layout(root: str, o: Opts, rc: bnpm.npmrc.NpmRc) -> bool needs {
     v == "hoisted"
 }
 
+/// `patchedDependencies`: each matching package gets a real copy (never hard links into the
+/// store) with the patch applied, once per patch content.
+priv fn apply_patches(root: str, store: str, g: bnpm.install.Graph, dirs: Vec<str>, p: bnpm.lock.Project) needs { std.sys.Fs, std.sys.Stdio, bnpm.sys.Native } fails { CliError } {
+    for pd in p.patches {
+        let at = if pd.name.starts_with("@") { (pd.name[1..].find("@") ?? pd.name.len()) + 1 } else { pd.name.find("@") ?? pd.name.len() }
+        let name = if at < pd.name.len() { pd.name[0..at].clone() } else { pd.name.clone() }
+        let ver = if at < pd.name.len() { pd.name[at + 1..].clone() } else { "" }
+        let pfile = if pd.spec.starts_with("/") { pd.spec.clone() } else { "$root/${pd.spec}" }
+        let body = try { std.sys.Fs.read(pfile)? } catch { std.sys.IoError { .. } => fail CliError { what: "patch file ${pd.spec} for ${pd.name} not found" } }
+        let digest: Vec<u8> = Vec.filled(20, 0u8)
+        let _ = bnpm.sys.Native.sha1(body, mut digest)
+        let tag = std.enc.hex_str(digest)
+        let hit = false
+        for i in 0..g.nodes.len() {
+            let n = g.nodes[i]
+            if n.skip || n.name != name || (!ver.is_empty() && n.version != ver) { continue }
+            hit = true
+            let dir = dirs[i].clone()
+            if (read_text("$dir/.bnpm-patched") ?? "") == tag { continue }
+            let integ = try { bnpm.store.Integrity.parse(n.integrity)? } catch { bnpm.store.StoreError { what } => fail CliError { what } }
+            let src0 = bnpm.store.pkg_dir(store, integ.key())
+            let src = if bnpm.sys.Native.kind(src0) == 3 {
+                let buf: Vec<u8> = Vec.filled(4096, 0u8)
+                let k = bnpm.sys.Native.readlink(src0, mut buf)
+                if k > 0 { std.text.from_utf8_slice(buf[0..k.to_u64()]) ?? src0 } else { src0 }
+            } else { src0 }
+            let cmd = "rm -rf ${shq(dir)} && mkdir -p ${shq(dir)} && cp -R ${shq(src)}/. ${shq(dir)}/ && patch -p1 --forward --silent -d ${shq(dir)} -i ${shq(pfile)}"
+            let rc = bnpm.sys.Native.run(root, cmd, "")
+            if rc != 0 { fail CliError { what: "patch ${pd.spec} does not apply to ${n.key} (exit $rc)" } }
+            let _ = bnpm.sys.Native.write_file("$dir/.bnpm-patched", tag, 420)
+        }
+        if !hit { std.sys.Stdio.eprintln("warn: patch for ${pd.name} matched no installed package") }
+    }
+}
+
 priv fn yaml_unquote(v: str) -> str {
     let t = v.trim()
     if t.len() >= 2 && ((t.starts_with("'") && t.ends_with("'")) || (t.starts_with("\"") && t.ends_with("\""))) { return t[1..t.len() - 1].clone() }
@@ -520,7 +555,8 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
     let uses_next = false
     for n in g.nodes { if n.name == "next" { uses_next = true } }
     let gvs_env = std.sys.Env.var("BNPM_GLOBAL_STORE") ?? ""
-    let global = !o.local_store && !runs_scripts && gvs_env != "0" && (!uses_next || gvs_env == "1")
+    // patched packages are rewritten in place, so they never live in the shared store
+    let global = !o.local_store && !runs_scripts && project.patches.is_empty() && gvs_env != "0" && (!uses_next || gvs_env == "1")
     let local_names: Vec<str> = []
     let ls = if hoisted_layout(root, o, cfg.npmrc) {
         try { bnpm.link.link_hoisted(root, cfg.store, g)? } catch { bnpm.link.LinkError { what } => fail CliError { what } }
@@ -533,6 +569,7 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
         let (path, d) = ml
         link_locals("$root/$path", [d.clone()])?
     }
+    apply_patches(root, cfg.store, g, ls.dirs, project)?
     let t_linked = now()
     let scripts = run_scripts(root, g, ls.dirs, project, o)?
     let _ = try { std.sys.Fs.write_atomic(state_path, new_lock)? } catch { std.sys.IoError { .. } => () }

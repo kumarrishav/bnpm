@@ -275,6 +275,71 @@ priv fn cmd_pack(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Stdio, bnpm.sys.Nati
     0
 }
 
+// ------------------------------------------------------------------ patch / patch-commit
+
+/// `bnpm patch <pkg>[@version]`: a pristine copy of the installed package to edit.
+priv fn cmd_patch(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, bnpm.sys.Native } fails { CliError } {
+    if o.adds.is_empty() { fail CliError { what: "usage: bnpm patch <package>[@version]" } }
+    let root = project_root(o)?
+    let g = load_lock(root)?
+    let (name, ver) = split_add(o.adds[0])
+    let pick: Option<u64> = .None
+    for i in 0..g.nodes.len() {
+        let n = g.nodes[i]
+        if n.name == name && !n.skip && (ver == "latest" || ver.is_empty() || n.version == ver) && pick.is_none() { pick = .Some(i) }
+    }
+    let .Some(i) = pick else { fail CliError { what: "$name is not installed (run bnpm install first)" } }
+    let n = g.nodes[i]
+    let integ = try { bnpm.store.Integrity.parse(n.integrity)? } catch { bnpm.store.StoreError { what } => fail CliError { what } }
+    let src0 = bnpm.store.pkg_dir(store_root(), integ.key())
+    let src = if bnpm.sys.Native.kind(src0) == 3 {
+        let buf: Vec<u8> = Vec.filled(4096, 0u8)
+        let k = bnpm.sys.Native.readlink(src0, mut buf)
+        if k > 0 { std.text.from_utf8_slice(buf[0..k.to_u64()]) ?? src0 } else { src0 }
+    } else { src0 }
+    let tmp = std.sys.Env.var("TMPDIR") ?? "/tmp"
+    let dir = "${if tmp.ends_with("/") { tmp[0..tmp.len() - 1].clone() } else { tmp }}/bnpm-patch-${name.replace("/", "+")}@${n.version}"
+    let rc = bnpm.sys.Native.run(root, "rm -rf ${shq(dir)} && mkdir -p ${shq(dir)} && cp -R ${shq(src)}/. ${shq(dir)}/ && chmod -R u+w ${shq(dir)}", "")
+    if rc != 0 { fail CliError { what: "cannot copy ${n.key} to $dir" } }
+    let _ = bnpm.sys.Native.write_file("$dir/.bnpm-patch", "${n.name}@${n.version}\n$src\n", 420)
+    std.sys.Stdio.write_out("Edit ${n.name}@${n.version} in:\n  $dir\nthen run:\n  bnpm patch-commit ${shq(dir)}\n") ?? ()
+    0
+}
+
+/// `bnpm patch-commit <dir>`: the edits as patches/<pkg>@<version>.patch, recorded in
+/// package.json `patchedDependencies`, then reinstalled.
+priv fn cmd_patch_commit(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, bnpm.sys.Native } fails { CliError } {
+    if o.adds.is_empty() { fail CliError { what: "usage: bnpm patch-commit <edit-dir>" } }
+    let root = project_root(o)?
+    let dir = o.adds[0].clone()
+    let meta = read_text("$dir/.bnpm-patch") ?? fail CliError { what: "$dir was not made by bnpm patch" }
+    let lines = meta.split("\n")
+    if lines.len() < 2 { fail CliError { what: "$dir/.bnpm-patch is damaged" } }
+    let id = lines[0].clone()
+    let src = lines[1].clone()
+    let file = "patches/${id.replace("/", "__")}.patch"
+    let work = "$dir.diff"
+    let cmd = "rm -rf ${shq(work)} && mkdir -p ${shq(work)} && cp -R ${shq(src)}/. ${shq(work)}/a && cp -R ${shq(dir)}/. ${shq(work)}/b && rm -f ${shq(work)}/b/.bnpm-patch && mkdir -p ${shq("$root/patches")} && (cd ${shq(work)} && git diff --no-index --no-prefix --no-color a b > ${shq("$root/$file")}; test $$? -le 1) && rm -rf ${shq(work)}"
+    let rc = bnpm.sys.Native.run(root, cmd, "")
+    if rc != 0 { fail CliError { what: "cannot diff $dir (is git installed?)" } }
+    let pj = read_text("$root/package.json") ?? fail CliError { what: "no package.json" }
+    let entry = "${json_q(id)}: ${json_q(file)}"
+    let next = if pj.contains("\"patchedDependencies\"") {
+        if pj.contains(json_q(id)) { pj.clone() } else {
+            let at = (pj.find("\"patchedDependencies\"") ?? 0)
+            let brace = at + (pj[at..].find("{") ?? 0)
+            "${pj[0..brace + 1]}\n    $entry,${pj[brace + 1..]}"
+        }
+    } else {
+        let end = pj.rfind("}") ?? fail CliError { what: "package.json is not an object" }
+        let body = pj[0..end].trim_end().clone()
+        "$body,\n  \"patchedDependencies\": {\n    $entry\n  }\n}\n"
+    }
+    let _ = try { std.sys.Fs.write_atomic("$root/package.json", next)? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot write package.json" } }
+    std.sys.Stdio.write_out("Wrote $file and added it to patchedDependencies. Run bnpm install to apply.\n") ?? ()
+    0
+}
+
 // ------------------------------------------------------------------ publish
 
 /// `bnpm publish`: packs like `bnpm pack` and PUTs npm's publish document (manifest + dist +
@@ -867,6 +932,8 @@ priv fn dispatch(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, 
     if c == "audit" { return cmd_audit(o)? }
     if c == "pack" { return cmd_pack(o)? }
     if c == "publish" { return cmd_publish(o)? }
+    if c == "patch" { return cmd_patch(o)? }
+    if c == "patch-commit" { return cmd_patch_commit(o)? }
     if c == "outdated" { return cmd_outdated(o)? }
     if c == "init" { return cmd_init(o)? }
     if c == "store" { return cmd_store(o)? }

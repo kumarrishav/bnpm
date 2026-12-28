@@ -15,6 +15,9 @@ pub struct Project {
     /// Catalog entries (`catalog:` protocol), named `<catalog>:<package>`; the default
     /// catalog is `default`.
     pub catalog: Vec<bnpm.meta.Dep> = []
+    /// `patchedDependencies` (bun, top level; pnpm, under "pnpm"): "name@version" or "name"
+    /// -> patch file relative to the project.
+    pub patches: Vec<bnpm.meta.Dep> = []
     /// `workspaces` globs (array form or `{ packages: [...] }`).
     pub workspaces: Vec<str> = []
     pub bins: Vec<bnpm.meta.Dep> = []
@@ -78,6 +81,7 @@ pub fn read_project(text: str) -> Project fails { LockError } {
             else if f.key_eq("devDependencies") { str_map(f.value, mut p.dev_deps)? }
             else if f.key_eq("optionalDependencies") { str_map(f.value, mut p.optional_deps)? }
             else if f.key_eq("trustedDependencies") { str_list(f.value, mut p.trusted)? }
+            else if f.key_eq("patchedDependencies") { str_map(f.value, mut p.patches)? }
             else if f.key_eq("scripts") { str_map(f.value, mut p.scripts)? }
             else if f.key_eq("overrides") || f.key_eq("resolutions") { override_map(f.value, "", mut p.overrides)? }
             else if f.key_eq("catalog") { catalog_map(f.value, "default", mut p.catalog)? }
@@ -102,6 +106,7 @@ pub fn read_project(text: str) -> Project fails { LockError } {
             else if f.key_eq("bin") && f.value.kind()? == .Object { str_map(f.value, mut p.bins)? }
             else if f.key_eq("pnpm") && f.value.kind()? == .Object {
                 if f.value.opt_field("onlyBuiltDependencies")? is .Some(b) { str_list(b, mut p.trusted)? }
+                if f.value.opt_field("patchedDependencies")? is .Some(pd) { str_map(pd, mut p.patches)? }
                 if f.value.opt_field("overrides")? is .Some(ov) { override_map(ov, "", mut p.overrides)? }
             }
         }
@@ -119,6 +124,9 @@ pub fn spec_lines(p: Project, include_dev: bool) -> Vec<str> {
         for d in p.dev_deps { lines.push("dev ${d.name} ${d.spec}") }
     }
     for d in p.optional_deps { lines.push("optional ${d.name} ${d.spec}") }
+    // inputs that change the install without changing a dependency range
+    for d in p.overrides { lines.push("override ${d.name} ${d.spec}") }
+    for d in p.patches { lines.push("patch ${d.name} ${d.spec}") }
     lines.sort()
     lines
 }
