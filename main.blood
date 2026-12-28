@@ -163,6 +163,49 @@ priv fn hoisted_layout(root: str, o: Opts, rc: bnpm.npmrc.NpmRc) -> bool needs {
     v == "hoisted"
 }
 
+priv fn yaml_unquote(v: str) -> str {
+    let t = v.trim()
+    if t.len() >= 2 && ((t.starts_with("'") && t.ends_with("'")) || (t.starts_with("\"") && t.ends_with("\""))) { return t[1..t.len() - 1].clone() }
+    t.clone()
+}
+
+/// Catalog entries from package.json (bun) and pnpm-workspace.yaml (`catalog:` and named
+/// `catalogs:`), as `<catalog>:<package>` -> range.
+priv fn catalogs(root: str, p: bnpm.lock.Project) -> Vec<bnpm.meta.Dep> needs { std.sys.Fs } {
+    let out = p.catalog.clone()
+    let y = read_text("$root/pnpm-workspace.yaml") ?? return out
+    let section = ""
+    let named = ""
+    for raw in y.split("\n") {
+        if raw.trim().is_empty() || raw.trim().starts_with("#") { continue }
+        let indent: u64 = 0
+        while indent < raw.len() && raw.byte(indent) == ' ' { indent += 1 }
+        let t = raw.trim()
+        if indent == 0 {
+            section = if t == "catalog:" { "catalog" } else if t == "catalogs:" { "catalogs" } else { "" }
+            named = ""
+            continue
+        }
+        let key = ""
+        let val = ""
+        if t.ends_with(":") {
+            key = yaml_unquote(t[0..t.len() - 1].clone())
+        } else if t.contains(": ") {
+            let sep = t.find(": ") ?? 0
+            key = yaml_unquote(t[0..sep].clone())
+            val = yaml_unquote(t[sep + 2..].clone())
+        } else {
+            continue
+        }
+        if section == "catalog" && !val.is_empty() {
+            out.push(bnpm.meta.Dep { name: "default:$key", spec: val })
+        } else if section == "catalogs" {
+            if val.is_empty() { named = key } else if !named.is_empty() { out.push(bnpm.meta.Dep { name: "$named:$key", spec: val }) }
+        }
+    }
+    out
+}
+
 /// Minimum release age in ms: --minimum-release-age, BNPM_MINIMUM_RELEASE_AGE, or pnpm's
 /// `minimumReleaseAge` in pnpm-workspace.yaml (all in minutes).
 priv fn min_release_age_ms(root: str, o: Opts) -> i64 needs { std.sys.Fs, std.sys.Env } {
@@ -356,6 +399,7 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
         trace: std.sys.Env.var("BNPM_TRACE").is_some(),
         parallel_latest: (std.sys.Env.var("BNPM_PARALLEL_LATEST") ?? "1") != "0",
         min_age_ms: min_release_age_ms(root, o),
+        catalog: catalogs(root, project),
         registry: default_registry,
         store: store_root(),
         prefer_offline: o.prefer_offline,

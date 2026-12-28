@@ -109,6 +109,8 @@ pub struct Config {
     /// Request `/<name>/latest` alongside each full packument and resolve from it when it
     /// satisfies the range; the full document finishes in the background for the cache.
     pub parallel_latest: bool = true
+    /// Catalog entries `<catalog>:<package>` -> range, for `catalog:` specs.
+    pub catalog: Vec<bnpm.meta.Dep> = []
     /// Minimum release age in ms (0: off). Versions younger than this are never picked;
     /// metadata then comes from full packuments, which carry publish times.
     pub min_age_ms: i64 = 0
@@ -805,9 +807,43 @@ priv fn unsupported(spec: str) -> bool {
 
 priv fn process_want(mut e: Engine, w0: Want) needs { std.sys.Fs, bnpm.sys.Native } {
     let w = w0.clone()
+    if w.spec.starts_with("catalog:") {
+        let cat0 = w.spec[8..].trim().clone()
+        let cat = if cat0.is_empty() { "default" } else { cat0 }
+        let want = "$cat:${w.alias}"
+        let found = false
+        for c in e.cfg.catalog {
+            if c.name == want && !found {
+                let (real, spec) = split_alias(w.alias, c.spec)
+                w.name = real
+                w.spec = spec
+                found = true
+            }
+        }
+        if !found {
+            e.errors.push("${w.alias}: no catalog entry for it in catalog '$cat'")
+            return
+        }
+    }
+    // overrides: plain ones everywhere, then `parent>name` ones under that parent (they win)
+    let parent_name = if e.g.find(w.parent) is .Some(pi) { e.g.nodes[pi].name.clone() } else { "" }
     for ov in e.cfg.overrides {
         if ov.name == w.name && !ov.spec.starts_with("$") {
             let (real, spec) = split_alias(w.name, ov.spec)
+            w.name = real
+            w.spec = spec
+        }
+    }
+    for ov in e.cfg.overrides {
+        if !ov.name.contains(">") || ov.spec.starts_with("$") || parent_name.is_empty() { continue }
+        let gt = ov.name.find(">") ?? 0
+        let par0 = ov.name[0..gt].clone()
+        let child = ov.name[gt + 1..].clone()
+        // `parent@range>child`: the range part is not checked
+        let at = if par0.starts_with("@") { (par0[1..].find("@") ?? par0.len()) + 1 } else { par0.find("@") ?? par0.len() }
+        let par = if at < par0.len() { par0[0..at].clone() } else { par0 }
+        if par == parent_name && child == w0.name {
+            let (real, spec) = split_alias(w0.name, ov.spec)
             w.name = real
             w.spec = spec
         }

@@ -12,6 +12,9 @@ pub struct Project {
     pub trusted: Vec<str> = []
     pub scripts: Vec<bnpm.meta.Dep> = []
     pub overrides: Vec<bnpm.meta.Dep> = []
+    /// Catalog entries (`catalog:` protocol), named `<catalog>:<package>`; the default
+    /// catalog is `default`.
+    pub catalog: Vec<bnpm.meta.Dep> = []
     /// `workspaces` globs (array form or `{ packages: [...] }`).
     pub workspaces: Vec<str> = []
     pub bins: Vec<bnpm.meta.Dep> = []
@@ -37,6 +40,33 @@ priv fn str_list(c: std.json.Cursor, mut out: Vec<str>) fails { std.json.Bad } {
     }
 }
 
+/// npm/yarn/pnpm overrides as flat entries: `name` (everywhere) or `parent>name` (only under
+/// that parent). npm's nested objects (with "." for the parent itself) and yarn's `**/name`
+/// map onto these.
+priv fn override_map(c: std.json.Cursor, prefix: str, mut out: Vec<bnpm.meta.Dep>) fails { std.json.Bad } {
+    if c.kind()? != .Object { return }
+    let it = c
+    while it.next_field()? is .Some(f) {
+        let k0 = std.json.key_str(f.key_raw)?
+        let k = if k0.starts_with("**/") { k0[3..].clone() } else { k0.clone() }
+        let full = if prefix.is_empty() { k.clone() } else if k == "." { prefix.clone() } else { "$prefix>$k" }
+        let kind = f.value.kind()?
+        if kind == .Str {
+            out.push(bnpm.meta.Dep { name: full, spec: f.value.as_str()? })
+        } else if kind == .Object {
+            override_map(f.value, full, mut out)?
+        }
+    }
+}
+
+priv fn catalog_map(c: std.json.Cursor, cat: str, mut out: Vec<bnpm.meta.Dep>) fails { std.json.Bad } {
+    if c.kind()? != .Object { return }
+    let it = c
+    while it.next_field()? is .Some(f) {
+        if f.value.kind()? == .Str { out.push(bnpm.meta.Dep { name: "$cat:${std.json.key_str(f.key_raw)?}", spec: f.value.as_str()? }) }
+    }
+}
+
 pub fn read_project(text: str) -> Project fails { LockError } {
     try {
         let p = Project {}
@@ -49,17 +79,30 @@ pub fn read_project(text: str) -> Project fails { LockError } {
             else if f.key_eq("optionalDependencies") { str_map(f.value, mut p.optional_deps)? }
             else if f.key_eq("trustedDependencies") { str_list(f.value, mut p.trusted)? }
             else if f.key_eq("scripts") { str_map(f.value, mut p.scripts)? }
-            else if f.key_eq("overrides") || f.key_eq("resolutions") { str_map(f.value, mut p.overrides)? }
+            else if f.key_eq("overrides") || f.key_eq("resolutions") { override_map(f.value, "", mut p.overrides)? }
+            else if f.key_eq("catalog") { catalog_map(f.value, "default", mut p.catalog)? }
+            else if f.key_eq("catalogs") && f.value.kind()? == .Object {
+                let it = f.value
+                while it.next_field()? is .Some(c) { catalog_map(c.value, std.json.key_str(c.key_raw)?, mut p.catalog)? }
+            }
             else if f.key_eq("workspaces") {
                 if f.value.kind()? == .Array { str_list(f.value, mut p.workspaces)? }
                 else if f.value.kind()? == .Object {
                     if f.value.opt_field("packages")? is .Some(w) { str_list(w, mut p.workspaces)? }
+                    // bun: catalogs live under workspaces
+                    if f.value.opt_field("catalog")? is .Some(c) { catalog_map(c, "default", mut p.catalog)? }
+                    if f.value.opt_field("catalogs")? is .Some(cs) {
+                        if cs.kind()? == .Object {
+                            let it = cs
+                            while it.next_field()? is .Some(c) { catalog_map(c.value, std.json.key_str(c.key_raw)?, mut p.catalog)? }
+                        }
+                    }
                 }
             }
             else if f.key_eq("bin") && f.value.kind()? == .Object { str_map(f.value, mut p.bins)? }
             else if f.key_eq("pnpm") && f.value.kind()? == .Object {
                 if f.value.opt_field("onlyBuiltDependencies")? is .Some(b) { str_list(b, mut p.trusted)? }
-                if f.value.opt_field("overrides")? is .Some(ov) { str_map(ov, mut p.overrides)? }
+                if f.value.opt_field("overrides")? is .Some(ov) { override_map(ov, "", mut p.overrides)? }
             }
         }
         p
