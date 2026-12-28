@@ -24,4 +24,13 @@ pub shareable extern service Native {
     fn read_at(path: [u8], off: u64, mut out: [u8]) -> i64 = "bn_read_at";
     fn arch(mut out: [u8]) -> i32 = "bn_arch";
     fn libc(mut out: [u8]) -> i32 = "bn_libc";
+    fn gunzip(input: [u8], mut out: [u8]) -> i64 = "bn_gunzip";
+    fn gz_open() -> u64 = "bn_gz_open";
+    fn gz_close(h: u64) = "bn_gz_close";
+    fn gz_step(h: u64, input: [u8], mut out: [u8], mut state: [u64]) -> i64 = "bn_gz_step";
+    fn dir_open(path: [u8]) -> i32 = "bn_dir_open";
+    fn mkdirat(dfd: i32, rel: [u8]) -> i32 = "bn_mkdirat";
+    fn openat(dfd: i32, rel: [u8], mode: u32) -> i32 = "bn_openat";
+    fn write_fd(fd: i32, data: [u8]) -> i32 = "bn_write_fd";
+    fn close_fd(fd: i32) -> i32 = "bn_close_fd";
 }

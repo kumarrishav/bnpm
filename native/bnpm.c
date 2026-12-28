@@ -92,6 +92,7 @@ static int load_curl(void) { return 0; }
 
 typedef struct Req {
     uint64_t id;
+    uint32_t kind;
     CURL *easy;
     char *buf;
     size_t len, cap;
@@ -100,6 +101,7 @@ typedef struct Req {
 
 typedef struct Done {
     uint64_t id;
+    uint32_t kind;
     int64_t status; // HTTP status, or -(curl error code)
     char *buf;
     size_t len;
@@ -114,7 +116,12 @@ static struct {
     pthread_t thread;
     pthread_mutex_t mu;
     pthread_cond_t cv;
-    Req *pending;          // submitted, not yet added to multi
+    // FIFO queues. Metadata requests always go straight to libcurl; tarballs pass through a
+    // window so finished-but-unprocessed bodies can't pile up in memory (flow control).
+    Req *meta_head, *meta_tail;
+    Req *tar_head, *tar_tail;
+    uint64_t tar_active;   // tarballs in libcurl or finished but not yet taken
+    uint64_t tar_window;
     Done *done_head, *done_tail;
     Done *taken;           // completions handed to Blood, awaiting take
     uint64_t inflight;
@@ -126,6 +133,15 @@ static struct {
 static size_t on_body(char *data, size_t sz, size_t nm, void *ud) {
     Req *r = (Req *)ud;
     size_t n = sz * nm;
+    if (r->cap == 0) {
+        // size the buffer once from Content-Length when the server sends it
+        curl_off_t cl = -1;
+        curl_easy_getinfo(r->easy, CURLINFO_CONTENT_LENGTH_DOWNLOAD_T, &cl);
+        if (cl > 0 && cl < (curl_off_t)1 << 31) {
+            r->buf = malloc((size_t)cl + 1);
+            if (r->buf) r->cap = (size_t)cl + 1;
+        }
+    }
     if (r->len + n > r->cap) {
         size_t c = r->cap ? r->cap * 2 : 65536;
         while (c < r->len + n) c *= 2;
@@ -142,6 +158,7 @@ static size_t on_body(char *data, size_t sz, size_t nm, void *ud) {
 static void push_done(Req *r, int64_t status) {
     Done *d = calloc(1, sizeof(Done));
     d->id = r->id;
+    d->kind = r->kind;
     d->status = status;
     d->buf = r->buf;
     d->len = r->len;
@@ -158,13 +175,28 @@ static void *engine(void *arg) {
     (void)arg;
     for (;;) {
         pthread_mutex_lock(&G.mu);
-        Req *p = G.pending;
-        G.pending = NULL;
+        Req *p = G.meta_head;
+        G.meta_head = G.meta_tail = NULL;
+        Req *t = NULL, **tt = &t;
+        while (G.tar_head && G.tar_active < G.tar_window) {
+            Req *x = G.tar_head;
+            G.tar_head = x->next;
+            if (!G.tar_head) G.tar_tail = NULL;
+            x->next = NULL;
+            *tt = x;
+            tt = &x->next;
+            G.tar_active++;
+        }
         pthread_mutex_unlock(&G.mu);
         while (p) {
             Req *n = p->next;
             curl_multi_add_handle(G.multi, p->easy);
             p = n;
+        }
+        while (t) {
+            Req *n = t->next;
+            curl_multi_add_handle(G.multi, t->easy);
+            t = n;
         }
         int running = 0;
         curl_multi_perform(G.multi, &running);
@@ -238,7 +270,9 @@ static int engine_start(void) {
     curl_multi_setopt(G.multi, CURLMOPT_MAX_TOTAL_CONNECTIONS, (long)max_conns);
     curl_multi_setopt(G.multi, CURLMOPT_MAX_HOST_CONNECTIONS, (long)max_conns);
     curl_multi_setopt(G.multi, CURLMOPT_MAX_CONCURRENT_STREAMS, streams);
-    snprintf(G.user_agent, sizeof G.user_agent, "bnpm/0.1 (blood)");
+    snprintf(G.user_agent, sizeof G.user_agent, "bnpm/0.2 (blood)");
+    const char *ew = getenv("BNPM_TARBALL_WINDOW");
+    G.tar_window = (ew && atoi(ew) > 0) ? (uint64_t)atoi(ew) : 64;
     if (pthread_create(&G.thread, NULL, engine, NULL) != 0) return -2;
     pthread_detach(G.thread);
     G.started = 1;
@@ -255,6 +289,7 @@ int32_t bn_net_submit(uint64_t id, const uint8_t *url, size_t url_len, uint32_t 
     if (strncmp(u, "https://", 8) != 0) return -3; // https only
     Req *r = calloc(1, sizeof(Req));
     r->id = id;
+    r->kind = kind;
     CURL *e = curl_easy_init();
     r->easy = e;
     curl_easy_setopt(e, CURLOPT_URL, u);
@@ -284,8 +319,14 @@ int32_t bn_net_submit(uint64_t id, const uint8_t *url, size_t url_len, uint32_t 
     if (G.auth[0]) h = curl_slist_append(h, G.auth);
     if (h) curl_easy_setopt(e, CURLOPT_HTTPHEADER, h); // slist leaked per request: tiny, bounded by request count
     pthread_mutex_lock(&G.mu);
-    r->next = G.pending;
-    G.pending = r;
+    r->next = NULL;
+    if (kind == 1) {
+        if (G.tar_tail) G.tar_tail->next = r; else G.tar_head = r;
+        G.tar_tail = r;
+    } else {
+        if (G.meta_tail) G.meta_tail->next = r; else G.meta_head = r;
+        G.meta_tail = r;
+    }
     G.inflight++;
     pthread_mutex_unlock(&G.mu);
     curl_multi_wakeup(G.multi);
@@ -329,8 +370,11 @@ int32_t bn_net_take(uint64_t id, uint8_t *dst, size_t dst_len) {
     while (*pp && (*pp)->id != id) pp = &(*pp)->next;
     Done *d = *pp;
     if (d) *pp = d->next;
+    int freed_slot = d && d->kind == 1 && G.tar_active > 0;
+    if (freed_slot) G.tar_active--;
     pthread_mutex_unlock(&G.mu);
     if (!d) return -1;
+    if (freed_slot) curl_multi_wakeup(G.multi);
     int32_t rc = 0;
     if (dst_len != d->len) rc = -2;
     else if (d->len) memcpy(dst, d->buf, d->len);
@@ -710,3 +754,122 @@ int64_t bn_read_at(const uint8_t *path, size_t pn, uint64_t off, uint8_t *out, s
     close(fd);
     return (int64_t)got;
 }
+
+// ---------------------------------------------------------------- gzip
+
+#include <zlib.h>
+
+// Inflates a whole gzip member set into out (sized by the caller from the gzip trailer).
+// Returns bytes written, -1 on corrupt input, -2 when out is too small.
+int64_t bn_gunzip(const uint8_t *in, size_t in_len, uint8_t *out, size_t out_len) {
+    z_stream z;
+    memset(&z, 0, sizeof z);
+    if (inflateInit2(&z, 16 + MAX_WBITS) != Z_OK) return -1;
+    size_t done = 0;
+    const uint8_t *src = in;
+    size_t left = in_len;
+    for (;;) {
+        z.next_in = (Bytef *)src;
+        z.avail_in = (uInt)(left > 0x40000000 ? 0x40000000 : left);
+        z.next_out = out + done;
+        z.avail_out = (uInt)((out_len - done) > 0x40000000 ? 0x40000000 : (out_len - done));
+        size_t in_before = z.avail_in, out_before = z.avail_out;
+        int rc = inflate(&z, Z_NO_FLUSH);
+        src += in_before - z.avail_in;
+        left -= in_before - z.avail_in;
+        done += out_before - z.avail_out;
+        if (rc == Z_STREAM_END) {
+            // concatenated gzip members (allowed by the format)
+            if (left == 0) break;
+            inflateReset(&z);
+            continue;
+        }
+        if (rc == Z_BUF_ERROR && done == out_len) { inflateEnd(&z); return -2; }
+        if (rc != Z_OK) { inflateEnd(&z); return -1; }
+        if (left == 0 && z.avail_out != 0) { inflateEnd(&z); return -1; } // truncated
+    }
+    inflateEnd(&z);
+    return (int64_t)done;
+}
+
+// ---------------------------------------------------------------- streaming extraction
+//
+// Blood drives the stream: it feeds compressed bytes, receives decompressed chunks, runs them
+// through its validating tar reader and writes each file's bytes as they appear. Nothing here
+// decides paths or policy; these are the syscalls.
+
+// A gzip decoder handle (0 on failure).
+uint64_t bn_gz_open(void) {
+    z_stream *z = calloc(1, sizeof(z_stream));
+    if (!z) return 0;
+    if (inflateInit2(z, 16 + MAX_WBITS) != Z_OK) { free(z); return 0; }
+    return (uint64_t)(uintptr_t)z;
+}
+
+void bn_gz_close(uint64_t h) {
+    z_stream *z = (z_stream *)(uintptr_t)h;
+    if (!z) return;
+    inflateEnd(z);
+    free(z);
+}
+
+// Decompresses from in[state[0]..] into out. state[0] = input consumed so far (updated),
+// state[1] = 1 once the stream has ended. Returns bytes produced, or -1 on corrupt input.
+int64_t bn_gz_step(uint64_t h, const uint8_t *in, size_t in_len, uint8_t *out, size_t out_len, uint64_t *state, size_t st_len) {
+    z_stream *z = (z_stream *)(uintptr_t)h;
+    if (!z || st_len < 2) return -1;
+    size_t off = (size_t)state[0];
+    if (state[1]) return 0;
+    z->next_in = (Bytef *)(in + off);
+    z->avail_in = (uInt)(in_len - off);
+    z->next_out = out;
+    z->avail_out = (uInt)out_len;
+    int rc = inflate(z, Z_NO_FLUSH);
+    state[0] = (uint64_t)(in_len - z->avail_in);
+    int64_t produced = (int64_t)(out_len - z->avail_out);
+    if (rc == Z_STREAM_END) {
+        if (state[0] < in_len) inflateReset(z); // another gzip member follows
+        else state[1] = 1;
+        return produced;
+    }
+    if (rc == Z_OK || (rc == Z_BUF_ERROR && produced > 0)) return produced;
+    if (rc == Z_BUF_ERROR && z->avail_in == 0) return -1; // truncated
+    return -1;
+}
+
+// mkdir + open a directory fd (creating it). Returns fd or -errno.
+int32_t bn_dir_open(const uint8_t *path, size_t pn) {
+    char p[PATH_MAX];
+    if (cpath(p, path, pn)) return -EINVAL;
+    if (mkdir(p, 0755) != 0 && errno != EEXIST) return -errno;
+    int fd = open(p, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    return fd < 0 ? -errno : fd;
+}
+
+int32_t bn_mkdirat(int32_t dfd, const uint8_t *rel, size_t rn) {
+    char r[PATH_MAX];
+    if (cpath(r, rel, rn) || r[0] == '/') return EINVAL;
+    if (mkdirat(dfd, r, 0755) == 0 || errno == EEXIST) return 0;
+    return errno;
+}
+
+// Creates (or truncates: duplicate tar entries, last wins) a file below dfd without following
+// symlinks. Returns fd or -errno.
+int32_t bn_openat(int32_t dfd, const uint8_t *rel, size_t rn, uint32_t mode) {
+    char r[PATH_MAX];
+    if (cpath(r, rel, rn) || r[0] == '/') return -EINVAL;
+    int fd = openat(dfd, r, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, (mode_t)(mode & 0777));
+    return fd < 0 ? -errno : fd;
+}
+
+int32_t bn_write_fd(int32_t fd, const uint8_t *data, size_t n) {
+    while (n > 0) {
+        ssize_t w = write(fd, data, n);
+        if (w < 0) { if (errno == EINTR) continue; return errno; }
+        data += w;
+        n -= (size_t)w;
+    }
+    return 0;
+}
+
+int32_t bn_close_fd(int32_t fd) { return close(fd) == 0 ? 0 : errno; }

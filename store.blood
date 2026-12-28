@@ -126,85 +126,94 @@ pub fn add_tarball(root: str, key: str, integ: Integrity, tgz: [u8], bins: Vec<s
     if bnpm.sys.Native.kind(tmp) != 0 {
         let _ = try { std.sys.Fs.remove_tree(tmp)? } catch { std.sys.IoError { .. } => () }
     }
-    let tar_bytes: Vec<u8> = []
-    try {
-        let _ = std.compress.gzip.decompress_into(tgz, MAX_UNPACKED, mut tar_bytes)?
-    } catch {
-        _ => fail StoreError { what: "bad gzip" }
+    // Streaming: zlib inflates 256 KiB at a time, Blood's tar reader validates each entry,
+    // and file bytes go straight to their file as they arrive. Memory stays at the chunk
+    // size plus the compressed tarball, whatever the package's unpacked size.
+    let gz = bnpm.sys.Native.gz_open()
+    if gz == 0 { fail StoreError { what: "cannot start gzip decoder" } }
+    defer { bnpm.sys.Native.gz_close(gz) }
+    let dfd = bnpm.sys.Native.dir_open(tmp)
+    if dfd == -2 {
+        let _ = try { std.sys.Fs.make_dir_all("$root/tmp")? } catch { std.sys.IoError { .. } => () }
+        dfd = bnpm.sys.Native.dir_open(tmp)
     }
+    if dfd < 0 { fail StoreError { what: "cannot create $tmp (errno ${-dfd})" } }
+    defer { let _ = bnpm.sys.Native.close_fd(dfd) }
+    let fd: i32 = -1
+    defer { if fd >= 0 { let _ = bnpm.sys.Native.close_fd(fd) } }
+    let chunk: Vec<u8> = Vec.filled(262_144, 0u8)
+    let state: Vec<u64> = [0, 0]
+    let fed_all = false
     let r = tar.Reader.with_options(tar.Options.standard())
-    // Feed the reader in chunks so it never holds a second full copy of the archive.
-    let fed: u64 = 0
-    let chunk: u64 = 262_144
-    // One buffer and index for the whole package; the native writer only does syscalls.
-    let blob = std.bytes.Bytes.with_capacity(tar_bytes.len() + 65536)
-    let index: Vec<u64> = []
     let dirs: Set<str> = []
-    let cur_file = false
     let total: u64 = 0
+    let wrote_err: i32 = 0
     try {
         loop {
             match r.next()? {
                 .Entry { header } => {
                     let rel = strip_top(header.path)
-                    cur_file = header.kind == .Regular && !rel.is_empty()
-                    if (header.kind == .Directory || cur_file) && !rel.is_empty() {
+                    let is_file = header.kind == .Regular && !rel.is_empty()
+                    if (header.kind == .Directory || is_file) && !rel.is_empty() {
                         // parents first, each once
                         let i: u64 = 0
                         while i < rel.len() {
                             if rel.byte(i) == '/' {
                                 let d = rel[0..i].clone()
-                                if dirs.insert(d.clone()) {
-                                    let po = blob.len()
-                                    blob.push_str(d)
-                                    push6(mut index, 1, 493, po, blob.len() - po, 0, 0)
-                                }
+                                if dirs.insert(d.clone()) { let _ = bnpm.sys.Native.mkdirat(dfd, d) }
                             }
                             i += 1
                         }
                     }
                     if header.kind == .Directory && !rel.is_empty() && dirs.insert(rel.clone()) {
-                        let po = blob.len()
-                        blob.push_str(rel)
-                        push6(mut index, 1, 493, po, blob.len() - po, 0, 0)
+                        let _ = bnpm.sys.Native.mkdirat(dfd, rel)
                     }
-                    if cur_file {
-                        let po = blob.len()
-                        blob.push_str(rel)
-                        let m: u64 = if (header.mode & 73) != 0 { 493 } else { 420 }
-                        push6(mut index, 0, m, po, blob.len() - po, blob.len(), 0)
+                    if is_file {
+                        let m: u32 = if (header.mode & 73) != 0 { 493 } else { 420 }
+                        fd = bnpm.sys.Native.openat(dfd, rel, m)
+                        if fd < 0 {
+                            wrote_err = -fd
+                            fd = -1
+                            break
+                        }
                     }
                 }
                 .Data { at, len } => {
-                    if cur_file {
-                        blob.push_bytes(r.buffer()[at..at + len])
-                        let last = index.len() - 1
-                        index[last] = index[last] + len
+                    if fd >= 0 {
+                        let rc = bnpm.sys.Native.write_fd(fd, r.buffer()[at..at + len])
+                        if rc != 0 {
+                            wrote_err = rc
+                            break
+                        }
                         total += len
                     }
                 }
-                .EntryEnd => { cur_file = false }
+                .EntryEnd => {
+                    if fd >= 0 {
+                        let _ = bnpm.sys.Native.close_fd(fd)
+                        fd = -1
+                    }
+                }
                 .NeedMore => {
-                    if fed >= tar_bytes.len() { break }
-                    let end = std.num.min(fed + chunk, tar_bytes.len())
-                    r.push(tar_bytes[fed..end])
-                    fed = end
-                    if fed >= tar_bytes.len() { r.finish() }
+                    if fed_all { break }
+                    let produced = bnpm.sys.Native.gz_step(gz, tgz, mut chunk, mut state)
+                    if produced < 0 { fail StoreError { what: "bad gzip" } }
+                    if produced > 0 { r.push(chunk[0..produced.to_u64()]) }
+                    if state[1] == 1 {
+                        fed_all = true
+                        r.finish()
+                    } else if produced == 0 && state[0] >= tgz.len() {
+                        fail StoreError { what: "truncated gzip" }
+                    }
                 }
                 .End => break
             }
         }
     } catch {
+        StoreError { what } => fail StoreError { what }
         e => fail StoreError { what: "unsafe or bad tar: $e" }
     }
-    // the decompressed archive is no longer needed while the files are written
-    tar_bytes = []
-    let rc = bnpm.sys.Native.write_tree(tmp, blob, index)
-    if rc == 2 {
-        let _ = try { std.sys.Fs.make_dir_all("$root/tmp")? } catch { std.sys.IoError { .. } => () }
-        rc = bnpm.sys.Native.write_tree(tmp, blob, index)
-    }
-    if rc != 0 { fail StoreError { what: "write $tmp (errno ${rc & 4294967295}, entry ${rc >> 32})" } }
+    if wrote_err != 0 { fail StoreError { what: "write into $tmp failed (errno $wrote_err)" } }
     for b in bins {
         let p = std.path.normalize("$tmp/$b")
         if p.starts_with("$tmp/") { let _ = bnpm.sys.Native.chmod(p, 493) }
