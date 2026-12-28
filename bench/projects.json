@@ -1,0 +1,12 @@
+[
+  { "id": "small", "name": "Vite React", "file": "results-small.json", "blurb": "A fresh Vite + React + TypeScript app from create-vite (react-ts template)." },
+  { "id": "mid", "name": "Next.js 15", "file": "results-mid.json", "blurb": "A fresh Next.js 15 app from create-next-app: TypeScript, ESLint, Tailwind CSS, App Router." },
+  { "id": "large", "name": "NestJS", "file": "results-fixture.json", "blurb": "A fresh NestJS 11 API from the Nest CLI: Express, Jest, ESLint, Prettier, TypeScript." },
+  { "id": "astro", "name": "Astro", "file": "results-x-astro.json", "blurb": "A fresh Astro site from create-astro (minimal template). New project: 3 rounds." },
+  { "id": "svelte", "name": "SvelteKit", "file": "results-x-svelte.json", "blurb": "A fresh SvelteKit app from sv create (minimal, TypeScript). Its own prepare script (svelte-kit sync) runs on every install, for every tool. New project: 3 rounds." },
+  { "id": "angular", "name": "Angular", "file": "results-x-angular.json", "blurb": "A fresh Angular 20 app from ng new (defaults). New project: 3 rounds." },
+  { "id": "vue", "name": "Vue", "file": "results-x-vue.json", "blurb": "A fresh Vue 3 app from create-vue: TypeScript, Router, Pinia, Vitest, ESLint. New project: 3 rounds." },
+  { "id": "rr", "name": "React Router", "file": "results-x-rr.json", "blurb": "A fresh React Router 7 framework app from create-react-router. New project: 3 rounds." },
+  { "id": "docusaurus", "name": "Docusaurus", "file": "results-x-docusaurus.json", "blurb": "A fresh Docusaurus site (classic template, TypeScript): about 1,200 packages. New project: 3 rounds." },
+  { "id": "expo", "name": "Expo", "file": "results-x-expoapp.json", "blurb": "A fresh Expo (React Native) app, blank TypeScript template. New project: 3 rounds." }
+]

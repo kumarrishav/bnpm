@@ -1,0 +1,248 @@
+<title>bnpm Benchmark Report</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700&display=swap">
+<style>
+/* Layout: an engineering benchmark report. One reading column; a scenario-by-size verdict grid up top;
+   a size switcher over per-size charts and tables; tables scroll inside their own boxes. */
+:root {
+  --bg: #f6f7f5; --panel: #ffffff; --fg: #15171a; --muted: #5a6067; --line: #dde2df;
+  --accent: #2a78d6; --accent-soft: #dce8f7; --other: #aab1b7; --good: #1c7a48; --good-soft: #e1f2e8; --warn: #95600a; --warn-soft: #f7ecd9;
+  --display: "Bricolage Grotesque", "IBM Plex Sans", system-ui, sans-serif;
+  --body: "IBM Plex Sans", system-ui, -apple-system, sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #111315; --panel: #191c1f; --fg: #eceeea; --muted: #a3aaaf; --line: #2b3034;
+  --accent: #3987e5; --accent-soft: #1b3150; --other: #5c646b; --good: #4cc38a; --good-soft: #15301f; --warn: #e0a640; --warn-soft: #33270f; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #111315; --panel: #191c1f; --fg: #eceeea; --muted: #a3aaaf; --line: #2b3034;
+  --accent: #3987e5; --accent-soft: #1b3150; --other: #5c646b; --good: #4cc38a; --good-soft: #15301f; --warn: #e0a640; --warn-soft: #33270f; color-scheme: dark }
+body { background: var(--bg); color: var(--fg); font: 15px/1.6 var(--body); }
+.wrap { max-width: 1040px; margin: 0 auto; padding-block: 40px 72px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  display: grid; gap: 44px; }
+h1, h2, h3, h4 { font-family: var(--display); text-wrap: balance; margin: 0; line-height: 1.15; }
+h1 { font-size: clamp(30px, 5vw, 46px); letter-spacing: -0.01em; }
+h2 { font-size: 25px; }
+h3 { font-size: 20px; }
+h4 { font-size: 15.5px; }
+h4.sub { margin-top: 10px; }
+p { margin: 0; max-width: 70ch; }
+.eyebrow { font: 500 12px/1 var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+header { display: grid; gap: 14px; }
+.lede { font-size: 17px; color: var(--muted); }
+section { display: grid; gap: 14px; min-width: 0; }
+.desc { color: var(--muted); font-size: 13.5px; }
+.note { font-size: 13.5px; background: var(--warn-soft); border-radius: 6px; padding: 8px 12px; margin-top: 6px; max-width: none; }
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 12px; }
+.kpi { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 16px; display: grid; gap: 4px; align-content: start; }
+.kpi b { font: 600 30px/1.1 var(--display); color: var(--accent); }
+.kpi .k-label { font: 500 11.5px var(--mono); letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }
+.kpi span:last-child { color: var(--muted); font-size: 13px; }
+.tablebox { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+table { border-collapse: collapse; width: 100%; font-size: 13.5px; font-variant-numeric: tabular-nums; }
+th, td { padding: 9px 12px; text-align: right; border-bottom: 1px solid var(--line); white-space: nowrap; }
+thead th { font: 500 11.5px var(--mono); letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }
+th.l, tbody th { text-align: left; }
+tbody th { font-weight: 500; }
+tr:last-child th, tr:last-child td { border-bottom: 0; }
+tr.me th, tr.me td { background: var(--accent-soft); }
+.verdict td, .verdict th { white-space: normal; vertical-align: top; }
+.verdict tbody th { min-width: 150px; }
+.verdict tbody th span { display: block; color: var(--muted); font-weight: 400; font-size: 12px; }
+.verdict td { text-align: left; min-width: 160px; }
+.verdict td b { font: 600 15px var(--mono); display: block; }
+.verdict td span { font-size: 12px; color: var(--muted); }
+.verdict td.win { background: var(--good-soft); }
+.verdict td.win b { color: var(--good); }
+.verdict td.lose { background: var(--warn-soft); }
+.verdict td.lose b { color: var(--warn); }
+.switch { display: flex; gap: 6px; flex-wrap: wrap; }
+.switch button { font: 500 14px var(--body); color: var(--fg); background: var(--panel); border: 1px solid var(--line); border-radius: 999px; padding: 6px 16px; cursor: pointer; }
+.switch button[aria-pressed="true"] { background: var(--fg); color: var(--bg); border-color: var(--fg); }
+.panel { gap: 14px; }
+.panel-head { display: grid; gap: 4px; }
+.grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr)); gap: 26px 32px; }
+.scen { display: grid; gap: 6px; min-width: 0; }
+.bars { display: grid; gap: 5px; margin-top: 2px; }
+.bar-row { display: grid; grid-template-columns: 138px minmax(0, 1fr) 96px; align-items: center; gap: 10px; font-size: 13px; }
+.bar-row .who { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bar-row.me .who { color: var(--fg); font-weight: 600; }
+.track { height: 13px; display: block; }
+.fill { display: block; height: 100%; background: var(--other); border-radius: 0 4px 4px 0; }
+.me .fill { background: var(--accent); }
+.val { font: 500 13px var(--mono); font-variant-numeric: tabular-nums; text-align: right; display: flex; justify-content: flex-end; gap: 6px; align-items: baseline; }
+.val small { color: var(--muted); font-size: 11px; font-weight: 400; }
+.matrix td:not(:first-child), .matrix th:not(:first-child) { text-align: center; }
+.matrix td:first-child { text-align: left; white-space: normal; min-width: 240px; }
+.cmds td { text-align: left !important; white-space: normal; }
+.matrix tr.group td { font: 600 12px var(--mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); background: var(--bg); }
+.yes { color: var(--good); font-weight: 600; }
+.part { color: var(--warn); font-weight: 600; }
+.no { color: var(--muted); }
+ul.notes { margin: 0; padding-left: 20px; display: grid; gap: 8px; max-width: 74ch; }
+.mono { font-family: var(--mono); font-size: 0.92em; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (max-width: 520px) { .bar-row { grid-template-columns: 104px minmax(0, 1fr) 84px; } }
+</style>
+
+<div class="wrap">
+<header>
+  <span class="eyebrow">Benchmark · {{PLATFORM}} · December 2026</span>
+  <h1>bnpm: the Node package manager written in Blood</h1>
+  <p class="lede">bnpm installs npm packages with pnpm-style isolation, SHA-512 integrity checks and blocked dependency scripts. Measured against pnpm 12, Bun, Aube and npm on three real projects and five install scenarios, it was the fastest in {{WINS}} cases.</p>
+</header>
+
+<div class="kpis">{{KPIS}}</div>
+
+<section>
+  <h2>Who is fastest, scenario by size</h2>
+  <p class="desc">Each cell shows bnpm's median time. Green: bnpm was fastest, with its lead over the next tool. Amber: another tool was faster, and which one.</p>
+  <div class="tablebox"><table class="verdict">
+    <thead><tr><th scope="col" class="l">Scenario</th><th scope="col" class="l">Small (≈10 packages)</th><th scope="col" class="l">Mid (≈250)</th><th scope="col" class="l">Large (≈700)</th></tr></thead>
+    <tbody>{{GRID}}</tbody>
+  </table></div>
+</section>
+
+<section>
+  <h2>Results by project size</h2>
+  <div class="switch" role="group" aria-label="Project size">
+    <button type="button" data-show="small" aria-pressed="false">Small</button>
+    <button type="button" data-show="mid" aria-pressed="false">Mid</button>
+    <button type="button" data-show="large" aria-pressed="true">Large</button>
+  </div>
+  {{PANELS}}
+  <p class="desc">Bars are sorted fastest first; hover one to see all three runs. "Package bytes" and "Files" count every package the project can reach, following symlinks, so layouts compare fairly. "node_modules on disk" is <span class="mono">du</span> of the folder itself: global-store layouts keep only symlinks there, and copy-on-write clones share blocks with the store. Peak memory is the maximum resident set during the warm-with-lockfile install.</p>
+</section>
+
+<!-- JOURNEY -->
+<section>
+  <h2>How bnpm got here</h2>
+  <p class="desc">bnpm on the large project: its first working build against the final one, each measured on this Mac. Each change came from a measurement.</p>
+  <div class="tablebox"><table>
+    <thead><tr><th scope="col" class="l">Scenario</th><th scope="col">First build</th><th scope="col">Final</th><th scope="col">Speedup</th></tr></thead>
+    <tbody>{{JOURNEY}}</tbody>
+  </table></div>
+  <ul class="notes">
+    <li><b>Global virtual store.</b> Profiling showed the warm path was bounded by APFS cloning 29,000 files (0.8 s). Bun's own docs report its isolated linker spending 95% of its time in <span class="mono">clonefileat</span>. bnpm now keeps each package's linked directory once, keyed by a hash of its whole resolved dependency closure (cycles hashed per strongly connected component), and a warm install only creates symlinks.</li>
+    <li><b>Move, don't copy.</b> On a cold install the freshly unpacked directory is renamed into its store entry: one O(1) syscall instead of cloning every file.</li>
+    <li><b>Pipelined unpack.</b> Kernel time, not Blood code, dominated unpacking (1.8 s user against 6.1 s system). After resolution, every remaining tarball goes to one work-stealing pass where each worker takes whichever download finishes next and publishes that package's store entry immediately, so linking overlaps the network too.</li>
+    <li><b>Streaming extraction.</b> Each tarball is checked against its SHA-512 first, then inflated 256 KiB at a time with the system zlib, run through Blood's validating tar reader, and written file by file as bytes arrive. Peak memory on the large project fell from about 0.95 GB to about 0.22 GB, and on Linux kernel time halved with it.</li>
+    <li><b>Resolver decoupled from extraction.</b> Profiling showed the resolver stalling behind disk writes: six packages took over a second to resolve. Now extraction workers pull finished downloads straight from the network engine (each request carries its job description), the resolver only ever waits on metadata, and workers start with the first tarball request, so a warm install never starts them. Small cold installs went from about 1.5 s to about 0.84 s.</li>
+    <li><b>Adaptive flow control.</b> While the resolver still needs metadata, tarballs get a small download window so they don't crowd out its requests; once resolution is sealed the window opens to 64. Large-project resolution finished about 1 s sooner.</li>
+    <li><b>Measured and rejected:</b> HTTP/1.1 for tarballs (64 TLS handshakes doubled mid-size cold installs), HTTP/2 stream priorities (the registry's CDN ignores them), speculative metadata prefetch (resolution is limited by metadata volume, not round trips), and libdeflate (zlib already inflates at 560 MB/s, so at most about 0.1 s to gain while giving up streaming).</li>
+    <li><b>Compact metadata cache.</b> Packuments such as react's run to several MB of JSON. bnpm caches an index of version offsets and decodes a version's JSON only when resolution picks it.</li>
+    <li><b>Instant repeat installs.</b> node_modules records the lockfile it was built from; an unchanged project returns before touching the store or the network.</li>
+  </ul>
+</section>
+<!-- /JOURNEY -->
+
+<section>
+  <h2>Commands: pnpm, Bun and bnpm</h2>
+  <p class="desc">Each task with its command in each tool. bnpm's commands were run end to end on a sample project and a three-package monorepo.</p>
+  <div class="tablebox"><table class="matrix cmds">
+    <thead><tr><th scope="col" class="l">Task</th><th scope="col">pnpm</th><th scope="col">Bun</th><th scope="col">bnpm</th></tr></thead>
+    <tbody>
+      <tr><td>Install everything</td><td><span class="mono">pnpm install</span></td><td><span class="mono">bun install</span></td><td><span class="mono">bnpm install (i)</span></td></tr>
+      <tr><td>CI install, lockfile must match</td><td><span class="mono">pnpm install --frozen-lockfile</span></td><td><span class="mono">bun ci</span></td><td><span class="mono">bnpm ci</span></td></tr>
+      <tr><td>Add a dependency (-D for dev)</td><td><span class="mono">pnpm add</span></td><td><span class="mono">bun add</span></td><td><span class="mono">bnpm add</span></td></tr>
+      <tr><td>Remove a dependency</td><td><span class="mono">pnpm remove</span></td><td><span class="mono">bun remove</span></td><td><span class="mono">bnpm remove (rm)</span></td></tr>
+      <tr><td>Update within ranges / to latest</td><td><span class="mono">pnpm update [--latest]</span></td><td><span class="mono">bun update [--latest]</span></td><td><span class="mono">bnpm update (up) [--latest]</span></td></tr>
+      <tr><td>Show outdated dependencies</td><td><span class="mono">pnpm outdated</span></td><td><span class="mono">bun outdated</span></td><td><span class="mono">bnpm outdated</span></td></tr>
+      <tr><td>Why is a package installed</td><td><span class="mono">pnpm why</span></td><td><span class="mono">bun why</span></td><td><span class="mono">bnpm why</span></td></tr>
+      <tr><td>List installed dependencies</td><td><span class="mono">pnpm list [--depth]</span></td><td><span class="mono">bun pm ls</span></td><td><span class="mono">bnpm list (ls) [--depth]</span></td></tr>
+      <tr><td>Run a script (also bare)</td><td><span class="mono">pnpm run / pnpm &lt;script&gt;</span></td><td><span class="mono">bun run / bun &lt;script&gt;</span></td><td><span class="mono">bnpm run / bnpm &lt;script&gt;</span></td></tr>
+      <tr><td>Run a local binary</td><td><span class="mono">pnpm exec</span></td><td><span class="mono">bunx (local)</span></td><td><span class="mono">bnpm exec</span></td></tr>
+      <tr><td>Run a package without adding it</td><td><span class="mono">pnpm dlx</span></td><td><span class="mono">bunx</span></td><td><span class="mono">bnpm dlx (x, bnpx)</span></td></tr>
+      <tr><td>Create package.json</td><td><span class="mono">pnpm init</span></td><td><span class="mono">bun init</span></td><td><span class="mono">bnpm init</span></td></tr>
+      <tr><td>Store / cache maintenance</td><td><span class="mono">pnpm store path|prune</span></td><td><span class="mono">bun pm cache [rm]</span></td><td><span class="mono">bnpm store path|prune, bnpm cache clean</span></td></tr>
+      <tr><td>Workspace filters, recursive runs</td><td><span class="mono">pnpm -r, --filter</span></td><td><span class="mono">bun --filter</span></td><td><span class="mono">bnpm -r, --filter &lt;sel&gt; (name, glob, ./path, name..., ...name, !sel)</span></td></tr>
+      <tr><td>Security audit</td><td><span class="mono">pnpm audit</span></td><td><span class="mono">bun audit</span></td><td><span class="mono">bnpm audit [--json] [--audit-level]</span></td></tr>
+      <tr><td>Pack a tarball</td><td><span class="mono">pnpm pack</span></td><td><span class="mono">bun pm pack</span></td><td><span class="mono">bnpm pack [--dry-run]</span></td></tr>
+      <tr><td>Publish</td><td><span class="mono">pnpm publish</span></td><td><span class="mono">bun publish</span></td><td><span class="mono">bnpm publish [--tag] [--access] [--dry-run]</span></td></tr>
+      <tr><td>Patch a dependency</td><td><span class="mono">pnpm patch / patch-commit</span></td><td><span class="mono">bun patch</span></td><td><span class="mono">bnpm patch / patch-commit</span></td></tr>
+      <tr><td>Link a local package</td><td><span class="mono">pnpm link</span></td><td><span class="mono">bun link</span></td><td><span class="mono">bnpm link [&lt;dir&gt;|&lt;name&gt;]</span></td></tr>
+      <tr><td>Print node_modules / bin paths</td><td><span class="mono">pnpm root, pnpm bin</span></td><td><span class="mono">bun pm bin</span></td><td><span class="mono">bnpm root, bnpm bin</span></td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section>
+  <h2>Feature and security parity</h2>
+  <p class="desc">Only behavior bnpm implements and was tested here is marked Yes. Partial support is amber.</p>
+  <div class="tablebox"><table class="matrix">
+    <thead><tr><th scope="col" class="l">Capability</th><th scope="col">bnpm</th><th scope="col">pnpm 12</th><th scope="col">Bun</th><th scope="col">npm</th></tr></thead>
+    <tbody>
+      <tr class="group"><td colspan="5">Resolution and layout</td></tr>
+      <tr><td>dependencies, devDependencies, optionalDependencies</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td></tr>
+      <tr><td>npm semver: ^ ~ x-ranges, ||, hyphen ranges, prerelease rules, dist-tags</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td></tr>
+      <tr><td>npm: aliases</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td></tr>
+      <tr><td>Peer dependencies (auto-installed, optional peers)</td><td class="part">No per-peer variants</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td></tr>
+      <tr><td>os / cpu / libc filtering of platform packages</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td></tr>
+      <tr><td>overrides / resolutions / pnpm.overrides</td><td class="yes">Yes, including parent&gt;child and npm nested overrides</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td></tr>
+      <tr><td>Workspaces (package.json workspaces, pnpm-workspace.yaml, workspace: protocol)</td><td class="yes">Yes, with -r / --filter</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td></tr>
+      <tr><td>link: and file: directory dependencies</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td></tr>
+      <tr><td>git (GitHub, GitLab), tarball-URL and file: tarball dependencies</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td></tr>
+      <tr><td>Lockfile, frozen lockfile, locked versions kept on re-resolve</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td></tr>
+      <tr><td>Lockfile records every os/cpu/libc variant (one lockfile for every platform)</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td></tr>
+      <tr><td>.npmrc: registry, scoped registries, per-registry auth tokens, ${ENV} expansion</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td></tr>
+      <tr><td>Isolated node_modules (no phantom dependencies)</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="part">Opt-in</td><td class="no">No</td></tr>
+      <tr><td>Global virtual store</td><td class="yes">Default</td><td class="part">Opt-in</td><td class="part">Opt-in</td><td class="no">No</td></tr>
+      <tr><td>Hoisted (flat) layout</td><td class="yes">--linker hoisted / node-linker=hoisted (same placement as npm)</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td></tr>
+      <tr><td>bin links</td><td class="yes">Root, members, and dependencies' own bins for their scripts</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td></tr>
+      <tr><td>Patches, catalogs</td><td class="yes">Yes (patch / patch-commit, catalog:)</td><td class="yes">Yes</td><td class="part">Patches</td><td class="no">No</td></tr>
+      <tr class="group"><td colspan="5">Security</td></tr>
+      <tr><td>HTTPS only, TLS from an audited system library</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td></tr>
+      <tr><td>SHA-512 integrity verified before unpacking</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td></tr>
+      <tr><td>Tar entries with .., absolute paths or link escapes refused</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td></tr>
+      <tr><td>Dependency lifecycle scripts blocked unless trusted</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="no">No</td></tr>
+      <tr><td>Projects running trusted scripts kept out of the shared store</td><td class="yes">Yes</td><td class="part">n/a by default</td><td class="yes">Yes</td><td class="no">n/a</td></tr>
+      <tr><td>Atomic store writes (temp folder, then rename)</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td></tr>
+      <tr><td>Audit, minimum release age, provenance</td><td class="part">Audit and minimum release age; no provenance</td><td class="yes">Yes</td><td class="part">Audit</td><td class="yes">Yes</td></tr>
+      <tr><td>Release-trust check that blocks a suspicious new release (Aube does this by default)</td><td class="no">No</td><td class="part">Opt-in</td><td class="no">No</td><td class="no">No</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section>
+  <h2>How bnpm is built</h2>
+  <ul class="notes">
+    <li><b>Blood makes every decision</b> (about 3,300 lines): npm semver, packument scanning and the compact cache, the pipelined resolver, integrity checks, gzip and tar parsing with path validation, the content-addressed store, the global virtual store with SCC closure hashing, the linker, the lockfile and the CLI.</li>
+    <li><b>One C file</b> (about 950 lines, no policy) binds what Blood does not ship in audited or fast form: libcurl for HTTP/2 and TLS on a background thread, CommonCrypto or OpenSSL SHA-512, zlib inflate, and the <span class="mono">clonefile</span>/reflink, <span class="mono">openat</span>, <span class="mono">symlink</span> and <span class="mono">posix_spawn</span> syscalls. Blood's own TLS and crypto are documented as unaudited, so using them would have traded away security.</li>
+    <li><b>Tested:</b> 15 Blood tests cover node-semver behavior, metadata decoding and the cache format, plus security regressions: a tampered tarball fails with <span class="mono">integrity mismatch</span>, and tarballs with <span class="mono">../</span> or absolute paths are refused with nothing written outside the store. Installs were checked by running Next.js, webpack, Babel, Express, tsc, Jest, Vite, ESLint, Tailwind and esbuild from the result.</li>
+  </ul>
+</section>
+
+<section>
+  <h2>Method and caveats</h2>
+  <ul class="notes">
+    <!-- PLATFORM_NOTES -->
+    <!-- MAC_NOTE --><li><b>Setup:</b> Apple Silicon Mac, macOS 26.4, APFS, Node 24.13, a home internet connection to the public npm registry. Every tool runs with its own empty HOME, so caches, stores and metadata never leak between tools, and "cold" really is cold. Lockfiles are each tool's own, made by a warm-up install. Each number is the median of 3 runs.</li><!-- /MAC_NOTE -->
+    <!-- MAC_NOTE --><li><b>Cold installs are bound by the network.</b> They download 1–125 MB, and run-to-run variance of a second or more is normal on the large project; hover a bar to see every run. Runs are <b>round-robin</b>: within each scenario, run 1 executes every tool, then run 2 in rotated order, then run 3, so network drift hits every tool equally. Before each measured warm run every tool gets an unmeasured warm-up install moments earlier, so no tool's cached metadata is ever stale. Each cell is the median of 3 runs.</li><!-- /MAC_NOTE -->
+
+    <li><b>Global stores:</b> bnpm uses one by default. The "Bun · global store" row runs <span class="mono">--linker isolated</span> with <span class="mono">BUN_INSTALL_GLOBAL_STORE=1</span>, and "pnpm · global store" sets <span class="mono">virtualStoreType: global</span>; both are off by default in those tools. Like Bun's, bnpm's store entries cannot see undeclared dependencies through a hoisting fallback.</li>
+    <li><b>Scripts differ by default.</b> npm runs all dependency scripts, and Bun runs those on its built-in trusted list (esbuild is on it); pnpm, Aube and bnpm skip untrusted ones. pnpm ran with <span class="mono">strictDepBuilds: false</span> so skipping is not reported as a failure.</li>
+    <li><b>Metadata freshness:</b> bnpm, like Bun, reuses cached registry metadata for 5 minutes, the registry's own max-age. The warm scenarios run within that window for every tool.</li>
+    <li><b>bnpm is pre-alpha</b>, built on Blood v0.0.25, itself pre-alpha, and tested on macOS (arm64) and Linux (arm64 and x86-64). The parity table lists what it does not do yet. Treat it as a fast, secure core, not yet a drop-in replacement for pnpm or Bun.</li>
+  </ul>
+</section>
+</div>
+
+<script>
+(function () {
+  const btns = document.querySelectorAll('.switch button');
+  const panels = document.querySelectorAll('.panel');
+  function show(id) {
+    if (!document.getElementById('size-' + id)) id = 'large';
+    panels.forEach((p) => { p.hidden = p.dataset.size !== id; });
+    btns.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.show === id)));
+  }
+  btns.forEach((b) => b.addEventListener('click', () => {
+    show(b.dataset.show);
+    try { history.replaceState(null, '', '#size-' + b.dataset.show); } catch (e) {}
+  }));
+  const h = (location.hash || '').replace('#size-', '');
+  show(h || 'large');
+})();
+</script>

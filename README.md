@@ -18,8 +18,9 @@ Done in 18ms
 - **Fast warm installs.** Fastest in every warm and no-op scenario we measured, usually by
   several times. One exception: on Next.js, Bun's opt-in global store is faster, and it
   fails Next.js 16 builds.
-- **Competitive cold installs.** On cold installs bnpm is within about 100 ms of Bun, the
-  fastest other tool, and ahead on some projects. See [benchmarks](docs/benchmarks.md).
+- **Competitive cold installs.** Cold installs are close to Bun, the fastest other tool:
+  bnpm leads on six of the ten projects without a lockfile, and its losses are mostly under
+  100 ms. See [benchmarks](docs/benchmarks.md).
 - **Secure by default.** HTTPS only. SHA-512 integrity is checked before anything is
   unpacked. Path-traversing tar entries are refused. Dependency lifecycle scripts run only
   for packages you trust. Registry tokens are sent only to their own registry.
@@ -41,10 +42,10 @@ to your `PATH`. Platforms:
 | Platform | Binary | Runtime needs |
 |---|---|---|
 | macOS arm64 (Apple Silicon) | `bnpm-macos-arm64` | nothing extra (uses the system libcurl) |
-| Linux x86-64 (glibc) | `bnpm-linux-x64` | `libcurl4`, `libssl3`, `zlib` (installed on most distributions) |
-| Linux arm64 (glibc) | `bnpm-linux-arm64` | `libcurl4`, `libssl3`, `zlib` |
+| Linux x86-64 | `bnpm-linux-x64` | glibc 2.38+ (Ubuntu 24.04+, Debian 13, Fedora 39+), `libcurl4`, `libssl3`, `zlib` |
+| Linux arm64 | `bnpm-linux-arm64` | glibc 2.38+, `libcurl4`, `libssl3`, `zlib` |
 
-Node.js is needed only to run your project, not bnpm itself.
+Node.js is needed only to run your project, not bnpm itself. On older Linux distributions, build from source.
 
 ### Build from source
 
@@ -84,7 +85,21 @@ These were measured on AWS EC2 m7i-flex.large (2 vCPU, Ubuntu 24.04) with ten fr
 scaffolded projects. The tools were run in turns, with medians over 3–5 rounds. Times are
 in milliseconds.
 
-BENCH_SUMMARY
+bnpm was fastest in **34 of 50** cells. Each cell shows bnpm against the fastest of Bun, pnpm, Aube and npm, with the winner in bold.
+
+| Project | Packages | Cold | Cold + lockfile | Warm | Warm + lockfile | No-op |
+|---|---|---|---|---|---|---|
+| Vite React | 173 | **718** vs 779 (Bun) | 350 vs **293** (Bun global store) | **13** vs 40 (Bun global store) | **12** vs 13 (Bun global store) | **4** vs 7 (Bun) |
+| Next.js 15 | 331 | **1,938** vs 2,093 (Bun global store) | 1,923 vs **1,673** (Bun) | 139 vs **117** (Bun global store) | 138 vs **75** (Bun global store) | **5** vs 6 (Aube) |
+| NestJS | 636 | 1,816 vs **1,705** (Bun) | 1,216 vs **1,158** (Bun) | **28** vs 71 (Bun global store) | **27** vs 37 (Bun global store) | **5** vs 12 (Bun) |
+| Astro | 188 | 805 vs **738** (Bun) | 615 vs **548** (Bun) | **14** vs 31 (Bun global store) | **13** vs 21 (Bun global store) | **4** vs 7 (Bun) |
+| SvelteKit | 52 | 1,105 vs **987** (Bun) | 906 vs **873** (Bun) | **646** vs 660 (Bun) | **638** vs 649 (Bun) | **4** vs 9 (Aube) |
+| Angular | 503 | **1,668** vs 1,737 (Bun) | **883** vs 1,217 (Bun) | **26** vs 166 (Bun global store) | **26** vs 120 (Aube) | **6** vs 11 (Bun) |
+| Vue | 336 | **1,165** vs 1,193 (Bun) | 687 vs **621** (Bun) | **19** vs 46 (Bun global store) | 18 vs **18** (Bun global store) | **4** vs 8 (Bun) |
+| React Router | 185 | 734 vs **697** (Bun) | 414 vs **356** (Bun) | **12** vs 35 (Bun global store) | **12** vs 13 (Bun global store) | **4** vs 7 (Bun) |
+| Docusaurus | 1176 | **2,703** vs 2,806 (Bun) | 1,973 vs **1,849** (Bun) | **47** vs 129 (Bun global store) | **47** vs 76 (Bun global store) | **8** vs 17 (pnpm) |
+| Expo | 444 | **1,744** vs 1,910 (Bun) | 1,646 vs **1,642** (Bun) | **21** vs 126 (Bun global store) | **22** vs 115 (pnpm global store) | **5** vs 6 (Aube) |
+
 
 The full tables, with CPU, memory and disk use and the method, are in
 [docs/benchmarks.md](docs/benchmarks.md). The interactive report is

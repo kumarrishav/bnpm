@@ -1,0 +1,527 @@
+{
+  "bnpm": {
+    "cold": {
+      "ms": 1165.300592,
+      "all": [
+        1125,
+        1165,
+        1214
+      ],
+      "rss": 352075776,
+      "user": 1.02,
+      "sys": 0.59,
+      "failed": false,
+      "roundRobin": true
+    },
+    "cold+lock": {
+      "ms": 687.346436,
+      "all": [
+        582,
+        687,
+        904
+      ],
+      "rss": 183431168,
+      "user": 0.56,
+      "sys": 0.41,
+      "failed": false,
+      "roundRobin": true
+    },
+    "warm": {
+      "ms": 18.503561,
+      "all": [
+        22,
+        18,
+        19
+      ],
+      "rss": 8757248,
+      "user": 0,
+      "sys": 0,
+      "failed": false,
+      "roundRobin": true
+    },
+    "warm+lock": {
+      "ms": 17.909409,
+      "all": [
+        19,
+        18,
+        18
+      ],
+      "rss": 8822784,
+      "user": 0,
+      "sys": 0,
+      "failed": false,
+      "roundRobin": true
+    },
+    "noop": {
+      "ms": 4.460298,
+      "all": [
+        4,
+        4,
+        5
+      ],
+      "rss": 5427200,
+      "user": 0,
+      "sys": 0,
+      "failed": false,
+      "roundRobin": true
+    },
+    "footprint": {
+      "packages": 336,
+      "files": 9364,
+      "bytes": 179155762,
+      "nm_disk": 1720320,
+      "cache": 295243776,
+      "lock": 173130
+    }
+  },
+  "pnpm": {
+    "cold": {
+      "ms": 2615.263487,
+      "all": [
+        2943,
+        2111,
+        2615
+      ],
+      "rss": 402997248,
+      "user": 3.08,
+      "sys": 1.03,
+      "failed": false,
+      "roundRobin": true
+    },
+    "cold+lock": {
+      "ms": 1937.153011,
+      "all": [
+        1886,
+        1937,
+        2586
+      ],
+      "rss": 334065664,
+      "user": 2.64,
+      "sys": 0.7,
+      "failed": false,
+      "roundRobin": true
+    },
+    "warm": {
+      "ms": 498.981452,
+      "all": [
+        612,
+        466,
+        499
+      ],
+      "rss": 455749632,
+      "user": 0.32,
+      "sys": 0.41,
+      "failed": false,
+      "roundRobin": true
+    },
+    "warm+lock": {
+      "ms": 281.933873,
+      "all": [
+        223,
+        285,
+        282
+      ],
+      "rss": 113135616,
+      "user": 0.13,
+      "sys": 0.22,
+      "failed": false,
+      "roundRobin": true
+    },
+    "noop": {
+      "ms": 17.922225,
+      "all": [
+        18,
+        17,
+        18
+      ],
+      "rss": 41975808,
+      "user": 0,
+      "sys": 0,
+      "failed": false,
+      "roundRobin": true
+    },
+    "footprint": {
+      "packages": 336,
+      "files": 9364,
+      "bytes": 179154170,
+      "nm_disk": 212221952,
+      "cache": 349552640,
+      "lock": 125389
+    }
+  },
+  "pnpm-gvs": {
+    "cold": {
+      "ms": 2650.412409,
+      "all": [
+        2825,
+        2606,
+        2650
+      ],
+      "rss": 382042112,
+      "user": 3.12,
+      "sys": 0.93,
+      "failed": false,
+      "roundRobin": true
+    },
+    "cold+lock": {
+      "ms": 1992.723671,
+      "all": [
+        1763,
+        1993,
+        2290
+      ],
+      "rss": 323104768,
+      "user": 2.55,
+      "sys": 0.72,
+      "failed": false,
+      "roundRobin": true
+    },
+    "warm": {
+      "ms": 320.607984,
+      "all": [
+        347,
+        257,
+        321
+      ],
+      "rss": 443654144,
+      "user": 0.24,
+      "sys": 0.24,
+      "failed": false,
+      "roundRobin": true
+    },
+    "warm+lock": {
+      "ms": 92.98672,
+      "all": [
+        93,
+        94,
+        92
+      ],
+      "rss": 106897408,
+      "user": 0.08,
+      "sys": 0.04,
+      "failed": false,
+      "roundRobin": true
+    },
+    "noop": {
+      "ms": 17.256096,
+      "all": [
+        17,
+        17,
+        17
+      ],
+      "rss": 42565632,
+      "user": 0.01,
+      "sys": 0,
+      "failed": false,
+      "roundRobin": true
+    },
+    "footprint": {
+      "packages": 336,
+      "files": 9364,
+      "bytes": 179154170,
+      "nm_disk": 1880064,
+      "cache": 364564480,
+      "lock": 125389
+    }
+  },
+  "bun": {
+    "cold": {
+      "ms": 1192.988427,
+      "all": [
+        1193,
+        1072,
+        1245
+      ],
+      "rss": 167559168,
+      "user": 1.19,
+      "sys": 0.59,
+      "failed": false,
+      "roundRobin": true
+    },
+    "cold+lock": {
+      "ms": 621.315527,
+      "all": [
+        702,
+        560,
+        621
+      ],
+      "rss": 74928128,
+      "user": 0.47,
+      "sys": 0.46,
+      "failed": false,
+      "roundRobin": true
+    },
+    "warm": {
+      "ms": 96.586073,
+      "all": [
+        97,
+        95,
+        98
+      ],
+      "rss": 57352192,
+      "user": 0,
+      "sys": 0.13,
+      "failed": false,
+      "roundRobin": true
+    },
+    "warm+lock": {
+      "ms": 68.139783,
+      "all": [
+        67,
+        68,
+        68
+      ],
+      "rss": 13070336,
+      "user": 0,
+      "sys": 0.11,
+      "failed": false,
+      "roundRobin": true
+    },
+    "noop": {
+      "ms": 8.365527,
+      "all": [
+        10,
+        8,
+        8
+      ],
+      "rss": 12587008,
+      "user": 0,
+      "sys": 0,
+      "failed": false,
+      "roundRobin": true
+    },
+    "footprint": {
+      "packages": 335,
+      "files": 9518,
+      "bytes": 180616909,
+      "nm_disk": 209870848,
+      "cache": 251752448,
+      "lock": 94368
+    }
+  },
+  "bun-gvs": {
+    "cold": {
+      "ms": 1453.195999,
+      "all": [
+        1471,
+        1453,
+        1411
+      ],
+      "rss": 174460928,
+      "user": 1.19,
+      "sys": 0.68,
+      "failed": false,
+      "roundRobin": true
+    },
+    "cold+lock": {
+      "ms": 892.190377,
+      "all": [
+        939,
+        892,
+        825
+      ],
+      "rss": 80777216,
+      "user": 0.47,
+      "sys": 0.5,
+      "failed": false,
+      "roundRobin": true
+    },
+    "warm": {
+      "ms": 46.093204,
+      "all": [
+        47,
+        45,
+        46
+      ],
+      "rss": 57729024,
+      "user": 0,
+      "sys": 0.03,
+      "failed": false,
+      "roundRobin": true
+    },
+    "warm+lock": {
+      "ms": 17.730837,
+      "all": [
+        18,
+        18,
+        17
+      ],
+      "rss": 13586432,
+      "user": 0,
+      "sys": 0.01,
+      "failed": false,
+      "roundRobin": true
+    },
+    "noop": {
+      "ms": 8.993711,
+      "all": [
+        9,
+        9,
+        9
+      ],
+      "rss": 13246464,
+      "user": 0,
+      "sys": 0,
+      "failed": false,
+      "roundRobin": true
+    },
+    "footprint": {
+      "packages": 335,
+      "files": 9316,
+      "bytes": 179030183,
+      "nm_disk": 5902336,
+      "cache": 261988352,
+      "lock": 94368
+    }
+  },
+  "aube": {
+    "cold": {
+      "ms": 1669.419545,
+      "all": [
+        1669,
+        1771,
+        1542
+      ],
+      "rss": 458493952,
+      "user": 1.44,
+      "sys": 0.89,
+      "failed": false,
+      "roundRobin": true
+    },
+    "cold+lock": {
+      "ms": 1229.627956,
+      "all": [
+        1230,
+        1171,
+        1247
+      ],
+      "rss": 296546304,
+      "user": 0.96,
+      "sys": 0.61,
+      "failed": false,
+      "roundRobin": true
+    },
+    "warm": {
+      "ms": 345.535822,
+      "all": [
+        346,
+        377,
+        335
+      ],
+      "rss": 224935936,
+      "user": 0.29,
+      "sys": 0.12,
+      "failed": false,
+      "roundRobin": true
+    },
+    "warm+lock": {
+      "ms": 55.28041,
+      "all": [
+        54,
+        55,
+        57
+      ],
+      "rss": 47403008,
+      "user": 0.02,
+      "sys": 0.03,
+      "failed": false,
+      "roundRobin": true
+    },
+    "noop": {
+      "ms": 21.029918,
+      "all": [
+        21,
+        21,
+        21
+      ],
+      "rss": 20811776,
+      "user": 0,
+      "sys": 0.01,
+      "failed": false,
+      "roundRobin": true
+    },
+    "footprint": {
+      "packages": 336,
+      "files": 9364,
+      "bytes": 179154170,
+      "nm_disk": 2531328,
+      "cache": 275812352,
+      "lock": 125389
+    }
+  },
+  "npm": {
+    "cold": {
+      "ms": 20541.769817,
+      "all": [
+        21389,
+        20542,
+        20448
+      ],
+      "rss": 651128832,
+      "user": 14.36,
+      "sys": 2.72,
+      "failed": false,
+      "roundRobin": true
+    },
+    "cold+lock": {
+      "ms": 5051.12842,
+      "all": [
+        5229,
+        5051,
+        4855
+      ],
+      "rss": 383246336,
+      "user": 5.2,
+      "sys": 1.31,
+      "failed": false,
+      "roundRobin": true
+    },
+    "warm": {
+      "ms": 9918.048731,
+      "all": [
+        9957,
+        9918,
+        9534
+      ],
+      "rss": 851898368,
+      "user": 11.75,
+      "sys": 1.99,
+      "failed": false,
+      "roundRobin": true
+    },
+    "warm+lock": {
+      "ms": 2802.129023,
+      "all": [
+        2802,
+        2808,
+        2771
+      ],
+      "rss": 543735808,
+      "user": 2.94,
+      "sys": 0.96,
+      "failed": false,
+      "roundRobin": true
+    },
+    "noop": {
+      "ms": 474.259102,
+      "all": [
+        477,
+        474,
+        471
+      ],
+      "rss": 126738432,
+      "user": 0.56,
+      "sys": 0.06,
+      "failed": false,
+      "roundRobin": true
+    },
+    "footprint": {
+      "packages": 339,
+      "files": 9543,
+      "bytes": 234340464,
+      "nm_disk": 266014720,
+      "cache": 449404928,
+      "lock": 203265
+    }
+  }
+}

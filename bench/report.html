@@ -1,0 +1,1353 @@
+<title>bnpm Benchmark Report</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700&display=swap">
+<style>
+/* Layout: an engineering benchmark report. One reading column; a scenario-by-size verdict grid up top;
+   a size switcher over per-size charts and tables; tables scroll inside their own boxes. */
+:root {
+  --bg: #f6f7f5; --panel: #ffffff; --fg: #15171a; --muted: #5a6067; --line: #dde2df;
+  --accent: #2a78d6; --accent-soft: #dce8f7; --other: #aab1b7; --good: #1c7a48; --good-soft: #e1f2e8; --warn: #95600a; --warn-soft: #f7ecd9;
+  --display: "Bricolage Grotesque", "IBM Plex Sans", system-ui, sans-serif;
+  --body: "IBM Plex Sans", system-ui, -apple-system, sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #111315; --panel: #191c1f; --fg: #eceeea; --muted: #a3aaaf; --line: #2b3034;
+  --accent: #3987e5; --accent-soft: #1b3150; --other: #5c646b; --good: #4cc38a; --good-soft: #15301f; --warn: #e0a640; --warn-soft: #33270f; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #111315; --panel: #191c1f; --fg: #eceeea; --muted: #a3aaaf; --line: #2b3034;
+  --accent: #3987e5; --accent-soft: #1b3150; --other: #5c646b; --good: #4cc38a; --good-soft: #15301f; --warn: #e0a640; --warn-soft: #33270f; color-scheme: dark }
+body { background: var(--bg); color: var(--fg); font: 15px/1.6 var(--body); }
+.wrap { max-width: 1040px; margin: 0 auto; padding-block: 40px 72px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  display: grid; gap: 44px; }
+h1, h2, h3, h4 { font-family: var(--display); text-wrap: balance; margin: 0; line-height: 1.15; }
+h1 { font-size: clamp(30px, 5vw, 46px); letter-spacing: -0.01em; }
+h2 { font-size: 25px; }
+h3 { font-size: 20px; }
+h4 { font-size: 15.5px; }
+h4.sub { margin-top: 10px; }
+p { margin: 0; max-width: 70ch; }
+.eyebrow { font: 500 12px/1 var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+header { display: grid; gap: 14px; }
+.lede { font-size: 17px; color: var(--muted); }
+section { display: grid; gap: 14px; min-width: 0; }
+.desc { color: var(--muted); font-size: 13.5px; }
+.note { font-size: 13.5px; background: var(--warn-soft); border-radius: 6px; padding: 8px 12px; margin-top: 6px; max-width: none; }
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 12px; }
+.kpi { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 16px; display: grid; gap: 4px; align-content: start; }
+.kpi b { font: 600 30px/1.1 var(--display); color: var(--accent); }
+.kpi .k-label { font: 500 11.5px var(--mono); letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }
+.kpi span:last-child { color: var(--muted); font-size: 13px; }
+.tablebox { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+table { border-collapse: collapse; width: 100%; font-size: 13.5px; font-variant-numeric: tabular-nums; }
+th, td { padding: 9px 12px; text-align: right; border-bottom: 1px solid var(--line); white-space: nowrap; }
+thead th { font: 500 11.5px var(--mono); letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }
+th.l, tbody th { text-align: left; }
+tbody th { font-weight: 500; }
+tr:last-child th, tr:last-child td { border-bottom: 0; }
+tr.me th, tr.me td { background: var(--accent-soft); }
+.verdict td, .verdict th { white-space: normal; vertical-align: top; }
+.verdict tbody th { min-width: 150px; }
+.verdict tbody th span { display: block; color: var(--muted); font-weight: 400; font-size: 12px; }
+.verdict td { text-align: left; min-width: 160px; }
+.verdict td b { font: 600 15px var(--mono); display: block; }
+.verdict td span { font-size: 12px; color: var(--muted); }
+.verdict td.win { background: var(--good-soft); }
+.verdict td.win b { color: var(--good); }
+.verdict td.lose { background: var(--warn-soft); }
+.verdict td.lose b { color: var(--warn); }
+.switch { display: flex; gap: 6px; flex-wrap: wrap; }
+.switch button { font: 500 14px var(--body); color: var(--fg); background: var(--panel); border: 1px solid var(--line); border-radius: 999px; padding: 6px 16px; cursor: pointer; }
+.switch button[aria-pressed="true"] { background: var(--fg); color: var(--bg); border-color: var(--fg); }
+.panel { gap: 14px; }
+.panel-head { display: grid; gap: 4px; }
+.grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr)); gap: 26px 32px; }
+.scen { display: grid; gap: 6px; min-width: 0; }
+.bars { display: grid; gap: 5px; margin-top: 2px; }
+.bar-row { display: grid; grid-template-columns: 138px minmax(0, 1fr) 96px; align-items: center; gap: 10px; font-size: 13px; }
+.bar-row .who { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bar-row.me .who { color: var(--fg); font-weight: 600; }
+.track { height: 13px; display: block; }
+.fill { display: block; height: 100%; background: var(--other); border-radius: 0 4px 4px 0; }
+.me .fill { background: var(--accent); }
+.val { font: 500 13px var(--mono); font-variant-numeric: tabular-nums; text-align: right; display: flex; justify-content: flex-end; gap: 6px; align-items: baseline; }
+.val small { color: var(--muted); font-size: 11px; font-weight: 400; }
+.matrix td:not(:first-child), .matrix th:not(:first-child) { text-align: center; }
+.matrix td:first-child { text-align: left; white-space: normal; min-width: 240px; }
+.cmds td { text-align: left !important; white-space: normal; }
+.matrix tr.group td { font: 600 12px var(--mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); background: var(--bg); }
+.yes { color: var(--good); font-weight: 600; }
+.part { color: var(--warn); font-weight: 600; }
+.no { color: var(--muted); }
+ul.notes { margin: 0; padding-left: 20px; display: grid; gap: 8px; max-width: 74ch; }
+.mono { font-family: var(--mono); font-size: 0.92em; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (max-width: 520px) { .bar-row { grid-template-columns: 104px minmax(0, 1fr) 84px; } }
+</style>
+
+<div class="wrap">
+<header>
+  <span class="eyebrow">Benchmark · AWS EC2 m7i-flex.large · Ubuntu 24.04 x86-64 · December 2026</span>
+  <h1>bnpm: the Node package manager written in Blood</h1>
+  <p class="lede">bnpm installs npm packages with pnpm-style isolation, SHA-512 integrity checks and blocked dependency scripts. Measured against pnpm 12, Bun, Aube and npm on three real projects and five install scenarios, it was the fastest in 34 of 50 cases.</p>
+</header>
+
+<div class="kpis"><div class="kpi"><span class="k-label">Cold install, large project</span><b>1.82 s</b><span>6% slower than the fastest (Bun 1.5, 1.70 s)</span></div><div class="kpi"><span class="k-label">Warm cache, no lockfile, large project</span><b>28 ms</b><span>2.5× faster than the next best (Bun · global store, 71 ms)</span></div><div class="kpi"><span class="k-label">Fresh clone, warm cache, large project</span><b>27 ms</b><span>1.4× faster than the next best (Bun · global store, 37 ms)</span></div></div>
+
+<section>
+  <h2>Who is fastest, scenario by size</h2>
+  <p class="desc">Each cell shows bnpm's median time. Green: bnpm was fastest, with its lead over the next tool. Amber: another tool was faster, and which one.</p>
+  <div class="tablebox"><table class="verdict">
+    <thead><tr><th scope="col" class="l">Scenario</th><th scope="col" class="l">Small (≈10 packages)</th><th scope="col" class="l">Mid (≈250)</th><th scope="col" class="l">Large (≈700)</th></tr></thead>
+    <tbody><tr><th scope="row">Cold<span>No cache, no lockfile</span></th><td class="win"><b>718 ms</b><span>8% ahead of Bun 1.5</span></td><td class="win"><b>1.94 s</b><span>8% ahead of Bun · global store</span></td><td class="lose"><b>1.82 s</b><span>behind · Bun 1.5 1.70 s</span></td><td class="lose"><b>805 ms</b><span>behind · Bun 1.5 738 ms</span></td><td class="lose"><b>1.10 s</b><span>behind · Bun 1.5 987 ms</span></td><td class="win"><b>1.67 s</b><span>4% ahead of Bun 1.5</span></td><td class="win"><b>1.17 s</b><span>2% ahead of Bun 1.5</span></td><td class="lose"><b>734 ms</b><span>behind · Bun 1.5 697 ms</span></td><td class="win"><b>2.70 s</b><span>4% ahead of Bun 1.5</span></td><td class="win"><b>1.74 s</b><span>9% ahead of Bun 1.5</span></td></tr><tr><th scope="row">Cold + lockfile<span>No cache, lockfile (fresh CI machine)</span></th><td class="lose"><b>350 ms</b><span>behind · Bun · global store 293 ms</span></td><td class="lose"><b>1.92 s</b><span>behind · Bun 1.5 1.67 s</span></td><td class="lose"><b>1.22 s</b><span>behind · Bun 1.5 1.16 s</span></td><td class="lose"><b>615 ms</b><span>behind · Bun 1.5 548 ms</span></td><td class="lose"><b>906 ms</b><span>behind · Bun 1.5 873 ms</span></td><td class="win"><b>883 ms</b><span>1.4× ahead of Bun 1.5</span></td><td class="lose"><b>687 ms</b><span>behind · Bun 1.5 621 ms</span></td><td class="lose"><b>414 ms</b><span>behind · Bun 1.5 356 ms</span></td><td class="lose"><b>1.97 s</b><span>behind · Bun 1.5 1.85 s</span></td><td class="lose"><b>1.65 s</b><span>behind · Bun 1.5 1.64 s</span></td></tr><tr><th scope="row">Warm<span>Cache, no lockfile</span></th><td class="win"><b>13 ms</b><span>3.2× ahead of Bun · global store</span></td><td class="lose"><b>139 ms</b><span>behind · Bun · global store 117 ms</span></td><td class="win"><b>28 ms</b><span>2.5× ahead of Bun · global store</span></td><td class="win"><b>14 ms</b><span>2.3× ahead of Bun · global store</span></td><td class="win"><b>646 ms</b><span>2% ahead of Bun 1.5</span></td><td class="win"><b>26 ms</b><span>6.4× ahead of Bun · global store</span></td><td class="win"><b>19 ms</b><span>2.5× ahead of Bun · global store</span></td><td class="win"><b>12 ms</b><span>2.8× ahead of Bun · global store</span></td><td class="win"><b>47 ms</b><span>2.8× ahead of Bun · global store</span></td><td class="win"><b>21 ms</b><span>5.9× ahead of Bun · global store</span></td></tr><tr><th scope="row">Warm + lockfile<span>Cache and lockfile, no node_modules (fresh clone)</span></th><td class="win"><b>12 ms</b><span>2% ahead of Bun · global store</span></td><td class="lose"><b>138 ms</b><span>behind · Bun · global store 75 ms</span></td><td class="win"><b>27 ms</b><span>1.4× ahead of Bun · global store</span></td><td class="win"><b>13 ms</b><span>1.6× ahead of Bun · global store</span></td><td class="win"><b>638 ms</b><span>2% ahead of Bun 1.5</span></td><td class="win"><b>26 ms</b><span>4.6× ahead of Aube 2.14</span></td><td class="lose"><b>18 ms</b><span>behind · Bun · global store 18 ms</span></td><td class="win"><b>12 ms</b><span>11% ahead of Bun · global store</span></td><td class="win"><b>47 ms</b><span>1.6× ahead of Bun · global store</span></td><td class="win"><b>22 ms</b><span>5.3× ahead of pnpm · global store</span></td></tr><tr><th scope="row">Repeat<span>Everything installed; run install again</span></th><td class="win"><b>4 ms</b><span>1.6× ahead of Bun 1.5</span></td><td class="win"><b>5 ms</b><span>18% ahead of Aube 2.14</span></td><td class="win"><b>5 ms</b><span>2.1× ahead of Bun 1.5</span></td><td class="win"><b>4 ms</b><span>1.5× ahead of Bun 1.5</span></td><td class="win"><b>4 ms</b><span>2.5× ahead of Aube 2.14</span></td><td class="win"><b>6 ms</b><span>1.9× ahead of Bun 1.5</span></td><td class="win"><b>4 ms</b><span>1.9× ahead of Bun 1.5</span></td><td class="win"><b>4 ms</b><span>1.7× ahead of Bun 1.5</span></td><td class="win"><b>8 ms</b><span>2.2× ahead of pnpm 12.31</span></td><td class="win"><b>5 ms</b><span>1.2× ahead of Aube 2.14</span></td></tr></tbody>
+  </table></div>
+</section>
+
+<section>
+  <h2>Results by project size</h2>
+  <div class="switch" role="group" aria-label="Project size">
+    <button type="button" data-show="small" aria-pressed="false">Small</button>
+    <button type="button" data-show="mid" aria-pressed="false">Mid</button>
+    <button type="button" data-show="large" aria-pressed="true">Large</button>
+  </div>
+  <section class="panel" id="size-small" data-size="small">
+    <div class="panel-head"><h3>Vite React project</h3><p class="desc">A fresh Vite + React + TypeScript app from create-vite (react-ts template). About 173 packages once installed.</p></div>
+    <div class="grid2"><div class="scen"><h4>Cold</h4><p class="desc">No cache, no lockfile</p><div class="bars"><div class="bar-row me" title="bnpm: median 718 ms; runs 843 ms, 718 ms, 656 ms, 706 ms, 749 ms">
+      <span class="who">bnpm</span>
+      <span class="track"><span class="fill" style="width:6.20%"></span></span>
+      <span class="val">718 ms<small>fastest</small></span></div><div class="bar-row" title="Bun 1.5: median 779 ms; runs 851 ms, 783 ms, 757 ms, 745 ms, 779 ms">
+      <span class="who">Bun 1.5</span>
+      <span class="track"><span class="fill" style="width:6.73%"></span></span>
+      <span class="val">779 ms<small>1.1×</small></span></div><div class="bar-row" title="Bun · global store: median 886 ms; runs 1.07 s, 812 ms, 927 ms, 795 ms, 886 ms">
+      <span class="who">Bun · global store</span>
+      <span class="track"><span class="fill" style="width:7.65%"></span></span>
+      <span class="val">886 ms<small>1.2×</small></span></div><div class="bar-row" title="Aube 2.14: median 1.11 s; runs 1.12 s, 1.16 s, 978 ms, 999 ms, 1.11 s">
+      <span class="who">Aube 2.14</span>
+      <span class="track"><span class="fill" style="width:9.56%"></span></span>
+      <span class="val">1.11 s<small>1.5×</small></span></div><div class="bar-row" title="pnpm · global store: median 1.54 s; runs 1.65 s, 1.38 s, 1.42 s, 1.54 s, 1.58 s">
+      <span class="who">pnpm · global store</span>
+      <span class="track"><span class="fill" style="width:13.33%"></span></span>
+      <span class="val">1.54 s<small>2.1×</small></span></div><div class="bar-row" title="pnpm 12.31: median 1.65 s; runs 1.67 s, 1.52 s, 1.31 s, 1.65 s, 1.71 s">
+      <span class="who">pnpm 12.31</span>
+      <span class="track"><span class="fill" style="width:14.22%"></span></span>
+      <span class="val">1.65 s<small>2.3×</small></span></div><div class="bar-row" title="npm 11.8: median 11.6 s; runs 11.6 s, 11.4 s, 11.8 s, 11.6 s, 11.3 s">
+      <span class="who">npm 11.8</span>
+      <span class="track"><span class="fill" style="width:100.00%"></span></span>
+      <span class="val">11.6 s<small>16.1×</small></span></div></div></div><div class="scen"><h4>Cold + lockfile</h4><p class="desc">No cache, lockfile (fresh CI machine)</p><div class="bars"><div class="bar-row" title="Bun · global store: median 293 ms; runs 293 ms, 290 ms, 308 ms, 293 ms, 292 ms">
+      <span class="who">Bun · global store</span>
+      <span class="track"><span class="fill" style="width:11.62%"></span></span>
+      <span class="val">293 ms<small>fastest</small></span></div><div class="bar-row" title="Bun 1.5: median 293 ms; runs 281 ms, 304 ms, 293 ms, 316 ms, 285 ms">
+      <span class="who">Bun 1.5</span>
+      <span class="track"><span class="fill" style="width:11.63%"></span></span>
+      <span class="val">293 ms<small>fastest</small></span></div><div class="bar-row me" title="bnpm: median 350 ms; runs 450 ms, 350 ms, 316 ms, 406 ms, 307 ms">
+      <span class="who">bnpm</span>
+      <span class="track"><span class="fill" style="width:13.85%"></span></span>
+      <span class="val">350 ms<small>1.2×</small></span></div><div class="bar-row" title="Aube 2.14: median 655 ms; runs 646 ms, 704 ms, 655 ms, 632 ms, 656 ms">
+      <span class="who">Aube 2.14</span>
+      <span class="track"><span class="fill" style="width:25.94%"></span></span>
+      <span class="val">655 ms<small>2.2×</small></span></div><div class="bar-row" title="pnpm · global store: median 1.17 s; runs 1.16 s, 1.39 s, 1.39 s, 1.17 s, 1.09 s">
+      <span class="who">pnpm · global store</span>
+      <span class="track"><span class="fill" style="width:46.35%"></span></span>
+      <span class="val">1.17 s<small>4.0×</small></span></div><div class="bar-row" title="pnpm 12.31: median 1.26 s; runs 1.01 s, 1.15 s, 1.62 s, 1.26 s, 1.30 s">
+      <span class="who">pnpm 12.31</span>
+      <span class="track"><span class="fill" style="width:49.76%"></span></span>
+      <span class="val">1.26 s<small>4.3×</small></span></div><div class="bar-row" title="npm 11.8: median 2.52 s; runs 2.44 s, 2.43 s, 2.56 s, 2.61 s, 2.52 s">
+      <span class="who">npm 11.8</span>
+      <span class="track"><span class="fill" style="width:100.00%"></span></span>
+      <span class="val">2.52 s<small>8.6×</small></span></div></div></div><div class="scen"><h4>Warm</h4><p class="desc">Cache, no lockfile</p><div class="bars"><div class="bar-row me" title="bnpm: median 13 ms; runs 14 ms, 12 ms, 13 ms, 12 ms, 13 ms">
+      <span class="who">bnpm</span>
+      <span class="track"><span class="fill" style="width:0.80%"></span></span>
+      <span class="val">13 ms<small>fastest</small></span></div><div class="bar-row" title="Bun · global store: median 40 ms; runs 40 ms, 40 ms, 40 ms, 41 ms, 41 ms">
+      <span class="who">Bun · global store</span>
+      <span class="track"><span class="fill" style="width:0.89%"></span></span>
+      <span class="val">40 ms<small>3.2×</small></span></div><div class="bar-row" title="Bun 1.5: median 68 ms; runs 67 ms, 68 ms, 68 ms, 68 ms, 67 ms">
+      <span class="who">Bun 1.5</span>
+      <span class="track"><span class="fill" style="width:1.49%"></span></span>
+      <span class="val">68 ms<small>5.4×</small></span></div><div class="bar-row" title="pnpm · global store: median 176 ms; runs 181 ms, 456 ms, 163 ms, 157 ms, 176 ms">
+      <span class="who">pnpm · global store</span>
+      <span class="track"><span class="fill" style="width:3.87%"></span></span>
+      <span class="val">176 ms<small>14.0×</small></span></div><div class="bar-row" title="pnpm 12.31: median 252 ms; runs 250 ms, 539 ms, 252 ms, 243 ms, 273 ms">
+      <span class="who">pnpm 12.31</span>
+      <span class="track"><span class="fill" style="width:5.54%"></span></span>
+      <span class="val">252 ms<small>20.1×</small></span></div><div class="bar-row" title="Aube 2.14: median 346 ms; runs 365 ms, 346 ms, 341 ms, 345 ms, 366 ms">
+      <span class="who">Aube 2.14</span>
+      <span class="track"><span class="fill" style="width:7.63%"></span></span>
+      <span class="val">346 ms<small>27.7×</small></span></div><div class="bar-row" title="npm 11.8: median 4.54 s; runs 4.57 s, 4.53 s, 4.54 s, 4.56 s, 4.48 s">
+      <span class="who">npm 11.8</span>
+      <span class="track"><span class="fill" style="width:100.00%"></span></span>
+      <span class="val">4.54 s<small>363.2×</small></span></div></div></div><div class="scen"><h4>Warm + lockfile</h4><p class="desc">Cache and lockfile, no node_modules (fresh clone)</p><div class="bars"><div class="bar-row me" title="bnpm: median 12 ms; runs 12 ms, 12 ms, 12 ms, 13 ms, 12 ms">
+      <span class="who">bnpm</span>
+      <span class="track"><span class="fill" style="width:0.83%"></span></span>
+      <span class="val">12 ms<small>fastest</small></span></div><div class="bar-row" title="Bun · global store: median 13 ms; runs 13 ms, 13 ms, 13 ms, 13 ms, 13 ms">
+      <span class="who">Bun · global store</span>
+      <span class="track"><span class="fill" style="width:0.84%"></span></span>
+      <span class="val">13 ms<small>1.0×</small></span></div><div class="bar-row" title="Bun 1.5: median 40 ms; runs 41 ms, 40 ms, 40 ms, 40 ms, 41 ms">
+      <span class="who">Bun 1.5</span>
+      <span class="track"><span class="fill" style="width:2.65%"></span></span>
+      <span class="val">40 ms<small>3.2×</small></span></div><div class="bar-row" title="Aube 2.14: median 66 ms; runs 65 ms, 66 ms, 67 ms, 66 ms, 67 ms">
+      <span class="who">Aube 2.14</span>
+      <span class="track"><span class="fill" style="width:4.42%"></span></span>
+      <span class="val">66 ms<small>5.3×</small></span></div><div class="bar-row" title="pnpm · global store: median 67 ms; runs 67 ms, 67 ms, 66 ms, 68 ms, 72 ms">
+      <span class="who">pnpm · global store</span>
+      <span class="track"><span class="fill" style="width:4.45%"></span></span>
+      <span class="val">67 ms<small>5.4×</small></span></div><div class="bar-row" title="pnpm 12.31: median 140 ms; runs 139 ms, 142 ms, 138 ms, 140 ms, 151 ms">
+      <span class="who">pnpm 12.31</span>
+      <span class="track"><span class="fill" style="width:9.34%"></span></span>
+      <span class="val">140 ms<small>11.3×</small></span></div><div class="bar-row" title="npm 11.8: median 1.50 s; runs 1.48 s, 1.49 s, 1.50 s, 1.51 s, 1.50 s">
+      <span class="who">npm 11.8</span>
+      <span class="track"><span class="fill" style="width:100.00%"></span></span>
+      <span class="val">1.50 s<small>120.7×</small></span></div></div></div><div class="scen"><h4>Repeat</h4><p class="desc">Everything installed; run install again</p><div class="bars"><div class="bar-row me" title="bnpm: median 4 ms; runs 4 ms, 4 ms, 4 ms, 5 ms, 4 ms">
+      <span class="who">bnpm</span>
+      <span class="track"><span class="fill" style="width:1.13%"></span></span>
+      <span class="val">4 ms<small>fastest</small></span></div><div class="bar-row" title="Bun 1.5: median 7 ms; runs 7 ms, 7 ms, 7 ms, 7 ms, 7 ms">
+      <span class="who">Bun 1.5</span>
+      <span class="track"><span class="fill" style="width:1.78%"></span></span>
+      <span class="val">7 ms<small>1.6×</small></span></div><div class="bar-row" title="Bun · global store: median 7 ms; runs 7 ms, 7 ms, 7 ms, 7 ms, 8 ms">
+      <span class="who">Bun · global store</span>
+      <span class="track"><span class="fill" style="width:1.87%"></span></span>
+      <span class="val">7 ms<small>1.7×</small></span></div><div class="bar-row" title="pnpm · global store: median 15 ms; runs 15 ms, 14 ms, 15 ms, 15 ms, 15 ms">
+      <span class="who">pnpm · global store</span>
+      <span class="track"><span class="fill" style="width:3.95%"></span></span>
+      <span class="val">15 ms<small>3.5×</small></span></div><div class="bar-row" title="pnpm 12.31: median 15 ms; runs 15 ms, 15 ms, 15 ms, 15 ms, 14 ms">
+      <span class="who">pnpm 12.31</span>
+      <span class="track"><span class="fill" style="width:3.99%"></span></span>
+      <span class="val">15 ms<small>3.5×</small></span></div><div class="bar-row" title="Aube 2.14: median 16 ms; runs 16 ms, 15 ms, 15 ms, 16 ms, 16 ms">
+      <span class="who">Aube 2.14</span>
+      <span class="track"><span class="fill" style="width:4.22%"></span></span>
+      <span class="val">16 ms<small>3.7×</small></span></div><div class="bar-row" title="npm 11.8: median 371 ms; runs 369 ms, 367 ms, 371 ms, 381 ms, 372 ms">
+      <span class="who">npm 11.8</span>
+      <span class="track"><span class="fill" style="width:100.00%"></span></span>
+      <span class="val">371 ms<small>88.3×</small></span></div></div></div></div>
+    <h4 class="sub">All install times (median of 3)</h4>
+    <div class="tablebox"><table><thead><tr><th scope="col" class="l">Tool</th><th scope="col">Cold</th><th scope="col">Cold + lockfile</th><th scope="col">Warm</th><th scope="col">Warm + lockfile</th><th scope="col">Repeat</th></tr></thead><tbody><tr class="me"><th scope="row">bnpm</th><td>718 ms</td><td>350 ms</td><td>13 ms</td><td>12 ms</td><td>4 ms</td></tr><tr><th scope="row">Bun 1.5</th><td>779 ms</td><td>293 ms</td><td>68 ms</td><td>40 ms</td><td>7 ms</td></tr><tr><th scope="row">Bun · global store</th><td>886 ms</td><td>293 ms</td><td>40 ms</td><td>13 ms</td><td>7 ms</td></tr><tr><th scope="row">pnpm 12.31</th><td>1.65 s</td><td>1.26 s</td><td>252 ms</td><td>140 ms</td><td>15 ms</td></tr><tr><th scope="row">pnpm · global store</th><td>1.54 s</td><td>1.17 s</td><td>176 ms</td><td>67 ms</td><td>15 ms</td></tr><tr><th scope="row">Aube 2.14</th><td>1.11 s</td><td>655 ms</td><td>346 ms</td><td>66 ms</td><td>16 ms</td></tr><tr><th scope="row">npm 11.8</th><td>11.6 s</td><td>2.52 s</td><td>4.54 s</td><td>1.50 s</td><td>371 ms</td></tr></tbody></table></div>
+    <h4 class="sub">Footprint after install</h4>
+    <div class="tablebox"><table><thead><tr><th scope="col" class="l">Tool</th><th scope="col">Packages</th><th scope="col">Files</th><th scope="col">Package bytes</th><th scope="col">node_modules on disk</th><th scope="col">Cache + store</th><th scope="col">Lockfile</th><th scope="col">Peak memory</th></tr></thead><tbody><tr class="me"><th scope="row">bnpm</th><td>173</td><td>4,988</td><td>76 MB</td><td>892 KB</td><td>157 MB</td><td>98 KB</td><td>8 MB</td></tr><tr><th scope="row">Bun 1.5</th><td>173</td><td>4,988</td><td>76 MB</td><td>92 MB</td><td>129 MB</td><td>52 KB</td><td>15 MB</td></tr><tr><th scope="row">Bun · global store</th><td>173</td><td>4,988</td><td>76 MB</td><td>23 MB</td><td>134 MB</td><td>52 KB</td><td>15 MB</td></tr><tr><th scope="row">pnpm 12.31</th><td>173</td><td>4,988</td><td>76 MB</td><td>95 MB</td><td>217 MB</td><td>69 KB</td><td>102 MB</td></tr><tr><th scope="row">pnpm · global store</th><td>173</td><td>4,988</td><td>76 MB</td><td>968 KB</td><td>224 MB</td><td>69 KB</td><td>96 MB</td></tr><tr><th scope="row">Aube 2.14</th><td>173</td><td>4,988</td><td>86 MB</td><td>4 MB</td><td>130 MB</td><td>69 KB</td><td>57 MB</td></tr><tr><th scope="row">npm 11.8</th><td>174</td><td>4,992</td><td>88 MB</td><td>95 MB</td><td>305 MB</td><td>111 KB</td><td>260 MB</td></tr></tbody></table></div>
+  </section><section class="panel" id="size-mid" data-size="mid">
+    <div class="panel-head"><h3>Next.js 15 project</h3><p class="desc">A fresh Next.js 15 app from create-next-app: TypeScript, ESLint, Tailwind CSS, App Router. About 331 packages once installed.</p></div>
+    <div class="grid2"><div class="scen"><h4>Cold</h4><p class="desc">No cache, no lockfile</p><div class="bars"><div class="bar-row me" title="bnpm: median 1.94 s; runs 2.41 s, 1.72 s, 2.02 s, 1.94 s, 1.90 s">
+      <span class="who">bnpm</span>
+      <span class="track"><span class="fill" style="width:9.45%"></span></span>
+      <span class="val">1.94 s<small>fastest</small></span></div><div class="bar-row" title="Bun · global store: median 2.09 s; runs 2.05 s, 2.32 s, 2.04 s, 2.09 s, 2.38 s">
+      <span class="who">Bun · global store</span>
+      <span class="track"><span class="fill" style="width:10.20%"></span></span>
+      <span class="val">2.09 s<small>1.1×</small></span></div><div class="bar-row" title="Bun 1.5: median 2.12 s; runs 2.33 s, 2.00 s, 2.12 s, 2.10 s, 2.23 s">
+      <span class="who">Bun 1.5</span>
+      <span class="track"><span class="fill" style="width:10.33%"></span></span>
+      <span class="val">2.12 s<small>1.1×</small></span></div><div class="bar-row" title="Aube 2.14: median 4.03 s; runs 4.03 s, 4.06 s, 3.38 s, 4.13 s, 3.37 s">
+      <span class="who">Aube 2.14</span>
+      <span class="track"><span class="fill" style="width:19.66%"></span></span>
+      <span class="val">4.03 s<small>2.1×</small></span></div><div class="bar-row" title="pnpm 12.31: median 5.23 s; runs 5.05 s, 4.40 s, 5.23 s, 5.38 s, 5.41 s">
+      <span class="who">pnpm 12.31</span>
+      <span class="track"><span class="fill" style="width:25.52%"></span></span>
+      <span class="val">5.23 s<small>2.7×</small></span></div><div class="bar-row" title="pnpm · global store: median 5.29 s; runs 5.32 s, 4.56 s, 5.15 s, 5.59 s, 5.29 s">
+      <span class="who">pnpm · global store</span>
+      <span class="track"><span class="fill" style="width:25.78%"></span></span>
+      <span class="val">5.29 s<small>2.7×</small></span></div><div class="bar-row" title="npm 11.8: median 20.5 s; runs 19.8 s, 20.5 s, 20.3 s, 20.9 s, 20.6 s">
+      <span class="who">npm 11.8</span>
+      <span class="track"><span class="fill" style="width:100.00%"></span></span>
+      <span class="val">20.5 s<small>10.6×</small></span></div></div></div><div class="scen"><h4>Cold + lockfile</h4><p class="desc">No cache, lockfile (fresh CI machine)</p><div class="bars"><div class="bar-row" title="Bun 1.5: median 1.67 s; runs 2.22 s, 1.17 s, 1.45 s, 1.76 s, 1.67 s">
+      <span class="who">Bun 1.5</span>
+      <span class="track"><span class="fill" style="width:18.37%"></span></span>
+      <span class="val">1.67 s<small>fastest</small></span></div><div class="bar-row me" title="bnpm: median 1.92 s; runs 2.08 s, 1.77 s, 1.92 s, 2.21 s, 1.53 s">
+      <span class="who">bnpm</span>
+      <span class="track"><span class="fill" style="width:21.12%"></span></span>
+      <span class="val">1.92 s<small>1.1×</small></span></div><div class="bar-row" title="Bun · global store: median 2.11 s; runs 2.82 s, 1.56 s, 2.11 s, 2.30 s, 1.97 s">
+      <span class="who">Bun · global store</span>
+      <span class="track"><span class="fill" style="width:23.21%"></span></span>
+      <span class="val">2.11 s<small>1.3×</small></span></div><div class="bar-row" title="Aube 2.14: median 2.97 s; runs 2.44 s, 2.35 s, 2.97 s, 4.03 s, 3.28 s">
+      <span class="who">Aube 2.14</span>
+      <span class="track"><span class="fill" style="width:32.60%"></span></span>
+      <span class="val">2.97 s<small>1.8×</small></span></div><div class="bar-row" title="pnpm · global store: median 4.38 s; runs 4.27 s, 4.38 s, 4.45 s, 4.36 s, 4.45 s">
+      <span class="who">pnpm · global store</span>
+      <span class="track"><span class="fill" style="width:48.06%"></span></span>
+      <span class="val">4.38 s<small>2.6×</small></span></div><div class="bar-row" title="pnpm 12.31: median 4.52 s; runs 4.47 s, 4.52 s, 4.51 s, 4.69 s, 4.61 s">
+      <span class="who">pnpm 12.31</span>
+      <span class="track"><span class="fill" style="width:49.62%"></span></span>
+      <span class="val">4.52 s<small>2.7×</small></span></div><div class="bar-row" title="npm 11.8: median 9.11 s; runs 9.22 s, 9.12 s, 9.11 s, 9.08 s, 9.07 s">
+      <span class="who">npm 11.8</span>
+      <span class="track"><span class="fill" style="width:100.00%"></span></span>
+      <span class="val">9.11 s<small>5.4×</small></span></div></div></div><div class="scen"><h4>Warm</h4><p class="desc">Cache, no lockfile</p><div class="bars"><div class="bar-row" title="Bun · global store: median 117 ms; runs 119 ms, 115 ms, 116 ms, 117 ms, 117 ms">
+      <span class="who">Bun · global store</span>
+      <span class="track"><span class="fill" style="width:1.19%"></span></span>
+      <span class="val">117 ms<small>fastest</small></span></div><div class="bar-row me" title="bnpm: median 139 ms; runs 444 ms, 139 ms, 140 ms, 134 ms, 137 ms">
+      <span class="who">bnpm</span>
+      <span class="track"><span class="fill" style="width:1.41%"></span></span>
+      <span class="val">139 ms<small>1.2×</small></span></div><div class="bar-row" title="Bun 1.5: median 164 ms; runs 164 ms, 163 ms, 163 ms, 167 ms, 167 ms">
+      <span class="who">Bun 1.5</span>
+      <span class="track"><span class="fill" style="width:1.67%"></span></span>
+      <span class="val">164 ms<small>1.4×</small></span></div><div class="bar-row" title="Aube 2.14: median 474 ms; runs 749 ms, 472 ms, 478 ms, 474 ms, 473 ms">
+      <span class="who">Aube 2.14</span>
+      <span class="track"><span class="fill" style="width:4.83%"></span></span>
+      <span class="val">474 ms<small>4.1×</small></span></div><div class="bar-row" title="pnpm · global store: median 489 ms; runs 400 ms, 659 ms, 356 ms, 489 ms, 525 ms">
+      <span class="who">pnpm · global store</span>
+      <span class="track"><span class="fill" style="width:4.98%"></span></span>
+      <span class="val">489 ms<small>4.2×</small></span></div><div class="bar-row" title="pnpm 12.31: median 902 ms; runs 769 ms, 1.03 s, 902 ms, 1.03 s, 788 ms">
+      <span class="who">pnpm 12.31</span>
+      <span class="track"><span class="fill" style="width:9.19%"></span></span>
+      <span class="val">902 ms<small>7.7×</small></span></div><div class="bar-row" title="npm 11.8: median 9.82 s; runs 9.82 s, 10.1 s, 10.0 s, 9.64 s, 9.74 s">
+      <span class="who">npm 11.8</span>
+      <span class="track"><span class="fill" style="width:100.00%"></span></span>
+      <span class="val">9.82 s<small>84.2×</small></span></div></div></div><div class="scen"><h4>Warm + lockfile</h4><p class="desc">Cache and lockfile, no node_modules (fresh clone)</p><div class="bars"><div class="bar-row" title="Bun · global store: median 75 ms; runs 72 ms, 74 ms, 76 ms, 76 ms, 75 ms">
+      <span class="who">Bun · global store</span>
+      <span class="track"><span class="fill" style="width:1.20%"></span></span>
+      <span class="val">75 ms<small>fastest</small></span></div><div class="bar-row" title="pnpm · global store: median 103 ms; runs 103 ms, 103 ms, 103 ms, 106 ms, 105 ms">
+      <span class="who">pnpm · global store</span>
+      <span class="track"><span class="fill" style="width:1.66%"></span></span>
+      <span class="val">103 ms<small>1.4×</small></span></div><div class="bar-row" title="Bun 1.5: median 121 ms; runs 119 ms, 122 ms, 121 ms, 126 ms, 121 ms">
+      <span class="who">Bun 1.5</span>
+      <span class="track"><span class="fill" style="width:1.95%"></span></span>
+      <span class="val">121 ms<small>1.6×</small></span></div><div class="bar-row me" title="bnpm: median 138 ms; runs 136 ms, 138 ms, 140 ms, 138 ms, 138 ms">
+      <span class="who">bnpm</span>
+      <span class="track"><span class="fill" style="width:2.22%"></span></span>
+      <span class="val">138 ms<small>1.8×</small></span></div><div class="bar-row" title="Aube 2.14: median 232 ms; runs 226 ms, 232 ms, 232 ms, 249 ms, 231 ms">
+      <span class="who">Aube 2.14</span>
+      <span class="track"><span class="fill" style="width:3.72%"></span></span>
+      <span class="val">232 ms<small>3.1×</small></span></div><div class="bar-row" title="pnpm 12.31: median 377 ms; runs 369 ms, 354 ms, 589 ms, 380 ms, 377 ms">
+      <span class="who">pnpm 12.31</span>
+      <span class="track"><span class="fill" style="width:6.05%"></span></span>
+      <span class="val">377 ms<small>5.0×</small></span></div><div class="bar-row" title="npm 11.8: median 6.22 s; runs 6.22 s, 6.21 s, 6.22 s, 6.22 s, 6.23 s">
+      <span class="who">npm 11.8</span>
+      <span class="track"><span class="fill" style="width:100.00%"></span></span>
+      <span class="val">6.22 s<small>83.2×</small></span></div></div></div><div class="scen"><h4>Repeat</h4><p class="desc">Everything installed; run install again</p><div class="bars"><div class="bar-row me" title="bnpm: median 5 ms; runs 5 ms, 6 ms, 5 ms, 5 ms, 5 ms">
+      <span class="who">bnpm</span>
+      <span class="track"><span class="fill" style="width:0.99%"></span></span>
+      <span class="val">5 ms<small>fastest</small></span></div><div class="bar-row" title="Aube 2.14: median 6 ms; runs 6 ms, 6 ms, 6 ms, 6 ms, 5 ms">
+      <span class="who">Aube 2.14</span>
+      <span class="track"><span class="fill" style="width:1.18%"></span></span>
+      <span class="val">6 ms<small>1.2×</small></span></div><div class="bar-row" title="Bun 1.5: median 9 ms; runs 9 ms, 9 ms, 10 ms, 9 ms, 8 ms">
+      <span class="who">Bun 1.5</span>
+      <span class="track"><span class="fill" style="width:1.85%"></span></span>
+      <span class="val">9 ms<small>1.9×</small></span></div><div class="bar-row" title="Bun · global store: median 9 ms; runs 9 ms, 9 ms, 12 ms, 9 ms, 9 ms">
+      <span class="who">Bun · global store</span>
+      <span class="track"><span class="fill" style="width:1.90%"></span></span>
+      <span class="val">9 ms<small>1.9×</small></span></div><div class="bar-row" title="pnpm 12.31: median 14 ms; runs 14 ms, 14 ms, 13 ms, 13 ms, 14 ms">
+      <span class="who">pnpm 12.31</span>
+      <span class="track"><span class="fill" style="width:2.81%"></span></span>
+      <span class="val">14 ms<small>2.8×</small></span></div><div class="bar-row" title="pnpm · global store: median 14 ms; runs 14 ms, 14 ms, 16 ms, 14 ms, 13 ms">
+      <span class="who">pnpm · global store</span>
+      <span class="track"><span class="fill" style="width:2.91%"></span></span>
+      <span class="val">14 ms<small>2.9×</small></span></div><div class="bar-row" title="npm 11.8: median 481 ms; runs 481 ms, 529 ms, 482 ms, 469 ms, 471 ms">
+      <span class="who">npm 11.8</span>
+      <span class="track"><span class="fill" style="width:100.00%"></span></span>
+      <span class="val">481 ms<small>100.6×</small></span></div></div></div></div>
+    <h4 class="sub">All install times (median of 3)</h4>
+    <div class="tablebox"><table><thead><tr><th scope="col" class="l">Tool</th><th scope="col">Cold</th><th scope="col">Cold + lockfile</th><th scope="col">Warm</th><th scope="col">Warm + lockfile</th><th scope="col">Repeat</th></tr></thead><tbody><tr class="me"><th scope="row">bnpm</th><td>1.94 s</td><td>1.92 s</td><td>139 ms</td><td>138 ms</td><td>5 ms</td></tr><tr><th scope="row">Bun 1.5</th><td>2.12 s</td><td>1.67 s</td><td>164 ms</td><td>121 ms</td><td>9 ms</td></tr><tr><th scope="row">Bun · global store</th><td>2.09 s</td><td>2.11 s</td><td>117 ms</td><td>75 ms</td><td>9 ms</td></tr><tr><th scope="row">pnpm 12.31</th><td>5.23 s</td><td>4.52 s</td><td>902 ms</td><td>377 ms</td><td>14 ms</td></tr><tr><th scope="row">pnpm · global store</th><td>5.29 s</td><td>4.38 s</td><td>489 ms</td><td>103 ms</td><td>14 ms</td></tr><tr><th scope="row">Aube 2.14</th><td>4.03 s</td><td>2.97 s</td><td>474 ms</td><td>232 ms</td><td>6 ms</td></tr><tr><th scope="row">npm 11.8</th><td>20.5 s</td><td>9.11 s</td><td>9.82 s</td><td>6.22 s</td><td>481 ms</td></tr></tbody></table></div>
+    <h4 class="sub">Footprint after install</h4>
+    <div class="tablebox"><table><thead><tr><th scope="col" class="l">Tool</th><th scope="col">Packages</th><th scope="col">Files</th><th scope="col">Package bytes</th><th scope="col">node_modules on disk</th><th scope="col">Cache + store</th><th scope="col">Lockfile</th><th scope="col">Peak memory</th></tr></thead><tbody><tr class="me"><th scope="row">bnpm</th><td>331</td><td>18,486</td><td>382 MB</td><td>446 MB</td><td>521 MB</td><td>185 KB</td><td>9 MB</td></tr><tr><th scope="row">Bun 1.5</th><td>328</td><td>18,504</td><td>378 MB</td><td>437 MB</td><td>498 MB</td><td>99 KB</td><td>13 MB</td></tr><tr><th scope="row">Bun · global store</th><td>328</td><td>18,387</td><td>378 MB</td><td>186 MB</td><td>508 MB</td><td>99 KB</td><td>13 MB</td></tr><tr><th scope="row">pnpm 12.31</th><td>328</td><td>18,378</td><td>378 MB</td><td>431 MB</td><td>710 MB</td><td>124 KB</td><td>116 MB</td></tr><tr><th scope="row">pnpm · global store</th><td>328</td><td>18,378</td><td>378 MB</td><td>2 MB</td><td>728 MB</td><td>124 KB</td><td>107 MB</td></tr><tr><th scope="row">Aube 2.14</th><td>328</td><td>18,378</td><td>378 MB</td><td>430 MB</td><td>614 MB</td><td>125 KB</td><td>77 MB</td></tr><tr><th scope="row">npm 11.8</th><td>334</td><td>18,432</td><td>545 MB</td><td>605 MB</td><td>560 MB</td><td>210 KB</td><td>874 MB</td></tr></tbody></table></div>
+  </section><section class="panel" id="size-large" data-size="large">
+    <div class="panel-head"><h3>NestJS project</h3><p class="desc">A fresh NestJS 11 API from the Nest CLI: Express, Jest, ESLint, Prettier, TypeScript. About 636 packages once installed.</p></div>
+    <div class="grid2"><div class="scen"><h4>Cold</h4><p class="desc">No cache, no lockfile</p><div class="bars"><div class="bar-row" title="Bun 1.5: median 1.70 s; runs 1.71 s, 3.58 s, 1.68 s, 1.75 s, 1.38 s">
+      <span class="who">Bun 1.5</span>
+      <span class="track"><span class="fill" style="width:7.09%"></span></span>
+      <span class="val">1.70 s<small>fastest</small></span></div><div class="bar-row me" title="bnpm: median 1.82 s; runs 2.32 s, 1.67 s, 1.82 s, 1.51 s, 2.02 s">
+      <span class="who">bnpm</span>
+      <span class="track"><span class="fill" style="width:7.55%"></span></span>
+      <span class="val">1.82 s<small>1.1×</small></span></div><div class="bar-row" title="Bun · global store: median 1.87 s; runs 1.87 s, 1.85 s, 2.01 s, 1.92 s, 1.26 s">
+      <span class="who">Bun · global store</span>
+      <span class="track"><span class="fill" style="width:7.78%"></span></span>
+      <span class="val">1.87 s<small>1.1×</small></span></div><div class="bar-row" title="Aube 2.14: median 2.44 s; runs 2.46 s, 2.50 s, 2.37 s, 2.30 s, 2.44 s">
+      <span class="who">Aube 2.14</span>
+      <span class="track"><span class="fill" style="width:10.15%"></span></span>
+      <span class="val">2.44 s<small>1.4×</small></span></div><div class="bar-row" title="pnpm 12.31: median 3.24 s; runs 3.32 s, 6.49 s, 2.78 s, 3.03 s, 3.23 s">
+      <span class="who">pnpm 12.31</span>
+      <span class="track"><span class="fill" style="width:13.46%"></span></span>
+      <span class="val">3.24 s<small>1.9×</small></span></div><div class="bar-row" title="pnpm · global store: median 3.39 s; runs 3.08 s, 6.81 s, 3.27 s, 3.79 s, 3.40 s">
+      <span class="who">pnpm · global store</span>
+      <span class="track"><span class="fill" style="width:14.12%"></span></span>
+      <span class="val">3.39 s<small>2.0×</small></span></div><div class="bar-row" title="npm 11.8: median 24.0 s; runs 23.9 s, 25.1 s, 24.1 s, 24.0 s, 23.8 s">
+      <span class="who">npm 11.8</span>
+      <span class="track"><span class="fill" style="width:100.00%"></span></span>
+      <span class="val">24.0 s<small>14.1×</small></span></div></div></div><div class="scen"><h4>Cold + lockfile</h4><p class="desc">No cache, lockfile (fresh CI machine)</p><div class="bars"><div class="bar-row" title="Bun 1.5: median 1.16 s; runs 1.16 s, 1.21 s, 1.31 s, 1.09 s, 687 ms">
+      <span class="who">Bun 1.5</span>
+      <span class="track"><span class="fill" style="width:15.45%"></span></span>
+      <span class="val">1.16 s<small>fastest</small></span></div><div class="bar-row me" title="bnpm: median 1.22 s; runs 1.53 s, 1.23 s, 1.22 s, 1.17 s, 705 ms">
+      <span class="who">bnpm</span>
+      <span class="track"><span class="fill" style="width:16.23%"></span></span>
+      <span class="val">1.22 s<small>1.1×</small></span></div><div class="bar-row" title="Aube 2.14: median 1.69 s; runs 1.89 s, 1.54 s, 2.06 s, 1.69 s, 1.70 s">
+      <span class="who">Aube 2.14</span>
+      <span class="track"><span class="fill" style="width:22.61%"></span></span>
+      <span class="val">1.69 s<small>1.5×</small></span></div><div class="bar-row" title="Bun · global store: median 2.02 s; runs 2.02 s, 2.16 s, 2.11 s, 1.64 s, 1.27 s">
+      <span class="who">Bun · global store</span>
+      <span class="track"><span class="fill" style="width:26.94%"></span></span>
+      <span class="val">2.02 s<small>1.7×</small></span></div><div class="bar-row" title="pnpm · global store: median 2.14 s; runs 2.14 s, 1.96 s, 2.67 s, 2.42 s, 2.13 s">
+      <span class="who">pnpm · global store</span>
+      <span class="track"><span class="fill" style="width:28.59%"></span></span>
+      <span class="val">2.14 s<small>1.9×</small></span></div><div class="bar-row" title="pnpm 12.31: median 2.39 s; runs 2.39 s, 1.91 s, 2.19 s, 2.79 s, 2.84 s">
+      <span class="who">pnpm 12.31</span>
+      <span class="track"><span class="fill" style="width:31.88%"></span></span>
+      <span class="val">2.39 s<small>2.1×</small></span></div><div class="bar-row" title="npm 11.8: median 7.50 s; runs 7.55 s, 7.50 s, 7.08 s, 7.34 s, 7.67 s">
+      <span class="who">npm 11.8</span>
+      <span class="track"><span class="fill" style="width:100.00%"></span></span>
+      <span class="val">7.50 s<small>6.5×</small></span></div></div></div><div class="scen"><h4>Warm</h4><p class="desc">Cache, no lockfile</p><div class="bars"><div class="bar-row me" title="bnpm: median 28 ms; runs 34 ms, 28 ms, 27 ms, 28 ms, 28 ms">
+      <span class="who">bnpm</span>
+      <span class="track"><span class="fill" style="width:0.80%"></span></span>
+      <span class="val">28 ms<small>fastest</small></span></div><div class="bar-row" title="Bun · global store: median 71 ms; runs 71 ms, 71 ms, 71 ms, 70 ms, 70 ms">
+      <span class="who">Bun · global store</span>
+      <span class="track"><span class="fill" style="width:0.80%"></span></span>
+      <span class="val">71 ms<small>2.5×</small></span></div><div class="bar-row" title="Bun 1.5: median 209 ms; runs 213 ms, 215 ms, 209 ms, 206 ms, 205 ms">
+      <span class="who">Bun 1.5</span>
+      <span class="track"><span class="fill" style="width:2.01%"></span></span>
+      <span class="val">209 ms<small>7.5×</small></span></div><div class="bar-row" title="Aube 2.14: median 362 ms; runs 377 ms, 362 ms, 362 ms, 363 ms, 361 ms">
+      <span class="who">Aube 2.14</span>
+      <span class="track"><span class="fill" style="width:3.49%"></span></span>
+      <span class="val">362 ms<small>12.9×</small></span></div><div class="bar-row" title="pnpm · global store: median 431 ms; runs 460 ms, 419 ms, 527 ms, 431 ms, 415 ms">
+      <span class="who">pnpm · global store</span>
+      <span class="track"><span class="fill" style="width:4.15%"></span></span>
+      <span class="val">431 ms<small>15.4×</small></span></div><div class="bar-row" title="pnpm 12.31: median 880 ms; runs 777 ms, 1.15 s, 847 ms, 880 ms, 1.04 s">
+      <span class="who">pnpm 12.31</span>
+      <span class="track"><span class="fill" style="width:8.48%"></span></span>
+      <span class="val">880 ms<small>31.4×</small></span></div><div class="bar-row" title="npm 11.8: median 10.4 s; runs 10.4 s, 10.6 s, 10.5 s, 10.4 s, 10.4 s">
+      <span class="who">npm 11.8</span>
+      <span class="track"><span class="fill" style="width:100.00%"></span></span>
+      <span class="val">10.4 s<small>370.8×</small></span></div></div></div><div class="scen"><h4>Warm + lockfile</h4><p class="desc">Cache and lockfile, no node_modules (fresh clone)</p><div class="bars"><div class="bar-row me" title="bnpm: median 27 ms; runs 27 ms, 27 ms, 29 ms, 27 ms, 27 ms">
+      <span class="who">bnpm</span>
+      <span class="track"><span class="fill" style="width:0.80%"></span></span>
+      <span class="val">27 ms<small>fastest</small></span></div><div class="bar-row" title="Bun · global store: median 37 ms; runs 36 ms, 38 ms, 37 ms, 38 ms, 37 ms">
+      <span class="who">Bun · global store</span>
+      <span class="track"><span class="fill" style="width:0.80%"></span></span>
+      <span class="val">37 ms<small>1.4×</small></span></div><div class="bar-row" title="Aube 2.14: median 85 ms; runs 84 ms, 89 ms, 85 ms, 88 ms, 84 ms">
+      <span class="who">Aube 2.14</span>
+      <span class="track"><span class="fill" style="width:1.73%"></span></span>
+      <span class="val">85 ms<small>3.1×</small></span></div><div class="bar-row" title="pnpm · global store: median 140 ms; runs 140 ms, 142 ms, 140 ms, 135 ms, 141 ms">
+      <span class="who">pnpm · global store</span>
+      <span class="track"><span class="fill" style="width:2.85%"></span></span>
+      <span class="val">140 ms<small>5.2×</small></span></div><div class="bar-row" title="Bun 1.5: median 180 ms; runs 176 ms, 183 ms, 180 ms, 183 ms, 178 ms">
+      <span class="who">Bun 1.5</span>
+      <span class="track"><span class="fill" style="width:3.65%"></span></span>
+      <span class="val">180 ms<small>6.6×</small></span></div><div class="bar-row" title="pnpm 12.31: median 424 ms; runs 415 ms, 430 ms, 424 ms, 421 ms, 435 ms">
+      <span class="who">pnpm 12.31</span>
+      <span class="track"><span class="fill" style="width:8.61%"></span></span>
+      <span class="val">424 ms<small>15.6×</small></span></div><div class="bar-row" title="npm 11.8: median 4.93 s; runs 4.98 s, 4.98 s, 4.93 s, 4.90 s, 4.90 s">
+      <span class="who">npm 11.8</span>
+      <span class="track"><span class="fill" style="width:100.00%"></span></span>
+      <span class="val">4.93 s<small>181.4×</small></span></div></div></div><div class="scen"><h4>Repeat</h4><p class="desc">Everything installed; run install again</p><div class="bars"><div class="bar-row me" title="bnpm: median 5 ms; runs 6 ms, 5 ms, 5 ms, 6 ms, 5 ms">
+      <span class="who">bnpm</span>
+      <span class="track"><span class="fill" style="width:0.85%"></span></span>
+      <span class="val">5 ms<small>fastest</small></span></div><div class="bar-row" title="Bun 1.5: median 12 ms; runs 13 ms, 12 ms, 12 ms, 12 ms, 11 ms">
+      <span class="who">Bun 1.5</span>
+      <span class="track"><span class="fill" style="width:1.82%"></span></span>
+      <span class="val">12 ms<small>2.1×</small></span></div><div class="bar-row" title="Bun · global store: median 13 ms; runs 13 ms, 14 ms, 13 ms, 12 ms, 14 ms">
+      <span class="who">Bun · global store</span>
+      <span class="track"><span class="fill" style="width:2.03%"></span></span>
+      <span class="val">13 ms<small>2.4×</small></span></div><div class="bar-row" title="pnpm 12.31: median 14 ms; runs 14 ms, 14 ms, 13 ms, 14 ms, 14 ms">
+      <span class="who">pnpm 12.31</span>
+      <span class="track"><span class="fill" style="width:2.19%"></span></span>
+      <span class="val">14 ms<small>2.6×</small></span></div><div class="bar-row" title="pnpm · global store: median 14 ms; runs 13 ms, 15 ms, 14 ms, 15 ms, 14 ms">
+      <span class="who">pnpm · global store</span>
+      <span class="track"><span class="fill" style="width:2.24%"></span></span>
+      <span class="val">14 ms<small>2.6×</small></span></div><div class="bar-row" title="Aube 2.14: median 37 ms; runs 39 ms, 39 ms, 37 ms, 36 ms, 37 ms">
+      <span class="who">Aube 2.14</span>
+      <span class="track"><span class="fill" style="width:5.79%"></span></span>
+      <span class="val">37 ms<small>6.8×</small></span></div><div class="bar-row" title="npm 11.8: median 642 ms; runs 660 ms, 639 ms, 633 ms, 642 ms, 643 ms">
+      <span class="who">npm 11.8</span>
+      <span class="track"><span class="fill" style="width:100.00%"></span></span>
+      <span class="val">642 ms<small>117.0×</small></span></div></div></div></div>
+    <h4 class="sub">All install times (median of 3)</h4>
+    <div class="tablebox"><table><thead><tr><th scope="col" class="l">Tool</th><th scope="col">Cold</th><th scope="col">Cold + lockfile</th><th scope="col">Warm</th><th scope="col">Warm + lockfile</th><th scope="col">Repeat</th></tr></thead><tbody><tr class="me"><th scope="row">bnpm</th><td>1.82 s</td><td>1.22 s</td><td>28 ms</td><td>27 ms</td><td>5 ms</td></tr><tr><th scope="row">Bun 1.5</th><td>1.70 s</td><td>1.16 s</td><td>209 ms</td><td>180 ms</td><td>12 ms</td></tr><tr><th scope="row">Bun · global store</th><td>1.87 s</td><td>2.02 s</td><td>71 ms</td><td>37 ms</td><td>13 ms</td></tr><tr><th scope="row">pnpm 12.31</th><td>3.24 s</td><td>2.39 s</td><td>880 ms</td><td>424 ms</td><td>14 ms</td></tr><tr><th scope="row">pnpm · global store</th><td>3.39 s</td><td>2.14 s</td><td>431 ms</td><td>140 ms</td><td>14 ms</td></tr><tr><th scope="row">Aube 2.14</th><td>2.44 s</td><td>1.69 s</td><td>362 ms</td><td>85 ms</td><td>37 ms</td></tr><tr><th scope="row">npm 11.8</th><td>24.0 s</td><td>7.50 s</td><td>10.4 s</td><td>4.93 s</td><td>642 ms</td></tr></tbody></table></div>
+    <h4 class="sub">Footprint after install</h4>
+    <div class="tablebox"><table><thead><tr><th scope="col" class="l">Tool</th><th scope="col">Packages</th><th scope="col">Files</th><th scope="col">Package bytes</th><th scope="col">node_modules on disk</th><th scope="col">Cache + store</th><th scope="col">Lockfile</th><th scope="col">Peak memory</th></tr></thead><tbody><tr class="me"><th scope="row">bnpm</th><td>636</td><td>21,504</td><td>130 MB</td><td>3 MB</td><td>277 MB</td><td>297 KB</td><td>9 MB</td></tr><tr><th scope="row">Bun 1.5</th><td>630</td><td>29,972</td><td>144 MB</td><td>199 MB</td><td>246 MB</td><td>166 KB</td><td>16 MB</td></tr><tr><th scope="row">Bun · global store</th><td>630</td><td>21,240</td><td>126 MB</td><td>18 MB</td><td>264 MB</td><td>166 KB</td><td>17 MB</td></tr><tr><th scope="row">pnpm 12.31</th><td>634</td><td>21,346</td><td>128 MB</td><td>191 MB</td><td>313 MB</td><td>211 KB</td><td>128 MB</td></tr><tr><th scope="row">pnpm · global store</th><td>634</td><td>21,346</td><td>128 MB</td><td>3 MB</td><td>341 MB</td><td>211 KB</td><td>121 MB</td></tr><tr><th scope="row">Aube 2.14</th><td>632</td><td>21,296</td><td>126 MB</td><td>4 MB</td><td>231 MB</td><td>211 KB</td><td>60 MB</td></tr><tr><th scope="row">npm 11.8</th><td>634</td><td>30,154</td><td>165 MB</td><td>264 MB</td><td>336 MB</td><td>352 KB</td><td>605 MB</td></tr></tbody></table></div>
+  </section><section class="panel" id="size-astro" data-size="astro">
+    <div class="panel-head"><h3>Astro project</h3><p class="desc">A fresh Astro site from create-astro (minimal template). New project: 3 rounds. About 188 packages once installed.</p></div>
+    <div class="grid2"><div class="scen"><h4>Cold</h4><p class="desc">No cache, no lockfile</p><div class="bars"><div class="bar-row" title="Bun 1.5: median 738 ms; runs 782 ms, 702 ms, 738 ms">
+      <span class="who">Bun 1.5</span>
+      <span class="track"><span class="fill" style="width:5.34%"></span></span>
+      <span class="val">738 ms<small>fastest</small></span></div><div class="bar-row me" title="bnpm: median 805 ms; runs 805 ms, 839 ms, 794 ms">
+      <span class="who">bnpm</span>
+      <span class="track"><span class="fill" style="width:5.83%"></span></span>
+      <span class="val">805 ms<small>1.1×</small></span></div><div class="bar-row" title="Bun · global store: median 918 ms; runs 1.15 s, 773 ms, 918 ms">
+      <span class="who">Bun · global store</span>
+      <span class="track"><span class="fill" style="width:6.65%"></span></span>
+      <span class="val">918 ms<small>1.2×</small></span></div><div class="bar-row" title="Aube 2.14: median 1.56 s; runs 1.53 s, 1.56 s, 1.56 s">
+      <span class="who">Aube 2.14</span>
+      <span class="track"><span class="fill" style="width:11.31%"></span></span>
+      <span class="val">1.56 s<small>2.1×</small></span></div><div class="bar-row" title="pnpm 12.31: median 2.11 s; runs 2.51 s, 2.03 s, 2.11 s">
+      <span class="who">pnpm 12.31</span>
+      <span class="track"><span class="fill" style="width:15.28%"></span></span>
+      <span class="val">2.11 s<small>2.9×</small></span></div><div class="bar-row" title="pnpm · global store: median 2.72 s; runs 2.04 s, 5.87 s, 2.72 s">
+      <span class="who">pnpm · global store</span>
+      <span class="track"><span class="fill" style="width:19.68%"></span></span>
+      <span class="val">2.72 s<small>3.7×</small></span></div><div class="bar-row" title="npm 11.8: median 13.8 s; runs 13.8 s, 14.1 s, 13.8 s">
+      <span class="who">npm 11.8</span>
+      <span class="track"><span class="fill" style="width:100.00%"></span></span>
+      <span class="val">13.8 s<small>18.7×</small></span></div></div></div><div class="scen"><h4>Cold + lockfile</h4><p class="desc">No cache, lockfile (fresh CI machine)</p><div class="bars"><div class="bar-row" title="Bun 1.5: median 548 ms; runs 556 ms, 540 ms, 548 ms">
+      <span class="who">Bun 1.5</span>
+      <span class="track"><span class="fill" style="width:10.96%"></span></span>
+      <span class="val">548 ms<small>fastest</small></span></div><div class="bar-row me" title="bnpm: median 615 ms; runs 771 ms, 609 ms, 615 ms">
+      <span class="who">bnpm</span>
+      <span class="track"><span class="fill" style="width:12.30%"></span></span>
+      <span class="val">615 ms<small>1.1×</small></span></div><div class="bar-row" title="Bun · global store: median 683 ms; runs 571 ms, 764 ms, 683 ms">
+      <span class="who">Bun · global store</span>
+      <span class="track"><span class="fill" style="width:13.65%"></span></span>
+      <span class="val">683 ms<small>1.2×</small></span></div><div class="bar-row" title="Aube 2.14: median 1.01 s; runs 1.01 s, 886 ms, 1.02 s">
+      <span class="who">Aube 2.14</span>
+      <span class="track"><span class="fill" style="width:20.25%"></span></span>
+      <span class="val">1.01 s<small>1.8×</small></span></div><div class="bar-row" title="pnpm 12.31: median 1.71 s; runs 1.58 s, 1.71 s, 1.95 s">
+      <span class="who">pnpm 12.31</span>
+      <span class="track"><span class="fill" style="width:34.26%"></span></span>
+      <span class="val">1.71 s<small>3.1×</small></span></div><div class="bar-row" title="pnpm · global store: median 2.10 s; runs 1.60 s, 2.10 s, 2.19 s">
+      <span class="who">pnpm · global store</span>
+      <span class="track"><span class="fill" style="width:41.98%"></span></span>
+      <span class="val">2.10 s<small>3.8×</small></span></div><div class="bar-row" title="npm 11.8: median 5.00 s; runs 4.88 s, 5.00 s, 5.11 s">
+      <span class="who">npm 11.8</span>
+      <span class="track"><span class="fill" style="width:100.00%"></span></span>
+      <span class="val">5.00 s<small>9.1×</small></span></div></div></div><div class="scen"><h4>Warm</h4><p class="desc">Cache, no lockfile</p><div class="bars"><div class="bar-row me" title="bnpm: median 14 ms; runs 14 ms, 13 ms, 14 ms">
+      <span class="who">bnpm</span>
+      <span class="track"><span class="fill" style="width:0.80%"></span></span>
+      <span class="val">14 ms<small>fastest</small></span></div><div class="bar-row" title="Bun · global store: median 31 ms; runs 32 ms, 31 ms, 31 ms">
+      <span class="who">Bun · global store</span>
+      <span class="track"><span class="fill" style="width:0.80%"></span></span>
+      <span class="val">31 ms<small>2.3×</small></span></div><div class="bar-row" title="Bun 1.5: median 76 ms; runs 74 ms, 76 ms, 76 ms">
+      <span class="who">Bun 1.5</span>
+      <span class="track"><span class="fill" style="width:1.38%"></span></span>
+      <span class="val">76 ms<small>5.6×</small></span></div><div class="bar-row" title="pnpm · global store: median 204 ms; runs 198 ms, 204 ms, 230 ms">
+      <span class="who">pnpm · global store</span>
+      <span class="track"><span class="fill" style="width:3.74%"></span></span>
+      <span class="val">204 ms<small>15.1×</small></span></div><div class="bar-row" title="Aube 2.14: median 276 ms; runs 273 ms, 290 ms, 276 ms">
+      <span class="who">Aube 2.14</span>
+      <span class="track"><span class="fill" style="width:5.06%"></span></span>
+      <span class="val">276 ms<small>20.4×</small></span></div><div class="bar-row" title="pnpm 12.31: median 373 ms; runs 677 ms, 368 ms, 373 ms">
+      <span class="who">pnpm 12.31</span>
+      <span class="track"><span class="fill" style="width:6.84%"></span></span>
+      <span class="val">373 ms<small>27.6×</small></span></div><div class="bar-row" title="npm 11.8: median 5.46 s; runs 5.76 s, 5.34 s, 5.46 s">
+      <span class="who">npm 11.8</span>
+      <span class="track"><span class="fill" style="width:100.00%"></span></span>
+      <span class="val">5.46 s<small>403.8×</small></span></div></div></div><div class="scen"><h4>Warm + lockfile</h4><p class="desc">Cache and lockfile, no node_modules (fresh clone)</p><div class="bars"><div class="bar-row me" title="bnpm: median 13 ms; runs 13 ms, 13 ms, 13 ms">
+      <span class="who">bnpm</span>
+      <span class="track"><span class="fill" style="width:0.80%"></span></span>
+      <span class="val">13 ms<small>fastest</small></span></div><div class="bar-row" title="Bun · global store: median 21 ms; runs 22 ms, 21 ms, 21 ms">
+      <span class="who">Bun · global store</span>
+      <span class="track"><span class="fill" style="width:0.80%"></span></span>
+      <span class="val">21 ms<small>1.6×</small></span></div><div class="bar-row" title="Aube 2.14: median 36 ms; runs 36 ms, 36 ms, 35 ms">
+      <span class="who">Aube 2.14</span>
+      <span class="track"><span class="fill" style="width:1.17%"></span></span>
+      <span class="val">36 ms<small>2.7×</small></span></div><div class="bar-row" title="Bun 1.5: median 67 ms; runs 67 ms, 67 ms, 67 ms">
+      <span class="who">Bun 1.5</span>
+      <span class="track"><span class="fill" style="width:2.20%"></span></span>
+      <span class="val">67 ms<small>5.1×</small></span></div><div class="bar-row" title="pnpm · global store: median 74 ms; runs 74 ms, 73 ms, 75 ms">
+      <span class="who">pnpm · global store</span>
+      <span class="track"><span class="fill" style="width:2.43%"></span></span>
+      <span class="val">74 ms<small>5.6×</small></span></div><div class="bar-row" title="pnpm 12.31: median 196 ms; runs 195 ms, 196 ms, 198 ms">
+      <span class="who">pnpm 12.31</span>
+      <span class="track"><span class="fill" style="width:6.43%"></span></span>
+      <span class="val">196 ms<small>14.9×</small></span></div><div class="bar-row" title="npm 11.8: median 3.05 s; runs 3.03 s, 3.05 s, 3.10 s">
+      <span class="who">npm 11.8</span>
+      <span class="track"><span class="fill" style="width:100.00%"></span></span>
+      <span class="val">3.05 s<small>231.2×</small></span></div></div></div><div class="scen"><h4>Repeat</h4><p class="desc">Everything installed; run install again</p><div class="bars"><div class="bar-row me" title="bnpm: median 4 ms; runs 5 ms, 4 ms, 4 ms">
+      <span class="who">bnpm</span>
+      <span class="track"><span class="fill" style="width:1.16%"></span></span>
+      <span class="val">4 ms<small>fastest</small></span></div><div class="bar-row" title="Bun 1.5: median 7 ms; runs 8 ms, 7 ms, 7 ms">
+      <span class="who">Bun 1.5</span>
+      <span class="track"><span class="fill" style="width:1.77%"></span></span>
+      <span class="val">7 ms<small>1.5×</small></span></div><div class="bar-row" title="Bun · global store: median 7 ms; runs 8 ms, 7 ms, 7 ms">
+      <span class="who">Bun · global store</span>
+      <span class="track"><span class="fill" style="width:1.82%"></span></span>
+      <span class="val">7 ms<small>1.6×</small></span></div><div class="bar-row" title="Aube 2.14: median 15 ms; runs 15 ms, 15 ms, 14 ms">
+      <span class="who">Aube 2.14</span>
+      <span class="track"><span class="fill" style="width:3.78%"></span></span>
+      <span class="val">15 ms<small>3.3×</small></span></div><div class="bar-row" title="pnpm 12.31: median 18 ms; runs 18 ms, 18 ms, 17 ms">
+      <span class="who">pnpm 12.31</span>
+      <span class="track"><span class="fill" style="width:4.58%"></span></span>
+      <span class="val">18 ms<small>3.9×</small></span></div><div class="bar-row" title="pnpm · global store: median 18 ms; runs 18 ms, 18 ms, 18 ms">
+      <span class="who">pnpm · global store</span>
+      <span class="track"><span class="fill" style="width:4.66%"></span></span>
+      <span class="val">18 ms<small>4.0×</small></span></div><div class="bar-row" title="npm 11.8: median 385 ms; runs 391 ms, 385 ms, 383 ms">
+      <span class="who">npm 11.8</span>
+      <span class="track"><span class="fill" style="width:100.00%"></span></span>
+      <span class="val">385 ms<small>86.2×</small></span></div></div></div></div>
+    <h4 class="sub">All install times (median of 3)</h4>
+    <div class="tablebox"><table><thead><tr><th scope="col" class="l">Tool</th><th scope="col">Cold</th><th scope="col">Cold + lockfile</th><th scope="col">Warm</th><th scope="col">Warm + lockfile</th><th scope="col">Repeat</th></tr></thead><tbody><tr class="me"><th scope="row">bnpm</th><td>805 ms</td><td>615 ms</td><td>14 ms</td><td>13 ms</td><td>4 ms</td></tr><tr><th scope="row">Bun 1.5</th><td>738 ms</td><td>548 ms</td><td>76 ms</td><td>67 ms</td><td>7 ms</td></tr><tr><th scope="row">Bun · global store</th><td>918 ms</td><td>683 ms</td><td>31 ms</td><td>21 ms</td><td>7 ms</td></tr><tr><th scope="row">pnpm 12.31</th><td>2.11 s</td><td>1.71 s</td><td>373 ms</td><td>196 ms</td><td>18 ms</td></tr><tr><th scope="row">pnpm · global store</th><td>2.72 s</td><td>2.10 s</td><td>204 ms</td><td>74 ms</td><td>18 ms</td></tr><tr><th scope="row">Aube 2.14</th><td>1.56 s</td><td>1.01 s</td><td>276 ms</td><td>36 ms</td><td>15 ms</td></tr><tr><th scope="row">npm 11.8</th><td>13.8 s</td><td>5.00 s</td><td>5.46 s</td><td>3.05 s</td><td>385 ms</td></tr></tbody></table></div>
+    <h4 class="sub">Footprint after install</h4>
+    <div class="tablebox"><table><thead><tr><th scope="col" class="l">Tool</th><th scope="col">Packages</th><th scope="col">Files</th><th scope="col">Package bytes</th><th scope="col">node_modules on disk</th><th scope="col">Cache + store</th><th scope="col">Lockfile</th><th scope="col">Peak memory</th></tr></thead><tbody><tr class="me"><th scope="row">bnpm</th><td>188</td><td>9,798</td><td>147 MB</td><td>920 KB</td><td>208 MB</td><td>118 KB</td><td>8 MB</td></tr><tr><th scope="row">Bun 1.5</th><td>188</td><td>9,798</td><td>147 MB</td><td>178 MB</td><td>189 MB</td><td>66 KB</td><td>15 MB</td></tr><tr><th scope="row">Bun · global store</th><td>188</td><td>9,798</td><td>147 MB</td><td>32 MB</td><td>195 MB</td><td>66 KB</td><td>15 MB</td></tr><tr><th scope="row">pnpm 12.31</th><td>188</td><td>9,798</td><td>147 MB</td><td>172 MB</td><td>232 MB</td><td>82 KB</td><td>108 MB</td></tr><tr><th scope="row">pnpm · global store</th><td>188</td><td>9,798</td><td>147 MB</td><td>988 KB</td><td>240 MB</td><td>82 KB</td><td>100 MB</td></tr><tr><th scope="row">Aube 2.14</th><td>188</td><td>9,798</td><td>147 MB</td><td>1 MB</td><td>236 MB</td><td>82 KB</td><td>41 MB</td></tr><tr><th scope="row">npm 11.8</th><td>203</td><td>9,916</td><td>246 MB</td><td>278 MB</td><td>319 MB</td><td>140 KB</td><td>500 MB</td></tr></tbody></table></div>
+  </section><section class="panel" id="size-svelte" data-size="svelte">
+    <div class="panel-head"><h3>SvelteKit project</h3><p class="desc">A fresh SvelteKit app from sv create (minimal, TypeScript). Its own prepare script (svelte-kit sync) runs on every install, for every tool. New project: 3 rounds. About 52 packages once installed.</p></div>
+    <div class="grid2"><div class="scen"><h4>Cold</h4><p class="desc">No cache, no lockfile</p><div class="bars"><div class="bar-row" title="Bun 1.5: median 987 ms; runs 979 ms, 987 ms, 1.01 s">
+      <span class="who">Bun 1.5</span>
+      <span class="track"><span class="fill" style="width:13.80%"></span></span>
+      <span class="val">987 ms<small>fastest</small></span></div><div class="bar-row" title="Bun · global store: median 1.04 s; runs 1.04 s, 1.06 s, 991 ms">
+      <span class="who">Bun · global store</span>
+      <span class="track"><span class="fill" style="width:14.48%"></span></span>
+      <span class="val">1.04 s<small>1.0×</small></span></div><div class="bar-row me" title="bnpm: median 1.10 s; runs 1.08 s, 1.10 s, 1.14 s">
+      <span class="who">bnpm</span>
+      <span class="track"><span class="fill" style="width:15.45%"></span></span>
+      <span class="val">1.10 s<small>1.1×</small></span></div><div class="bar-row" title="Aube 2.14: median 1.27 s; runs 1.34 s, 1.27 s, 1.23 s">
+      <span class="who">Aube 2.14</span>
+      <span class="track"><span class="fill" style="width:17.71%"></span></span>
+      <span class="val">1.27 s<small>1.3×</small></span></div><div class="bar-row" title="pnpm 12.31: median 1.46 s; runs 1.46 s, 1.47 s, 1.43 s">
+      <span class="who">pnpm 12.31</span>
+      <span class="track"><span class="fill" style="width:20.41%"></span></span>
+      <span class="val">1.46 s<small>1.5×</small></span></div><div class="bar-row" title="pnpm · global store: median 1.49 s; runs 1.46 s, 1.49 s, 1.67 s">
+      <span class="who">pnpm · global store</span>
+      <span class="track"><span class="fill" style="width:20.76%"></span></span>
+      <span class="val">1.49 s<small>1.5×</small></span></div><div class="bar-row" title="npm 11.8: median 7.15 s; runs 7.15 s, 7.08 s, 7.30 s">
+      <span class="who">npm 11.8</span>
+      <span class="track"><span class="fill" style="width:100.00%"></span></span>
+      <span class="val">7.15 s<small>7.2×</small></span></div></div></div><div class="scen"><h4>Cold + lockfile</h4><p class="desc">No cache, lockfile (fresh CI machine)</p><div class="bars"><div class="bar-row" title="Bun 1.5: median 873 ms; runs 890 ms, 859 ms, 873 ms">
+      <span class="who">Bun 1.5</span>
+      <span class="track"><span class="fill" style="width:34.43%"></span></span>
+      <span class="val">873 ms<small>fastest</small></span></div><div class="bar-row" title="Bun · global store: median 874 ms; runs 874 ms, 868 ms, 875 ms">
+      <span class="who">Bun · global store</span>
+      <span class="track"><span class="fill" style="width:34.44%"></span></span>
+      <span class="val">874 ms<small>fastest</small></span></div><div class="bar-row me" title="bnpm: median 906 ms; runs 906 ms, 918 ms, 905 ms">
+      <span class="who">bnpm</span>
+      <span class="track"><span class="fill" style="width:35.70%"></span></span>
+      <span class="val">906 ms<small>1.0×</small></span></div><div class="bar-row" title="Aube 2.14: median 1.01 s; runs 1.03 s, 992 ms, 1.01 s">
+      <span class="who">Aube 2.14</span>
+      <span class="track"><span class="fill" style="width:39.78%"></span></span>
+      <span class="val">1.01 s<small>1.2×</small></span></div><div class="bar-row" title="pnpm · global store: median 1.54 s; runs 1.53 s, 1.52 s, 1.54 s">
+      <span class="who">pnpm · global store</span>
+      <span class="track"><span class="fill" style="width:60.52%"></span></span>
+      <span class="val">1.54 s<small>1.8×</small></span></div><div class="bar-row" title="pnpm 12.31: median 1.57 s; runs 1.44 s, 1.65 s, 1.57 s">
+      <span class="who">pnpm 12.31</span>
+      <span class="track"><span class="fill" style="width:61.89%"></span></span>
+      <span class="val">1.57 s<small>1.8×</small></span></div><div class="bar-row" title="npm 11.8: median 2.54 s; runs 2.54 s, 2.56 s, 2.54 s">
+      <span class="who">npm 11.8</span>
+      <span class="track"><span class="fill" style="width:100.00%"></span></span>
+      <span class="val">2.54 s<small>2.9×</small></span></div></div></div><div class="scen"><h4>Warm</h4><p class="desc">Cache, no lockfile</p><div class="bars"><div class="bar-row me" title="bnpm: median 646 ms; runs 638 ms, 647 ms, 646 ms">
+      <span class="who">bnpm</span>
+      <span class="track"><span class="fill" style="width:18.94%"></span></span>
+      <span class="val">646 ms<small>fastest</small></span></div><div class="bar-row" title="Bun 1.5: median 660 ms; runs 681 ms, 655 ms, 660 ms">
+      <span class="who">Bun 1.5</span>
+      <span class="track"><span class="fill" style="width:19.34%"></span></span>
+      <span class="val">660 ms<small>1.0×</small></span></div><div class="bar-row" title="Bun · global store: median 666 ms; runs 669 ms, 666 ms, 663 ms">
+      <span class="who">Bun · global store</span>
+      <span class="track"><span class="fill" style="width:19.50%"></span></span>
+      <span class="val">666 ms<small>1.0×</small></span></div><div class="bar-row" title="pnpm · global store: median 749 ms; runs 753 ms, 733 ms, 749 ms">
+      <span class="who">pnpm · global store</span>
+      <span class="track"><span class="fill" style="width:21.95%"></span></span>
+      <span class="val">749 ms<small>1.2×</small></span></div><div class="bar-row" title="pnpm 12.31: median 766 ms; runs 766 ms, 762 ms, 767 ms">
+      <span class="who">pnpm 12.31</span>
+      <span class="track"><span class="fill" style="width:22.45%"></span></span>
+      <span class="val">766 ms<small>1.2×</small></span></div><div class="bar-row" title="Aube 2.14: median 873 ms; runs 900 ms, 873 ms, 848 ms">
+      <span class="who">Aube 2.14</span>
+      <span class="track"><span class="fill" style="width:25.58%"></span></span>
+      <span class="val">873 ms<small>1.4×</small></span></div><div class="bar-row" title="npm 11.8: median 3.41 s; runs 3.41 s, 3.45 s, 3.41 s">
+      <span class="who">npm 11.8</span>
+      <span class="track"><span class="fill" style="width:100.00%"></span></span>
+      <span class="val">3.41 s<small>5.3×</small></span></div></div></div><div class="scen"><h4>Warm + lockfile</h4><p class="desc">Cache and lockfile, no node_modules (fresh clone)</p><div class="bars"><div class="bar-row me" title="bnpm: median 638 ms; runs 635 ms, 641 ms, 638 ms">
+      <span class="who">bnpm</span>
+      <span class="track"><span class="fill" style="width:34.57%"></span></span>
+      <span class="val">638 ms<small>fastest</small></span></div><div class="bar-row" title="Bun 1.5: median 649 ms; runs 656 ms, 649 ms, 648 ms">
+      <span class="who">Bun 1.5</span>
+      <span class="track"><span class="fill" style="width:35.16%"></span></span>
+      <span class="val">649 ms<small>1.0×</small></span></div><div class="bar-row" title="Bun · global store: median 661 ms; runs 662 ms, 661 ms, 656 ms">
+      <span class="who">Bun · global store</span>
+      <span class="track"><span class="fill" style="width:35.84%"></span></span>
+      <span class="val">661 ms<small>1.0×</small></span></div><div class="bar-row" title="Aube 2.14: median 663 ms; runs 663 ms, 666 ms, 655 ms">
+      <span class="who">Aube 2.14</span>
+      <span class="track"><span class="fill" style="width:35.93%"></span></span>
+      <span class="val">663 ms<small>1.0×</small></span></div><div class="bar-row" title="pnpm · global store: median 683 ms; runs 702 ms, 679 ms, 683 ms">
+      <span class="who">pnpm · global store</span>
+      <span class="track"><span class="fill" style="width:37.04%"></span></span>
+      <span class="val">683 ms<small>1.1×</small></span></div><div class="bar-row" title="pnpm 12.31: median 711 ms; runs 724 ms, 711 ms, 706 ms">
+      <span class="who">pnpm 12.31</span>
+      <span class="track"><span class="fill" style="width:38.53%"></span></span>
+      <span class="val">711 ms<small>1.1×</small></span></div><div class="bar-row" title="npm 11.8: median 1.84 s; runs 1.89 s, 1.84 s, 1.84 s">
+      <span class="who">npm 11.8</span>
+      <span class="track"><span class="fill" style="width:100.00%"></span></span>
+      <span class="val">1.84 s<small>2.9×</small></span></div></div></div><div class="scen"><h4>Repeat</h4><p class="desc">Everything installed; run install again</p><div class="bars"><div class="bar-row me" title="bnpm: median 4 ms; runs 4 ms, 3 ms, 4 ms">
+      <span class="who">bnpm</span>
+      <span class="track"><span class="fill" style="width:0.80%"></span></span>
+      <span class="val">4 ms<small>fastest</small></span></div><div class="bar-row" title="Aube 2.14: median 9 ms; runs 9 ms, 9 ms, 9 ms">
+      <span class="who">Aube 2.14</span>
+      <span class="track"><span class="fill" style="width:0.96%"></span></span>
+      <span class="val">9 ms<small>2.5×</small></span></div><div class="bar-row" title="pnpm · global store: median 14 ms; runs 15 ms, 14 ms, 14 ms">
+      <span class="who">pnpm · global store</span>
+      <span class="track"><span class="fill" style="width:1.54%"></span></span>
+      <span class="val">14 ms<small>4.0×</small></span></div><div class="bar-row" title="pnpm 12.31: median 14 ms; runs 14 ms, 14 ms, 15 ms">
+      <span class="who">pnpm 12.31</span>
+      <span class="track"><span class="fill" style="width:1.55%"></span></span>
+      <span class="val">14 ms<small>4.0×</small></span></div><div class="bar-row" title="Bun 1.5: median 629 ms; runs 629 ms, 631 ms, 623 ms">
+      <span class="who">Bun 1.5</span>
+      <span class="track"><span class="fill" style="width:67.46%"></span></span>
+      <span class="val">629 ms<small>175.1×</small></span></div><div class="bar-row" title="Bun · global store: median 638 ms; runs 638 ms, 646 ms, 635 ms">
+      <span class="who">Bun · global store</span>
+      <span class="track"><span class="fill" style="width:68.42%"></span></span>
+      <span class="val">638 ms<small>177.6×</small></span></div><div class="bar-row" title="npm 11.8: median 933 ms; runs 938 ms, 933 ms, 931 ms">
+      <span class="who">npm 11.8</span>
+      <span class="track"><span class="fill" style="width:100.00%"></span></span>
+      <span class="val">933 ms<small>259.6×</small></span></div></div></div></div>
+    <h4 class="sub">All install times (median of 3)</h4>
+    <div class="tablebox"><table><thead><tr><th scope="col" class="l">Tool</th><th scope="col">Cold</th><th scope="col">Cold + lockfile</th><th scope="col">Warm</th><th scope="col">Warm + lockfile</th><th scope="col">Repeat</th></tr></thead><tbody><tr class="me"><th scope="row">bnpm</th><td>1.10 s</td><td>906 ms</td><td>646 ms</td><td>638 ms</td><td>4 ms</td></tr><tr><th scope="row">Bun 1.5</th><td>987 ms</td><td>873 ms</td><td>660 ms</td><td>649 ms</td><td>629 ms</td></tr><tr><th scope="row">Bun · global store</th><td>1.04 s</td><td>874 ms</td><td>666 ms</td><td>661 ms</td><td>638 ms</td></tr><tr><th scope="row">pnpm 12.31</th><td>1.46 s</td><td>1.57 s</td><td>766 ms</td><td>711 ms</td><td>14 ms</td></tr><tr><th scope="row">pnpm · global store</th><td>1.49 s</td><td>1.54 s</td><td>749 ms</td><td>683 ms</td><td>14 ms</td></tr><tr><th scope="row">Aube 2.14</th><td>1.27 s</td><td>1.01 s</td><td>873 ms</td><td>663 ms</td><td>9 ms</td></tr><tr><th scope="row">npm 11.8</th><td>7.15 s</td><td>2.54 s</td><td>3.41 s</td><td>1.84 s</td><td>933 ms</td></tr></tbody></table></div>
+    <h4 class="sub">Footprint after install</h4>
+    <div class="tablebox"><table><thead><tr><th scope="col" class="l">Tool</th><th scope="col">Packages</th><th scope="col">Files</th><th scope="col">Package bytes</th><th scope="col">node_modules on disk</th><th scope="col">Cache + store</th><th scope="col">Lockfile</th><th scope="col">Peak memory</th></tr></thead><tbody><tr class="me"><th scope="row">bnpm</th><td>52</td><td>1,786</td><td>77 MB</td><td>344 KB</td><td>109 MB</td><td>35 KB</td><td>159 MB</td></tr><tr><th scope="row">Bun 1.5</th><td>52</td><td>1,786</td><td>77 MB</td><td>83 MB</td><td>90 MB</td><td>19 KB</td><td>160 MB</td></tr><tr><th scope="row">Bun · global store</th><td>52</td><td>1,786</td><td>77 MB</td><td>83 MB</td><td>90 MB</td><td>19 KB</td><td>159 MB</td></tr><tr><th scope="row">pnpm 12.31</th><td>52</td><td>1,786</td><td>77 MB</td><td>83 MB</td><td>125 MB</td><td>25 KB</td><td>159 MB</td></tr><tr><th scope="row">pnpm · global store</th><td>52</td><td>1,786</td><td>77 MB</td><td>392 KB</td><td>128 MB</td><td>25 KB</td><td>160 MB</td></tr><tr><th scope="row">Aube 2.14</th><td>52</td><td>1,786</td><td>77 MB</td><td>460 KB</td><td>117 MB</td><td>25 KB</td><td>159 MB</td></tr><tr><th scope="row">npm 11.8</th><td>54</td><td>1,795</td><td>112 MB</td><td>118 MB</td><td>191 MB</td><td>38 KB</td><td>244 MB</td></tr></tbody></table></div>
+  </section><section class="panel" id="size-angular" data-size="angular">
+    <div class="panel-head"><h3>Angular project</h3><p class="desc">A fresh Angular 20 app from ng new (defaults). New project: 3 rounds. About 503 packages once installed.</p></div>
+    <div class="grid2"><div class="scen"><h4>Cold</h4><p class="desc">No cache, no lockfile</p><div class="bars"><div class="bar-row me" title="bnpm: median 1.67 s; runs 2.00 s, 1.64 s, 1.67 s">
+      <span class="who">bnpm</span>
+      <span class="track"><span class="fill" style="width:7.42%"></span></span>
+      <span class="val">1.67 s<small>fastest</small></span></div><div class="bar-row" title="Bun 1.5: median 1.74 s; runs 1.24 s, 1.83 s, 1.74 s">
+      <span class="who">Bun 1.5</span>
+      <span class="track"><span class="fill" style="width:7.73%"></span></span>
+      <span class="val">1.74 s<small>1.0×</small></span></div><div class="bar-row" title="Bun · global store: median 1.95 s; runs 1.95 s, 1.83 s, 2.07 s">
+      <span class="who">Bun · global store</span>
+      <span class="track"><span class="fill" style="width:8.67%"></span></span>
+      <span class="val">1.95 s<small>1.2×</small></span></div><div class="bar-row" title="Aube 2.14: median 3.26 s; runs 2.91 s, 3.28 s, 3.26 s">
+      <span class="who">Aube 2.14</span>
+      <span class="track"><span class="fill" style="width:14.52%"></span></span>
+      <span class="val">3.26 s<small>2.0×</small></span></div><div class="bar-row" title="pnpm 12.31: median 3.63 s; runs 3.81 s, 3.02 s, 3.63 s">
+      <span class="who">pnpm 12.31</span>
+      <span class="track"><span class="fill" style="width:16.16%"></span></span>
+      <span class="val">3.63 s<small>2.2×</small></span></div><div class="bar-row" title="pnpm · global store: median 3.82 s; runs 3.82 s, 3.43 s, 4.05 s">
+      <span class="who">pnpm · global store</span>
+      <span class="track"><span class="fill" style="width:17.01%"></span></span>
+      <span class="val">3.82 s<small>2.3×</small></span></div><div class="bar-row" title="npm 11.8: median 22.5 s; runs 22.5 s, 22.1 s, 23.2 s">
+      <span class="who">npm 11.8</span>
+      <span class="track"><span class="fill" style="width:100.00%"></span></span>
+      <span class="val">22.5 s<small>13.5×</small></span></div></div></div><div class="scen"><h4>Cold + lockfile</h4><p class="desc">No cache, lockfile (fresh CI machine)</p><div class="bars"><div class="bar-row me" title="bnpm: median 883 ms; runs 881 ms, 883 ms, 1.04 s">
+      <span class="who">bnpm</span>
+      <span class="track"><span class="fill" style="width:12.16%"></span></span>
+      <span class="val">883 ms<small>fastest</small></span></div><div class="bar-row" title="Bun 1.5: median 1.22 s; runs 1.22 s, 1.09 s, 1.24 s">
+      <span class="who">Bun 1.5</span>
+      <span class="track"><span class="fill" style="width:16.76%"></span></span>
+      <span class="val">1.22 s<small>1.4×</small></span></div><div class="bar-row" title="Bun · global store: median 1.64 s; runs 1.84 s, 1.64 s, 1.49 s">
+      <span class="who">Bun · global store</span>
+      <span class="track"><span class="fill" style="width:22.59%"></span></span>
+      <span class="val">1.64 s<small>1.9×</small></span></div><div class="bar-row" title="Aube 2.14: median 2.19 s; runs 2.56 s, 2.17 s, 2.19 s">
+      <span class="who">Aube 2.14</span>
+      <span class="track"><span class="fill" style="width:30.22%"></span></span>
+      <span class="val">2.19 s<small>2.5×</small></span></div><div class="bar-row" title="pnpm · global store: median 2.49 s; runs 2.49 s, 2.45 s, 2.56 s">
+      <span class="who">pnpm · global store</span>
+      <span class="track"><span class="fill" style="width:34.34%"></span></span>
+      <span class="val">2.49 s<small>2.8×</small></span></div><div class="bar-row" title="pnpm 12.31: median 2.64 s; runs 2.27 s, 2.64 s, 3.24 s">
+      <span class="who">pnpm 12.31</span>
+      <span class="track"><span class="fill" style="width:36.39%"></span></span>
+      <span class="val">2.64 s<small>3.0×</small></span></div><div class="bar-row" title="npm 11.8: median 7.26 s; runs 7.04 s, 7.44 s, 7.26 s">
+      <span class="who">npm 11.8</span>
+      <span class="track"><span class="fill" style="width:100.00%"></span></span>
+      <span class="val">7.26 s<small>8.2×</small></span></div></div></div><div class="scen"><h4>Warm</h4><p class="desc">Cache, no lockfile</p><div class="bars"><div class="bar-row me" title="bnpm: median 26 ms; runs 26 ms, 27 ms, 26 ms">
+      <span class="who">bnpm</span>
+      <span class="track"><span class="fill" style="width:0.80%"></span></span>
+      <span class="val">26 ms<small>fastest</small></span></div><div class="bar-row" title="Bun · global store: median 166 ms; runs 164 ms, 166 ms, 166 ms">
+      <span class="who">Bun · global store</span>
+      <span class="track"><span class="fill" style="width:1.80%"></span></span>
+      <span class="val">166 ms<small>6.4×</small></span></div><div class="bar-row" title="Bun 1.5: median 264 ms; runs 264 ms, 265 ms, 263 ms">
+      <span class="who">Bun 1.5</span>
+      <span class="track"><span class="fill" style="width:2.87%"></span></span>
+      <span class="val">264 ms<small>10.1×</small></span></div><div class="bar-row" title="pnpm · global store: median 402 ms; runs 553 ms, 402 ms, 395 ms">
+      <span class="who">pnpm · global store</span>
+      <span class="track"><span class="fill" style="width:4.37%"></span></span>
+      <span class="val">402 ms<small>15.4×</small></span></div><div class="bar-row" title="Aube 2.14: median 447 ms; runs 447 ms, 436 ms, 596 ms">
+      <span class="who">Aube 2.14</span>
+      <span class="track"><span class="fill" style="width:4.85%"></span></span>
+      <span class="val">447 ms<small>17.1×</small></span></div><div class="bar-row" title="pnpm 12.31: median 684 ms; runs 1.04 s, 684 ms, 670 ms">
+      <span class="who">pnpm 12.31</span>
+      <span class="track"><span class="fill" style="width:7.43%"></span></span>
+      <span class="val">684 ms<small>26.2×</small></span></div><div class="bar-row" title="npm 11.8: median 9.20 s; runs 9.20 s, 9.19 s, 9.22 s">
+      <span class="who">npm 11.8</span>
+      <span class="track"><span class="fill" style="width:100.00%"></span></span>
+      <span class="val">9.20 s<small>353.0×</small></span></div></div></div><div class="scen"><h4>Warm + lockfile</h4><p class="desc">Cache and lockfile, no node_modules (fresh clone)</p><div class="bars"><div class="bar-row me" title="bnpm: median 26 ms; runs 27 ms, 26 ms, 26 ms">
+      <span class="who">bnpm</span>
+      <span class="track"><span class="fill" style="width:0.80%"></span></span>
+      <span class="val">26 ms<small>fastest</small></span></div><div class="bar-row" title="Aube 2.14: median 120 ms; runs 121 ms, 118 ms, 120 ms">
+      <span class="who">Aube 2.14</span>
+      <span class="track"><span class="fill" style="width:2.60%"></span></span>
+      <span class="val">120 ms<small>4.6×</small></span></div><div class="bar-row" title="pnpm · global store: median 140 ms; runs 140 ms, 136 ms, 153 ms">
+      <span class="who">pnpm · global store</span>
+      <span class="track"><span class="fill" style="width:3.04%"></span></span>
+      <span class="val">140 ms<small>5.3×</small></span></div><div class="bar-row" title="Bun · global store: median 142 ms; runs 145 ms, 141 ms, 142 ms">
+      <span class="who">Bun · global store</span>
+      <span class="track"><span class="fill" style="width:3.08%"></span></span>
+      <span class="val">142 ms<small>5.4×</small></span></div><div class="bar-row" title="Bun 1.5: median 242 ms; runs 242 ms, 240 ms, 242 ms">
+      <span class="who">Bun 1.5</span>
+      <span class="track"><span class="fill" style="width:5.25%"></span></span>
+      <span class="val">242 ms<small>9.2×</small></span></div><div class="bar-row" title="pnpm 12.31: median 440 ms; runs 451 ms, 437 ms, 440 ms">
+      <span class="who">pnpm 12.31</span>
+      <span class="track"><span class="fill" style="width:9.54%"></span></span>
+      <span class="val">440 ms<small>16.8×</small></span></div><div class="bar-row" title="npm 11.8: median 4.61 s; runs 4.61 s, 4.60 s, 4.62 s">
+      <span class="who">npm 11.8</span>
+      <span class="track"><span class="fill" style="width:100.00%"></span></span>
+      <span class="val">4.61 s<small>175.9×</small></span></div></div></div><div class="scen"><h4>Repeat</h4><p class="desc">Everything installed; run install again</p><div class="bars"><div class="bar-row me" title="bnpm: median 6 ms; runs 7 ms, 6 ms, 6 ms">
+      <span class="who">bnpm</span>
+      <span class="track"><span class="fill" style="width:0.99%"></span></span>
+      <span class="val">6 ms<small>fastest</small></span></div><div class="bar-row" title="Bun 1.5: median 11 ms; runs 12 ms, 11 ms, 11 ms">
+      <span class="who">Bun 1.5</span>
+      <span class="track"><span class="fill" style="width:1.85%"></span></span>
+      <span class="val">11 ms<small>1.9×</small></span></div><div class="bar-row" title="Bun · global store: median 12 ms; runs 12 ms, 12 ms, 11 ms">
+      <span class="who">Bun · global store</span>
+      <span class="track"><span class="fill" style="width:1.97%"></span></span>
+      <span class="val">12 ms<small>2.0×</small></span></div><div class="bar-row" title="pnpm 12.31: median 14 ms; runs 14 ms, 15 ms, 14 ms">
+      <span class="who">pnpm 12.31</span>
+      <span class="track"><span class="fill" style="width:2.36%"></span></span>
+      <span class="val">14 ms<small>2.4×</small></span></div><div class="bar-row" title="pnpm · global store: median 15 ms; runs 15 ms, 15 ms, 14 ms">
+      <span class="who">pnpm · global store</span>
+      <span class="track"><span class="fill" style="width:2.41%"></span></span>
+      <span class="val">15 ms<small>2.4×</small></span></div><div class="bar-row" title="Aube 2.14: median 34 ms; runs 34 ms, 34 ms, 33 ms">
+      <span class="who">Aube 2.14</span>
+      <span class="track"><span class="fill" style="width:5.60%"></span></span>
+      <span class="val">34 ms<small>5.6×</small></span></div><div class="bar-row" title="npm 11.8: median 602 ms; runs 604 ms, 601 ms, 602 ms">
+      <span class="who">npm 11.8</span>
+      <span class="track"><span class="fill" style="width:100.00%"></span></span>
+      <span class="val">602 ms<small>100.7×</small></span></div></div></div></div>
+    <h4 class="sub">All install times (median of 3)</h4>
+    <div class="tablebox"><table><thead><tr><th scope="col" class="l">Tool</th><th scope="col">Cold</th><th scope="col">Cold + lockfile</th><th scope="col">Warm</th><th scope="col">Warm + lockfile</th><th scope="col">Repeat</th></tr></thead><tbody><tr class="me"><th scope="row">bnpm</th><td>1.67 s</td><td>883 ms</td><td>26 ms</td><td>26 ms</td><td>6 ms</td></tr><tr><th scope="row">Bun 1.5</th><td>1.74 s</td><td>1.22 s</td><td>264 ms</td><td>242 ms</td><td>11 ms</td></tr><tr><th scope="row">Bun · global store</th><td>1.95 s</td><td>1.64 s</td><td>166 ms</td><td>142 ms</td><td>12 ms</td></tr><tr><th scope="row">pnpm 12.31</th><td>3.63 s</td><td>2.64 s</td><td>684 ms</td><td>440 ms</td><td>14 ms</td></tr><tr><th scope="row">pnpm · global store</th><td>3.82 s</td><td>2.49 s</td><td>402 ms</td><td>140 ms</td><td>15 ms</td></tr><tr><th scope="row">Aube 2.14</th><td>3.26 s</td><td>2.19 s</td><td>447 ms</td><td>120 ms</td><td>34 ms</td></tr><tr><th scope="row">npm 11.8</th><td>22.5 s</td><td>7.26 s</td><td>9.20 s</td><td>4.61 s</td><td>602 ms</td></tr></tbody></table></div>
+    <h4 class="sub">Footprint after install</h4>
+    <div class="tablebox"><table><thead><tr><th scope="col" class="l">Tool</th><th scope="col">Packages</th><th scope="col">Files</th><th scope="col">Package bytes</th><th scope="col">node_modules on disk</th><th scope="col">Cache + store</th><th scope="col">Lockfile</th><th scope="col">Peak memory</th></tr></thead><tbody><tr class="me"><th scope="row">bnpm</th><td>503</td><td>22,283</td><td>211 MB</td><td>2 MB</td><td>354 MB</td><td>282 KB</td><td>9 MB</td></tr><tr><th scope="row">Bun 1.5</th><td>487</td><td>21,793</td><td>200 MB</td><td>252 MB</td><td>281 MB</td><td>141 KB</td><td>46 MB</td></tr><tr><th scope="row">Bun · global store</th><td>487</td><td>20,642</td><td>186 MB</td><td>46 MB</td><td>296 MB</td><td>141 KB</td><td>48 MB</td></tr><tr><th scope="row">pnpm 12.31</th><td>494</td><td>21,394</td><td>189 MB</td><td>248 MB</td><td>349 MB</td><td>180 KB</td><td>124 MB</td></tr><tr><th scope="row">pnpm · global store</th><td>494</td><td>21,394</td><td>189 MB</td><td>2 MB</td><td>375 MB</td><td>180 KB</td><td>118 MB</td></tr><tr><th scope="row">Aube 2.14</th><td>487</td><td>20,642</td><td>197 MB</td><td>8 MB</td><td>353 MB</td><td>177 KB</td><td>70 MB</td></tr><tr><th scope="row">npm 11.8</th><td>491</td><td>21,785</td><td>215 MB</td><td>274 MB</td><td>332 MB</td><td>306 KB</td><td>585 MB</td></tr></tbody></table></div>
+  </section><section class="panel" id="size-vue" data-size="vue">
+    <div class="panel-head"><h3>Vue project</h3><p class="desc">A fresh Vue 3 app from create-vue: TypeScript, Router, Pinia, Vitest, ESLint. New project: 3 rounds. About 336 packages once installed.</p></div>
+    <div class="grid2"><div class="scen"><h4>Cold</h4><p class="desc">No cache, no lockfile</p><div class="bars"><div class="bar-row me" title="bnpm: median 1.17 s; runs 1.13 s, 1.17 s, 1.21 s">
+      <span class="who">bnpm</span>
+      <span class="track"><span class="fill" style="width:5.67%"></span></span>
+      <span class="val">1.17 s<small>fastest</small></span></div><div class="bar-row" title="Bun 1.5: median 1.19 s; runs 1.19 s, 1.07 s, 1.25 s">
+      <span class="who">Bun 1.5</span>
+      <span class="track"><span class="fill" style="width:5.81%"></span></span>
+      <span class="val">1.19 s<small>1.0×</small></span></div><div class="bar-row" title="Bun · global store: median 1.45 s; runs 1.47 s, 1.45 s, 1.41 s">
+      <span class="who">Bun · global store</span>
+      <span class="track"><span class="fill" style="width:7.07%"></span></span>
+      <span class="val">1.45 s<small>1.2×</small></span></div><div class="bar-row" title="Aube 2.14: median 1.67 s; runs 1.67 s, 1.77 s, 1.54 s">
+      <span class="who">Aube 2.14</span>
+      <span class="track"><span class="fill" style="width:8.13%"></span></span>
+      <span class="val">1.67 s<small>1.4×</small></span></div><div class="bar-row" title="pnpm 12.31: median 2.62 s; runs 2.94 s, 2.11 s, 2.62 s">
+      <span class="who">pnpm 12.31</span>
+      <span class="track"><span class="fill" style="width:12.73%"></span></span>
+      <span class="val">2.62 s<small>2.2×</small></span></div><div class="bar-row" title="pnpm · global store: median 2.65 s; runs 2.83 s, 2.61 s, 2.65 s">
+      <span class="who">pnpm · global store</span>
+      <span class="track"><span class="fill" style="width:12.90%"></span></span>
+      <span class="val">2.65 s<small>2.3×</small></span></div><div class="bar-row" title="npm 11.8: median 20.5 s; runs 21.4 s, 20.5 s, 20.4 s">
+      <span class="who">npm 11.8</span>
+      <span class="track"><span class="fill" style="width:100.00%"></span></span>
+      <span class="val">20.5 s<small>17.6×</small></span></div></div></div><div class="scen"><h4>Cold + lockfile</h4><p class="desc">No cache, lockfile (fresh CI machine)</p><div class="bars"><div class="bar-row" title="Bun 1.5: median 621 ms; runs 702 ms, 560 ms, 621 ms">
+      <span class="who">Bun 1.5</span>
+      <span class="track"><span class="fill" style="width:12.30%"></span></span>
+      <span class="val">621 ms<small>fastest</small></span></div><div class="bar-row me" title="bnpm: median 687 ms; runs 582 ms, 687 ms, 904 ms">
+      <span class="who">bnpm</span>
+      <span class="track"><span class="fill" style="width:13.61%"></span></span>
+      <span class="val">687 ms<small>1.1×</small></span></div><div class="bar-row" title="Bun · global store: median 892 ms; runs 939 ms, 892 ms, 825 ms">
+      <span class="who">Bun · global store</span>
+      <span class="track"><span class="fill" style="width:17.66%"></span></span>
+      <span class="val">892 ms<small>1.4×</small></span></div><div class="bar-row" title="Aube 2.14: median 1.23 s; runs 1.23 s, 1.17 s, 1.25 s">
+      <span class="who">Aube 2.14</span>
+      <span class="track"><span class="fill" style="width:24.34%"></span></span>
+      <span class="val">1.23 s<small>2.0×</small></span></div><div class="bar-row" title="pnpm 12.31: median 1.94 s; runs 1.89 s, 1.94 s, 2.59 s">
+      <span class="who">pnpm 12.31</span>
+      <span class="track"><span class="fill" style="width:38.35%"></span></span>
+      <span class="val">1.94 s<small>3.1×</small></span></div><div class="bar-row" title="pnpm · global store: median 1.99 s; runs 1.76 s, 1.99 s, 2.29 s">
+      <span class="who">pnpm · global store</span>
+      <span class="track"><span class="fill" style="width:39.45%"></span></span>
+      <span class="val">1.99 s<small>3.2×</small></span></div><div class="bar-row" title="npm 11.8: median 5.05 s; runs 5.23 s, 5.05 s, 4.86 s">
+      <span class="who">npm 11.8</span>
+      <span class="track"><span class="fill" style="width:100.00%"></span></span>
+      <span class="val">5.05 s<small>8.1×</small></span></div></div></div><div class="scen"><h4>Warm</h4><p class="desc">Cache, no lockfile</p><div class="bars"><div class="bar-row me" title="bnpm: median 19 ms; runs 22 ms, 18 ms, 19 ms">
+      <span class="who">bnpm</span>
+      <span class="track"><span class="fill" style="width:0.80%"></span></span>
+      <span class="val">19 ms<small>fastest</small></span></div><div class="bar-row" title="Bun · global store: median 46 ms; runs 47 ms, 45 ms, 46 ms">
+      <span class="who">Bun · global store</span>
+      <span class="track"><span class="fill" style="width:0.80%"></span></span>
+      <span class="val">46 ms<small>2.5×</small></span></div><div class="bar-row" title="Bun 1.5: median 97 ms; runs 97 ms, 95 ms, 98 ms">
+      <span class="who">Bun 1.5</span>
+      <span class="track"><span class="fill" style="width:0.97%"></span></span>
+      <span class="val">97 ms<small>5.2×</small></span></div><div class="bar-row" title="pnpm · global store: median 321 ms; runs 347 ms, 257 ms, 321 ms">
+      <span class="who">pnpm · global store</span>
+      <span class="track"><span class="fill" style="width:3.23%"></span></span>
+      <span class="val">321 ms<small>17.3×</small></span></div><div class="bar-row" title="Aube 2.14: median 346 ms; runs 346 ms, 377 ms, 335 ms">
+      <span class="who">Aube 2.14</span>
+      <span class="track"><span class="fill" style="width:3.48%"></span></span>
+      <span class="val">346 ms<small>18.7×</small></span></div><div class="bar-row" title="pnpm 12.31: median 499 ms; runs 612 ms, 466 ms, 499 ms">
+      <span class="who">pnpm 12.31</span>
+      <span class="track"><span class="fill" style="width:5.03%"></span></span>
+      <span class="val">499 ms<small>27.0×</small></span></div><div class="bar-row" title="npm 11.8: median 9.92 s; runs 9.96 s, 9.92 s, 9.53 s">
+      <span class="who">npm 11.8</span>
+      <span class="track"><span class="fill" style="width:100.00%"></span></span>
+      <span class="val">9.92 s<small>536.0×</small></span></div></div></div><div class="scen"><h4>Warm + lockfile</h4><p class="desc">Cache and lockfile, no node_modules (fresh clone)</p><div class="bars"><div class="bar-row" title="Bun · global store: median 18 ms; runs 18 ms, 18 ms, 17 ms">
+      <span class="who">Bun · global store</span>
+      <span class="track"><span class="fill" style="width:0.80%"></span></span>
+      <span class="val">18 ms<small>fastest</small></span></div><div class="bar-row me" title="bnpm: median 18 ms; runs 19 ms, 18 ms, 18 ms">
+      <span class="who">bnpm</span>
+      <span class="track"><span class="fill" style="width:0.80%"></span></span>
+      <span class="val">18 ms<small>1.0×</small></span></div><div class="bar-row" title="Aube 2.14: median 55 ms; runs 54 ms, 55 ms, 57 ms">
+      <span class="who">Aube 2.14</span>
+      <span class="track"><span class="fill" style="width:1.97%"></span></span>
+      <span class="val">55 ms<small>3.1×</small></span></div><div class="bar-row" title="Bun 1.5: median 68 ms; runs 67 ms, 68 ms, 68 ms">
+      <span class="who">Bun 1.5</span>
+      <span class="track"><span class="fill" style="width:2.43%"></span></span>
+      <span class="val">68 ms<small>3.8×</small></span></div><div class="bar-row" title="pnpm · global store: median 93 ms; runs 93 ms, 94 ms, 92 ms">
+      <span class="who">pnpm · global store</span>
+      <span class="track"><span class="fill" style="width:3.32%"></span></span>
+      <span class="val">93 ms<small>5.2×</small></span></div><div class="bar-row" title="pnpm 12.31: median 282 ms; runs 223 ms, 285 ms, 282 ms">
+      <span class="who">pnpm 12.31</span>
+      <span class="track"><span class="fill" style="width:10.06%"></span></span>
+      <span class="val">282 ms<small>15.9×</small></span></div><div class="bar-row" title="npm 11.8: median 2.80 s; runs 2.80 s, 2.81 s, 2.77 s">
+      <span class="who">npm 11.8</span>
+      <span class="track"><span class="fill" style="width:100.00%"></span></span>
+      <span class="val">2.80 s<small>158.0×</small></span></div></div></div><div class="scen"><h4>Repeat</h4><p class="desc">Everything installed; run install again</p><div class="bars"><div class="bar-row me" title="bnpm: median 4 ms; runs 4 ms, 4 ms, 5 ms">
+      <span class="who">bnpm</span>
+      <span class="track"><span class="fill" style="width:0.94%"></span></span>
+      <span class="val">4 ms<small>fastest</small></span></div><div class="bar-row" title="Bun 1.5: median 8 ms; runs 10 ms, 8 ms, 8 ms">
+      <span class="who">Bun 1.5</span>
+      <span class="track"><span class="fill" style="width:1.76%"></span></span>
+      <span class="val">8 ms<small>1.9×</small></span></div><div class="bar-row" title="Bun · global store: median 9 ms; runs 9 ms, 9 ms, 9 ms">
+      <span class="who">Bun · global store</span>
+      <span class="track"><span class="fill" style="width:1.90%"></span></span>
+      <span class="val">9 ms<small>2.0×</small></span></div><div class="bar-row" title="pnpm · global store: median 17 ms; runs 17 ms, 17 ms, 17 ms">
+      <span class="who">pnpm · global store</span>
+      <span class="track"><span class="fill" style="width:3.64%"></span></span>
+      <span class="val">17 ms<small>3.9×</small></span></div><div class="bar-row" title="pnpm 12.31: median 18 ms; runs 18 ms, 17 ms, 18 ms">
+      <span class="who">pnpm 12.31</span>
+      <span class="track"><span class="fill" style="width:3.78%"></span></span>
+      <span class="val">18 ms<small>4.0×</small></span></div><div class="bar-row" title="Aube 2.14: median 21 ms; runs 21 ms, 21 ms, 21 ms">
+      <span class="who">Aube 2.14</span>
+      <span class="track"><span class="fill" style="width:4.43%"></span></span>
+      <span class="val">21 ms<small>4.7×</small></span></div><div class="bar-row" title="npm 11.8: median 474 ms; runs 477 ms, 474 ms, 471 ms">
+      <span class="who">npm 11.8</span>
+      <span class="track"><span class="fill" style="width:100.00%"></span></span>
+      <span class="val">474 ms<small>106.3×</small></span></div></div></div></div>
+    <h4 class="sub">All install times (median of 3)</h4>
+    <div class="tablebox"><table><thead><tr><th scope="col" class="l">Tool</th><th scope="col">Cold</th><th scope="col">Cold + lockfile</th><th scope="col">Warm</th><th scope="col">Warm + lockfile</th><th scope="col">Repeat</th></tr></thead><tbody><tr class="me"><th scope="row">bnpm</th><td>1.17 s</td><td>687 ms</td><td>19 ms</td><td>18 ms</td><td>4 ms</td></tr><tr><th scope="row">Bun 1.5</th><td>1.19 s</td><td>621 ms</td><td>97 ms</td><td>68 ms</td><td>8 ms</td></tr><tr><th scope="row">Bun · global store</th><td>1.45 s</td><td>892 ms</td><td>46 ms</td><td>18 ms</td><td>9 ms</td></tr><tr><th scope="row">pnpm 12.31</th><td>2.62 s</td><td>1.94 s</td><td>499 ms</td><td>282 ms</td><td>18 ms</td></tr><tr><th scope="row">pnpm · global store</th><td>2.65 s</td><td>1.99 s</td><td>321 ms</td><td>93 ms</td><td>17 ms</td></tr><tr><th scope="row">Aube 2.14</th><td>1.67 s</td><td>1.23 s</td><td>346 ms</td><td>55 ms</td><td>21 ms</td></tr><tr><th scope="row">npm 11.8</th><td>20.5 s</td><td>5.05 s</td><td>9.92 s</td><td>2.80 s</td><td>474 ms</td></tr></tbody></table></div>
+    <h4 class="sub">Footprint after install</h4>
+    <div class="tablebox"><table><thead><tr><th scope="col" class="l">Tool</th><th scope="col">Packages</th><th scope="col">Files</th><th scope="col">Package bytes</th><th scope="col">node_modules on disk</th><th scope="col">Cache + store</th><th scope="col">Lockfile</th><th scope="col">Peak memory</th></tr></thead><tbody><tr class="me"><th scope="row">bnpm</th><td>336</td><td>9,364</td><td>171 MB</td><td>2 MB</td><td>282 MB</td><td>169 KB</td><td>8 MB</td></tr><tr><th scope="row">Bun 1.5</th><td>335</td><td>9,518</td><td>172 MB</td><td>200 MB</td><td>240 MB</td><td>92 KB</td><td>12 MB</td></tr><tr><th scope="row">Bun · global store</th><td>335</td><td>9,316</td><td>171 MB</td><td>6 MB</td><td>250 MB</td><td>92 KB</td><td>13 MB</td></tr><tr><th scope="row">pnpm 12.31</th><td>336</td><td>9,364</td><td>171 MB</td><td>202 MB</td><td>333 MB</td><td>122 KB</td><td>108 MB</td></tr><tr><th scope="row">pnpm · global store</th><td>336</td><td>9,364</td><td>171 MB</td><td>2 MB</td><td>348 MB</td><td>122 KB</td><td>102 MB</td></tr><tr><th scope="row">Aube 2.14</th><td>336</td><td>9,364</td><td>171 MB</td><td>2 MB</td><td>263 MB</td><td>122 KB</td><td>45 MB</td></tr><tr><th scope="row">npm 11.8</th><td>339</td><td>9,543</td><td>223 MB</td><td>254 MB</td><td>429 MB</td><td>199 KB</td><td>519 MB</td></tr></tbody></table></div>
+  </section><section class="panel" id="size-rr" data-size="rr">
+    <div class="panel-head"><h3>React Router project</h3><p class="desc">A fresh React Router 7 framework app from create-react-router. New project: 3 rounds. About 185 packages once installed.</p></div>
+    <div class="grid2"><div class="scen"><h4>Cold</h4><p class="desc">No cache, no lockfile</p><div class="bars"><div class="bar-row" title="Bun 1.5: median 697 ms; runs 697 ms, 782 ms, 688 ms">
+      <span class="who">Bun 1.5</span>
+      <span class="track"><span class="fill" style="width:5.70%"></span></span>
+      <span class="val">697 ms<small>fastest</small></span></div><div class="bar-row me" title="bnpm: median 734 ms; runs 734 ms, 749 ms, 734 ms">
+      <span class="who">bnpm</span>
+      <span class="track"><span class="fill" style="width:6.01%"></span></span>
+      <span class="val">734 ms<small>1.1×</small></span></div><div class="bar-row" title="Bun · global store: median 842 ms; runs 721 ms, 872 ms, 842 ms">
+      <span class="who">Bun · global store</span>
+      <span class="track"><span class="fill" style="width:6.89%"></span></span>
+      <span class="val">842 ms<small>1.2×</small></span></div><div class="bar-row" title="Aube 2.14: median 1.19 s; runs 1.11 s, 1.26 s, 1.19 s">
+      <span class="who">Aube 2.14</span>
+      <span class="track"><span class="fill" style="width:9.77%"></span></span>
+      <span class="val">1.19 s<small>1.7×</small></span></div><div class="bar-row" title="pnpm 12.31: median 1.50 s; runs 1.42 s, 1.50 s, 1.71 s">
+      <span class="who">pnpm 12.31</span>
+      <span class="track"><span class="fill" style="width:12.27%"></span></span>
+      <span class="val">1.50 s<small>2.2×</small></span></div><div class="bar-row" title="pnpm · global store: median 1.52 s; runs 1.84 s, 1.52 s, 1.44 s">
+      <span class="who">pnpm · global store</span>
+      <span class="track"><span class="fill" style="width:12.45%"></span></span>
+      <span class="val">1.52 s<small>2.2×</small></span></div><div class="bar-row" title="npm 11.8: median 12.2 s; runs 12.5 s, 12.2 s, 11.6 s">
+      <span class="who">npm 11.8</span>
+      <span class="track"><span class="fill" style="width:100.00%"></span></span>
+      <span class="val">12.2 s<small>17.5×</small></span></div></div></div><div class="scen"><h4>Cold + lockfile</h4><p class="desc">No cache, lockfile (fresh CI machine)</p><div class="bars"><div class="bar-row" title="Bun 1.5: median 356 ms; runs 338 ms, 356 ms, 361 ms">
+      <span class="who">Bun 1.5</span>
+      <span class="track"><span class="fill" style="width:11.87%"></span></span>
+      <span class="val">356 ms<small>fastest</small></span></div><div class="bar-row" title="Bun · global store: median 392 ms; runs 392 ms, 384 ms, 505 ms">
+      <span class="who">Bun · global store</span>
+      <span class="track"><span class="fill" style="width:13.07%"></span></span>
+      <span class="val">392 ms<small>1.1×</small></span></div><div class="bar-row me" title="bnpm: median 414 ms; runs 392 ms, 414 ms, 417 ms">
+      <span class="who">bnpm</span>
+      <span class="track"><span class="fill" style="width:13.82%"></span></span>
+      <span class="val">414 ms<small>1.2×</small></span></div><div class="bar-row" title="Aube 2.14: median 619 ms; runs 632 ms, 619 ms, 587 ms">
+      <span class="who">Aube 2.14</span>
+      <span class="track"><span class="fill" style="width:20.66%"></span></span>
+      <span class="val">619 ms<small>1.7×</small></span></div><div class="bar-row" title="pnpm · global store: median 1.32 s; runs 1.26 s, 1.32 s, 1.49 s">
+      <span class="who">pnpm · global store</span>
+      <span class="track"><span class="fill" style="width:44.09%"></span></span>
+      <span class="val">1.32 s<small>3.7×</small></span></div><div class="bar-row" title="pnpm 12.31: median 1.37 s; runs 1.27 s, 1.37 s, 1.41 s">
+      <span class="who">pnpm 12.31</span>
+      <span class="track"><span class="fill" style="width:45.79%"></span></span>
+      <span class="val">1.37 s<small>3.9×</small></span></div><div class="bar-row" title="npm 11.8: median 3.00 s; runs 3.07 s, 2.89 s, 3.00 s">
+      <span class="who">npm 11.8</span>
+      <span class="track"><span class="fill" style="width:100.00%"></span></span>
+      <span class="val">3.00 s<small>8.4×</small></span></div></div></div><div class="scen"><h4>Warm</h4><p class="desc">Cache, no lockfile</p><div class="bars"><div class="bar-row me" title="bnpm: median 12 ms; runs 12 ms, 12 ms, 13 ms">
+      <span class="who">bnpm</span>
+      <span class="track"><span class="fill" style="width:0.80%"></span></span>
+      <span class="val">12 ms<small>fastest</small></span></div><div class="bar-row" title="Bun · global store: median 35 ms; runs 39 ms, 35 ms, 35 ms">
+      <span class="who">Bun · global store</span>
+      <span class="track"><span class="fill" style="width:0.80%"></span></span>
+      <span class="val">35 ms<small>2.8×</small></span></div><div class="bar-row" title="Bun 1.5: median 65 ms; runs 63 ms, 65 ms, 65 ms">
+      <span class="who">Bun 1.5</span>
+      <span class="track"><span class="fill" style="width:1.39%"></span></span>
+      <span class="val">65 ms<small>5.3×</small></span></div><div class="bar-row" title="pnpm · global store: median 159 ms; runs 159 ms, 449 ms, 159 ms">
+      <span class="who">pnpm · global store</span>
+      <span class="track"><span class="fill" style="width:3.39%"></span></span>
+      <span class="val">159 ms<small>12.9×</small></span></div><div class="bar-row" title="pnpm 12.31: median 252 ms; runs 252 ms, 527 ms, 243 ms">
+      <span class="who">pnpm 12.31</span>
+      <span class="track"><span class="fill" style="width:5.38%"></span></span>
+      <span class="val">252 ms<small>20.4×</small></span></div><div class="bar-row" title="Aube 2.14: median 407 ms; runs 848 ms, 407 ms, 333 ms">
+      <span class="who">Aube 2.14</span>
+      <span class="track"><span class="fill" style="width:8.67%"></span></span>
+      <span class="val">407 ms<small>32.9×</small></span></div><div class="bar-row" title="npm 11.8: median 4.69 s; runs 4.69 s, 4.69 s, 4.74 s">
+      <span class="who">npm 11.8</span>
+      <span class="track"><span class="fill" style="width:100.00%"></span></span>
+      <span class="val">4.69 s<small>379.1×</small></span></div></div></div><div class="scen"><h4>Warm + lockfile</h4><p class="desc">Cache and lockfile, no node_modules (fresh clone)</p><div class="bars"><div class="bar-row me" title="bnpm: median 12 ms; runs 12 ms, 12 ms, 12 ms">
+      <span class="who">bnpm</span>
+      <span class="track"><span class="fill" style="width:0.80%"></span></span>
+      <span class="val">12 ms<small>fastest</small></span></div><div class="bar-row" title="Bun · global store: median 13 ms; runs 14 ms, 13 ms, 13 ms">
+      <span class="who">Bun · global store</span>
+      <span class="track"><span class="fill" style="width:0.80%"></span></span>
+      <span class="val">13 ms<small>1.1×</small></span></div><div class="bar-row" title="Aube 2.14: median 33 ms; runs 32 ms, 33 ms, 33 ms">
+      <span class="who">Aube 2.14</span>
+      <span class="track"><span class="fill" style="width:1.86%"></span></span>
+      <span class="val">33 ms<small>2.7×</small></span></div><div class="bar-row" title="Bun 1.5: median 41 ms; runs 42 ms, 41 ms, 40 ms">
+      <span class="who">Bun 1.5</span>
+      <span class="track"><span class="fill" style="width:2.34%"></span></span>
+      <span class="val">41 ms<small>3.4×</small></span></div><div class="bar-row" title="pnpm · global store: median 63 ms; runs 63 ms, 63 ms, 63 ms">
+      <span class="who">pnpm · global store</span>
+      <span class="track"><span class="fill" style="width:3.56%"></span></span>
+      <span class="val">63 ms<small>5.2×</small></span></div><div class="bar-row" title="pnpm 12.31: median 141 ms; runs 139 ms, 141 ms, 141 ms">
+      <span class="who">pnpm 12.31</span>
+      <span class="track"><span class="fill" style="width:7.96%"></span></span>
+      <span class="val">141 ms<small>11.6×</small></span></div><div class="bar-row" title="npm 11.8: median 1.77 s; runs 1.77 s, 1.75 s, 1.81 s">
+      <span class="who">npm 11.8</span>
+      <span class="track"><span class="fill" style="width:100.00%"></span></span>
+      <span class="val">1.77 s<small>146.2×</small></span></div></div></div><div class="scen"><h4>Repeat</h4><p class="desc">Everything installed; run install again</p><div class="bars"><div class="bar-row me" title="bnpm: median 4 ms; runs 4 ms, 4 ms, 4 ms">
+      <span class="who">bnpm</span>
+      <span class="track"><span class="fill" style="width:1.08%"></span></span>
+      <span class="val">4 ms<small>fastest</small></span></div><div class="bar-row" title="Bun 1.5: median 7 ms; runs 7 ms, 7 ms, 7 ms">
+      <span class="who">Bun 1.5</span>
+      <span class="track"><span class="fill" style="width:1.87%"></span></span>
+      <span class="val">7 ms<small>1.7×</small></span></div><div class="bar-row" title="Bun · global store: median 7 ms; runs 7 ms, 7 ms, 7 ms">
+      <span class="who">Bun · global store</span>
+      <span class="track"><span class="fill" style="width:1.93%"></span></span>
+      <span class="val">7 ms<small>1.8×</small></span></div><div class="bar-row" title="pnpm · global store: median 14 ms; runs 14 ms, 15 ms, 14 ms">
+      <span class="who">pnpm · global store</span>
+      <span class="track"><span class="fill" style="width:3.88%"></span></span>
+      <span class="val">14 ms<small>3.6×</small></span></div><div class="bar-row" title="Aube 2.14: median 14 ms; runs 14 ms, 14 ms, 15 ms">
+      <span class="who">Aube 2.14</span>
+      <span class="track"><span class="fill" style="width:3.92%"></span></span>
+      <span class="val">14 ms<small>3.6×</small></span></div><div class="bar-row" title="pnpm 12.31: median 14 ms; runs 14 ms, 15 ms, 14 ms">
+      <span class="who">pnpm 12.31</span>
+      <span class="track"><span class="fill" style="width:3.93%"></span></span>
+      <span class="val">14 ms<small>3.6×</small></span></div><div class="bar-row" title="npm 11.8: median 365 ms; runs 365 ms, 364 ms, 368 ms">
+      <span class="who">npm 11.8</span>
+      <span class="track"><span class="fill" style="width:100.00%"></span></span>
+      <span class="val">365 ms<small>92.8×</small></span></div></div></div></div>
+    <h4 class="sub">All install times (median of 3)</h4>
+    <div class="tablebox"><table><thead><tr><th scope="col" class="l">Tool</th><th scope="col">Cold</th><th scope="col">Cold + lockfile</th><th scope="col">Warm</th><th scope="col">Warm + lockfile</th><th scope="col">Repeat</th></tr></thead><tbody><tr class="me"><th scope="row">bnpm</th><td>734 ms</td><td>414 ms</td><td>12 ms</td><td>12 ms</td><td>4 ms</td></tr><tr><th scope="row">Bun 1.5</th><td>697 ms</td><td>356 ms</td><td>65 ms</td><td>41 ms</td><td>7 ms</td></tr><tr><th scope="row">Bun · global store</th><td>842 ms</td><td>392 ms</td><td>35 ms</td><td>13 ms</td><td>7 ms</td></tr><tr><th scope="row">pnpm 12.31</th><td>1.50 s</td><td>1.37 s</td><td>252 ms</td><td>141 ms</td><td>14 ms</td></tr><tr><th scope="row">pnpm · global store</th><td>1.52 s</td><td>1.32 s</td><td>159 ms</td><td>63 ms</td><td>14 ms</td></tr><tr><th scope="row">Aube 2.14</th><td>1.19 s</td><td>619 ms</td><td>407 ms</td><td>33 ms</td><td>14 ms</td></tr><tr><th scope="row">npm 11.8</th><td>12.2 s</td><td>3.00 s</td><td>4.69 s</td><td>1.77 s</td><td>365 ms</td></tr></tbody></table></div>
+    <h4 class="sub">Footprint after install</h4>
+    <div class="tablebox"><table><thead><tr><th scope="col" class="l">Tool</th><th scope="col">Packages</th><th scope="col">Files</th><th scope="col">Package bytes</th><th scope="col">node_modules on disk</th><th scope="col">Cache + store</th><th scope="col">Lockfile</th><th scope="col">Peak memory</th></tr></thead><tbody><tr class="me"><th scope="row">bnpm</th><td>185</td><td>5,482</td><td>113 MB</td><td>928 KB</td><td>193 MB</td><td>94 KB</td><td>8 MB</td></tr><tr><th scope="row">Bun 1.5</th><td>181</td><td>5,387</td><td>108 MB</td><td>126 MB</td><td>155 MB</td><td>51 KB</td><td>12 MB</td></tr><tr><th scope="row">Bun · global store</th><td>181</td><td>5,360</td><td>108 MB</td><td>14 MB</td><td>160 MB</td><td>51 KB</td><td>12 MB</td></tr><tr><th scope="row">pnpm 12.31</th><td>181</td><td>5,360</td><td>108 MB</td><td>126 MB</td><td>249 MB</td><td>65 KB</td><td>98 MB</td></tr><tr><th scope="row">pnpm · global store</th><td>181</td><td>5,360</td><td>108 MB</td><td>948 KB</td><td>255 MB</td><td>65 KB</td><td>92 MB</td></tr><tr><th scope="row">Aube 2.14</th><td>181</td><td>5,360</td><td>108 MB</td><td>1 MB</td><td>208 MB</td><td>65 KB</td><td>39 MB</td></tr><tr><th scope="row">npm 11.8</th><td>184</td><td>5,400</td><td>146 MB</td><td>164 MB</td><td>342 MB</td><td>108 KB</td><td>332 MB</td></tr></tbody></table></div>
+  </section><section class="panel" id="size-docusaurus" data-size="docusaurus">
+    <div class="panel-head"><h3>Docusaurus project</h3><p class="desc">A fresh Docusaurus site (classic template, TypeScript): about 1,200 packages. New project: 3 rounds. About 1176 packages once installed.</p></div>
+    <div class="grid2"><div class="scen"><h4>Cold</h4><p class="desc">No cache, no lockfile</p><div class="bars"><div class="bar-row me" title="bnpm: median 2.70 s; runs 2.56 s, 2.71 s, 2.70 s">
+      <span class="who">bnpm</span>
+      <span class="track"><span class="fill" style="width:6.97%"></span></span>
+      <span class="val">2.70 s<small>fastest</small></span></div><div class="bar-row" title="Bun 1.5: median 2.81 s; runs 2.81 s, 2.11 s, 2.85 s">
+      <span class="who">Bun 1.5</span>
+      <span class="track"><span class="fill" style="width:7.24%"></span></span>
+      <span class="val">2.81 s<small>1.0×</small></span></div><div class="bar-row" title="Bun · global store: median 3.98 s; runs 3.98 s, 3.23 s, 4.09 s">
+      <span class="who">Bun · global store</span>
+      <span class="track"><span class="fill" style="width:10.27%"></span></span>
+      <span class="val">3.98 s<small>1.5×</small></span></div><div class="bar-row" title="pnpm 12.31: median 5.92 s; runs 5.84 s, 5.92 s, 5.92 s">
+      <span class="who">pnpm 12.31</span>
+      <span class="track"><span class="fill" style="width:15.26%"></span></span>
+      <span class="val">5.92 s<small>2.2×</small></span></div><div class="bar-row" title="pnpm · global store: median 5.96 s; runs 5.96 s, 5.98 s, 5.92 s">
+      <span class="who">pnpm · global store</span>
+      <span class="track"><span class="fill" style="width:15.39%"></span></span>
+      <span class="val">5.96 s<small>2.2×</small></span></div><div class="bar-row" title="Aube 2.14: median 6.03 s; runs 5.98 s, 6.03 s, 6.12 s">
+      <span class="who">Aube 2.14</span>
+      <span class="track"><span class="fill" style="width:15.56%"></span></span>
+      <span class="val">6.03 s<small>2.2×</small></span></div><div class="bar-row" title="npm 11.8: median 38.8 s; runs 38.8 s, 38.2 s, 40.2 s">
+      <span class="who">npm 11.8</span>
+      <span class="track"><span class="fill" style="width:100.00%"></span></span>
+      <span class="val">38.8 s<small>14.3×</small></span></div></div></div><div class="scen"><h4>Cold + lockfile</h4><p class="desc">No cache, lockfile (fresh CI machine)</p><div class="bars"><div class="bar-row" title="Bun 1.5: median 1.85 s; runs 1.85 s, 1.07 s, 1.86 s">
+      <span class="who">Bun 1.5</span>
+      <span class="track"><span class="fill" style="width:17.58%"></span></span>
+      <span class="val">1.85 s<small>fastest</small></span></div><div class="bar-row me" title="bnpm: median 1.97 s; runs 2.05 s, 1.97 s, 1.25 s">
+      <span class="who">bnpm</span>
+      <span class="track"><span class="fill" style="width:18.76%"></span></span>
+      <span class="val">1.97 s<small>1.1×</small></span></div><div class="bar-row" title="Bun · global store: median 2.48 s; runs 2.27 s, 2.48 s, 3.27 s">
+      <span class="who">Bun · global store</span>
+      <span class="track"><span class="fill" style="width:23.55%"></span></span>
+      <span class="val">2.48 s<small>1.3×</small></span></div><div class="bar-row" title="Aube 2.14: median 3.32 s; runs 2.84 s, 3.46 s, 3.32 s">
+      <span class="who">Aube 2.14</span>
+      <span class="track"><span class="fill" style="width:31.60%"></span></span>
+      <span class="val">3.32 s<small>1.8×</small></span></div><div class="bar-row" title="pnpm 12.31: median 4.46 s; runs 4.46 s, 4.21 s, 4.69 s">
+      <span class="who">pnpm 12.31</span>
+      <span class="track"><span class="fill" style="width:42.41%"></span></span>
+      <span class="val">4.46 s<small>2.4×</small></span></div><div class="bar-row" title="pnpm · global store: median 4.78 s; runs 4.02 s, 6.75 s, 4.78 s">
+      <span class="who">pnpm · global store</span>
+      <span class="track"><span class="fill" style="width:45.45%"></span></span>
+      <span class="val">4.78 s<small>2.6×</small></span></div><div class="bar-row" title="npm 11.8: median 10.5 s; runs 10.5 s, 11.0 s, 10.5 s">
+      <span class="who">npm 11.8</span>
+      <span class="track"><span class="fill" style="width:100.00%"></span></span>
+      <span class="val">10.5 s<small>5.7×</small></span></div></div></div><div class="scen"><h4>Warm</h4><p class="desc">Cache, no lockfile</p><div class="bars"><div class="bar-row me" title="bnpm: median 47 ms; runs 48 ms, 47 ms, 47 ms">
+      <span class="who">bnpm</span>
+      <span class="track"><span class="fill" style="width:0.80%"></span></span>
+      <span class="val">47 ms<small>fastest</small></span></div><div class="bar-row" title="Bun · global store: median 129 ms; runs 133 ms, 126 ms, 129 ms">
+      <span class="who">Bun · global store</span>
+      <span class="track"><span class="fill" style="width:0.83%"></span></span>
+      <span class="val">129 ms<small>2.8×</small></span></div><div class="bar-row" title="Bun 1.5: median 291 ms; runs 303 ms, 289 ms, 291 ms">
+      <span class="who">Bun 1.5</span>
+      <span class="track"><span class="fill" style="width:1.86%"></span></span>
+      <span class="val">291 ms<small>6.2×</small></span></div><div class="bar-row" title="pnpm · global store: median 641 ms; runs 641 ms, 631 ms, 666 ms">
+      <span class="who">pnpm · global store</span>
+      <span class="track"><span class="fill" style="width:4.09%"></span></span>
+      <span class="val">641 ms<small>13.6×</small></span></div><div class="bar-row" title="Aube 2.14: median 693 ms; runs 766 ms, 631 ms, 693 ms">
+      <span class="who">Aube 2.14</span>
+      <span class="track"><span class="fill" style="width:4.42%"></span></span>
+      <span class="val">693 ms<small>14.7×</small></span></div><div class="bar-row" title="pnpm 12.31: median 1.99 s; runs 2.44 s, 1.07 s, 1.99 s">
+      <span class="who">pnpm 12.31</span>
+      <span class="track"><span class="fill" style="width:12.73%"></span></span>
+      <span class="val">1.99 s<small>42.4×</small></span></div><div class="bar-row" title="npm 11.8: median 15.7 s; runs 16.0 s, 15.7 s, 14.6 s">
+      <span class="who">npm 11.8</span>
+      <span class="track"><span class="fill" style="width:100.00%"></span></span>
+      <span class="val">15.7 s<small>333.1×</small></span></div></div></div><div class="scen"><h4>Warm + lockfile</h4><p class="desc">Cache and lockfile, no node_modules (fresh clone)</p><div class="bars"><div class="bar-row me" title="bnpm: median 47 ms; runs 47 ms, 47 ms, 48 ms">
+      <span class="who">bnpm</span>
+      <span class="track"><span class="fill" style="width:0.80%"></span></span>
+      <span class="val">47 ms<small>fastest</small></span></div><div class="bar-row" title="Bun · global store: median 76 ms; runs 74 ms, 76 ms, 77 ms">
+      <span class="who">Bun · global store</span>
+      <span class="track"><span class="fill" style="width:1.18%"></span></span>
+      <span class="val">76 ms<small>1.6×</small></span></div><div class="bar-row" title="Aube 2.14: median 158 ms; runs 152 ms, 186 ms, 158 ms">
+      <span class="who">Aube 2.14</span>
+      <span class="track"><span class="fill" style="width:2.44%"></span></span>
+      <span class="val">158 ms<small>3.3×</small></span></div><div class="bar-row" title="Bun 1.5: median 230 ms; runs 230 ms, 230 ms, 331 ms">
+      <span class="who">Bun 1.5</span>
+      <span class="track"><span class="fill" style="width:3.56%"></span></span>
+      <span class="val">230 ms<small>4.9×</small></span></div><div class="bar-row" title="pnpm · global store: median 238 ms; runs 238 ms, 248 ms, 236 ms">
+      <span class="who">pnpm · global store</span>
+      <span class="track"><span class="fill" style="width:3.68%"></span></span>
+      <span class="val">238 ms<small>5.0×</small></span></div><div class="bar-row" title="pnpm 12.31: median 701 ms; runs 729 ms, 701 ms, 684 ms">
+      <span class="who">pnpm 12.31</span>
+      <span class="track"><span class="fill" style="width:10.85%"></span></span>
+      <span class="val">701 ms<small>14.8×</small></span></div><div class="bar-row" title="npm 11.8: median 6.46 s; runs 6.85 s, 6.46 s, 6.46 s">
+      <span class="who">npm 11.8</span>
+      <span class="track"><span class="fill" style="width:100.00%"></span></span>
+      <span class="val">6.46 s<small>136.3×</small></span></div></div></div><div class="scen"><h4>Repeat</h4><p class="desc">Everything installed; run install again</p><div class="bars"><div class="bar-row me" title="bnpm: median 8 ms; runs 8 ms, 8 ms, 8 ms">
+      <span class="who">bnpm</span>
+      <span class="track"><span class="fill" style="width:0.80%"></span></span>
+      <span class="val">8 ms<small>fastest</small></span></div><div class="bar-row" title="pnpm 12.31: median 17 ms; runs 17 ms, 17 ms, 17 ms">
+      <span class="who">pnpm 12.31</span>
+      <span class="track"><span class="fill" style="width:1.45%"></span></span>
+      <span class="val">17 ms<small>2.2×</small></span></div><div class="bar-row" title="pnpm · global store: median 18 ms; runs 18 ms, 17 ms, 18 ms">
+      <span class="who">pnpm · global store</span>
+      <span class="track"><span class="fill" style="width:1.51%"></span></span>
+      <span class="val">18 ms<small>2.3×</small></span></div><div class="bar-row" title="Bun 1.5: median 19 ms; runs 19 ms, 18 ms, 19 ms">
+      <span class="who">Bun 1.5</span>
+      <span class="track"><span class="fill" style="width:1.62%"></span></span>
+      <span class="val">19 ms<small>2.4×</small></span></div><div class="bar-row" title="Bun · global store: median 22 ms; runs 22 ms, 22 ms, 22 ms">
+      <span class="who">Bun · global store</span>
+      <span class="track"><span class="fill" style="width:1.90%"></span></span>
+      <span class="val">22 ms<small>2.8×</small></span></div><div class="bar-row" title="Aube 2.14: median 70 ms; runs 70 ms, 69 ms, 72 ms">
+      <span class="who">Aube 2.14</span>
+      <span class="track"><span class="fill" style="width:6.05%"></span></span>
+      <span class="val">70 ms<small>9.0×</small></span></div><div class="bar-row" title="npm 11.8: median 1.16 s; runs 1.16 s, 1.18 s, 1.16 s">
+      <span class="who">npm 11.8</span>
+      <span class="track"><span class="fill" style="width:100.00%"></span></span>
+      <span class="val">1.16 s<small>148.9×</small></span></div></div></div></div>
+    <h4 class="sub">All install times (median of 3)</h4>
+    <div class="tablebox"><table><thead><tr><th scope="col" class="l">Tool</th><th scope="col">Cold</th><th scope="col">Cold + lockfile</th><th scope="col">Warm</th><th scope="col">Warm + lockfile</th><th scope="col">Repeat</th></tr></thead><tbody><tr class="me"><th scope="row">bnpm</th><td>2.70 s</td><td>1.97 s</td><td>47 ms</td><td>47 ms</td><td>8 ms</td></tr><tr><th scope="row">Bun 1.5</th><td>2.81 s</td><td>1.85 s</td><td>291 ms</td><td>230 ms</td><td>19 ms</td></tr><tr><th scope="row">Bun · global store</th><td>3.98 s</td><td>2.48 s</td><td>129 ms</td><td>76 ms</td><td>22 ms</td></tr><tr><th scope="row">pnpm 12.31</th><td>5.92 s</td><td>4.46 s</td><td>1.99 s</td><td>701 ms</td><td>17 ms</td></tr><tr><th scope="row">pnpm · global store</th><td>5.96 s</td><td>4.78 s</td><td>641 ms</td><td>238 ms</td><td>18 ms</td></tr><tr><th scope="row">Aube 2.14</th><td>6.03 s</td><td>3.32 s</td><td>693 ms</td><td>158 ms</td><td>70 ms</td></tr><tr><th scope="row">npm 11.8</th><td>38.8 s</td><td>10.5 s</td><td>15.7 s</td><td>6.46 s</td><td>1.16 s</td></tr></tbody></table></div>
+    <h4 class="sub">Footprint after install</h4>
+    <div class="tablebox"><table><thead><tr><th scope="col" class="l">Tool</th><th scope="col">Packages</th><th scope="col">Files</th><th scope="col">Package bytes</th><th scope="col">node_modules on disk</th><th scope="col">Cache + store</th><th scope="col">Lockfile</th><th scope="col">Peak memory</th></tr></thead><tbody><tr class="me"><th scope="row">bnpm</th><td>1176</td><td>29,886</td><td>259 MB</td><td>5 MB</td><td>493 MB</td><td>600 KB</td><td>12 MB</td></tr><tr><th scope="row">Bun 1.5</th><td>1163</td><td>31,309</td><td>263 MB</td><td>358 MB</td><td>443 MB</td><td>343 KB</td><td>18 MB</td></tr><tr><th scope="row">Bun · global store</th><td>1163</td><td>30,668</td><td>275 MB</td><td>66 MB</td><td>475 MB</td><td>343 KB</td><td>19 MB</td></tr><tr><th scope="row">pnpm 12.31</th><td>1171</td><td>29,847</td><td>258 MB</td><td>370 MB</td><td>593 MB</td><td>498 KB</td><td>145 MB</td></tr><tr><th scope="row">pnpm · global store</th><td>1171</td><td>29,847</td><td>258 MB</td><td>5 MB</td><td>659 MB</td><td>498 KB</td><td>139 MB</td></tr><tr><th scope="row">Aube 2.14</th><td>1170</td><td>29,842</td><td>258 MB</td><td>9 MB</td><td>684 MB</td><td>498 KB</td><td>81 MB</td></tr><tr><th scope="row">npm 11.8</th><td>1175</td><td>31,968</td><td>354 MB</td><td>464 MB</td><td>600 MB</td><td>708 KB</td><td>863 MB</td></tr></tbody></table></div>
+  </section><section class="panel" id="size-expo" data-size="expo">
+    <div class="panel-head"><h3>Expo project</h3><p class="desc">A fresh Expo (React Native) app, blank TypeScript template. New project: 3 rounds. About 444 packages once installed.</p></div>
+    <div class="grid2"><div class="scen"><h4>Cold</h4><p class="desc">No cache, no lockfile</p><div class="bars"><div class="bar-row me" title="bnpm: median 1.74 s; runs 1.74 s, 1.73 s, 1.81 s">
+      <span class="who">bnpm</span>
+      <span class="track"><span class="fill" style="width:8.30%"></span></span>
+      <span class="val">1.74 s<small>fastest</small></span></div><div class="bar-row" title="Bun 1.5: median 1.91 s; runs 1.91 s, 1.63 s, 2.03 s">
+      <span class="who">Bun 1.5</span>
+      <span class="track"><span class="fill" style="width:9.09%"></span></span>
+      <span class="val">1.91 s<small>1.1×</small></span></div><div class="bar-row" title="Bun · global store: median 2.24 s; runs 2.32 s, 2.12 s, 2.24 s">
+      <span class="who">Bun · global store</span>
+      <span class="track"><span class="fill" style="width:10.65%"></span></span>
+      <span class="val">2.24 s<small>1.3×</small></span></div><div class="bar-row" title="Aube 2.14: median 3.23 s; runs 3.23 s, 3.23 s, 3.26 s">
+      <span class="who">Aube 2.14</span>
+      <span class="track"><span class="fill" style="width:15.40%"></span></span>
+      <span class="val">3.23 s<small>1.9×</small></span></div><div class="bar-row" title="pnpm · global store: median 4.54 s; runs 4.20 s, 4.54 s, 4.76 s">
+      <span class="who">pnpm · global store</span>
+      <span class="track"><span class="fill" style="width:21.61%"></span></span>
+      <span class="val">4.54 s<small>2.6×</small></span></div><div class="bar-row" title="pnpm 12.31: median 4.96 s; runs 4.75 s, 4.96 s, 5.07 s">
+      <span class="who">pnpm 12.31</span>
+      <span class="track"><span class="fill" style="width:23.61%"></span></span>
+      <span class="val">4.96 s<small>2.8×</small></span></div><div class="bar-row" title="npm 11.8: median 21.0 s; runs 21.4 s, 20.8 s, 21.0 s">
+      <span class="who">npm 11.8</span>
+      <span class="track"><span class="fill" style="width:100.00%"></span></span>
+      <span class="val">21.0 s<small>12.0×</small></span></div></div></div><div class="scen"><h4>Cold + lockfile</h4><p class="desc">No cache, lockfile (fresh CI machine)</p><div class="bars"><div class="bar-row" title="Bun 1.5: median 1.64 s; runs 1.43 s, 1.64 s, 1.85 s">
+      <span class="who">Bun 1.5</span>
+      <span class="track"><span class="fill" style="width:18.80%"></span></span>
+      <span class="val">1.64 s<small>fastest</small></span></div><div class="bar-row me" title="bnpm: median 1.65 s; runs 1.57 s, 1.78 s, 1.65 s">
+      <span class="who">bnpm</span>
+      <span class="track"><span class="fill" style="width:18.84%"></span></span>
+      <span class="val">1.65 s<small>fastest</small></span></div><div class="bar-row" title="Bun · global store: median 1.83 s; runs 1.83 s, 1.65 s, 1.83 s">
+      <span class="who">Bun · global store</span>
+      <span class="track"><span class="fill" style="width:20.96%"></span></span>
+      <span class="val">1.83 s<small>1.1×</small></span></div><div class="bar-row" title="Aube 2.14: median 2.37 s; runs 2.37 s, 2.35 s, 2.81 s">
+      <span class="who">Aube 2.14</span>
+      <span class="track"><span class="fill" style="width:27.13%"></span></span>
+      <span class="val">2.37 s<small>1.4×</small></span></div><div class="bar-row" title="pnpm 12.31: median 3.86 s; runs 3.87 s, 3.96 s, 3.83 s">
+      <span class="who">pnpm 12.31</span>
+      <span class="track"><span class="fill" style="width:44.24%"></span></span>
+      <span class="val">3.86 s<small>2.4×</small></span></div><div class="bar-row" title="pnpm · global store: median 4.02 s; runs 3.40 s, 4.02 s, 4.27 s">
+      <span class="who">pnpm · global store</span>
+      <span class="track"><span class="fill" style="width:46.04%"></span></span>
+      <span class="val">4.02 s<small>2.4×</small></span></div><div class="bar-row" title="npm 11.8: median 8.74 s; runs 8.81 s, 8.66 s, 8.74 s">
+      <span class="who">npm 11.8</span>
+      <span class="track"><span class="fill" style="width:100.00%"></span></span>
+      <span class="val">8.74 s<small>5.3×</small></span></div></div></div><div class="scen"><h4>Warm</h4><p class="desc">Cache, no lockfile</p><div class="bars"><div class="bar-row me" title="bnpm: median 21 ms; runs 22 ms, 21 ms, 21 ms">
+      <span class="who">bnpm</span>
+      <span class="track"><span class="fill" style="width:0.80%"></span></span>
+      <span class="val">21 ms<small>fastest</small></span></div><div class="bar-row" title="Bun · global store: median 126 ms; runs 126 ms, 119 ms, 126 ms">
+      <span class="who">Bun · global store</span>
+      <span class="track"><span class="fill" style="width:1.18%"></span></span>
+      <span class="val">126 ms<small>5.9×</small></span></div><div class="bar-row" title="Bun 1.5: median 292 ms; runs 206 ms, 292 ms, 398 ms">
+      <span class="who">Bun 1.5</span>
+      <span class="track"><span class="fill" style="width:2.75%"></span></span>
+      <span class="val">292 ms<small>13.7×</small></span></div><div class="bar-row" title="pnpm · global store: median 448 ms; runs 568 ms, 359 ms, 448 ms">
+      <span class="who">pnpm · global store</span>
+      <span class="track"><span class="fill" style="width:4.22%"></span></span>
+      <span class="val">448 ms<small>21.1×</small></span></div><div class="bar-row" title="Aube 2.14: median 524 ms; runs 587 ms, 524 ms, 515 ms">
+      <span class="who">Aube 2.14</span>
+      <span class="track"><span class="fill" style="width:4.93%"></span></span>
+      <span class="val">524 ms<small>24.7×</small></span></div><div class="bar-row" title="pnpm 12.31: median 1.21 s; runs 1.21 s, 1.38 s, 1.08 s">
+      <span class="who">pnpm 12.31</span>
+      <span class="track"><span class="fill" style="width:11.38%"></span></span>
+      <span class="val">1.21 s<small>56.9×</small></span></div><div class="bar-row" title="npm 11.8: median 10.6 s; runs 9.45 s, 10.6 s, 10.9 s">
+      <span class="who">npm 11.8</span>
+      <span class="track"><span class="fill" style="width:100.00%"></span></span>
+      <span class="val">10.6 s<small>499.7×</small></span></div></div></div><div class="scen"><h4>Warm + lockfile</h4><p class="desc">Cache and lockfile, no node_modules (fresh clone)</p><div class="bars"><div class="bar-row me" title="bnpm: median 22 ms; runs 22 ms, 23 ms, 21 ms">
+      <span class="who">bnpm</span>
+      <span class="track"><span class="fill" style="width:0.80%"></span></span>
+      <span class="val">22 ms<small>fastest</small></span></div><div class="bar-row" title="pnpm · global store: median 115 ms; runs 113 ms, 115 ms, 116 ms">
+      <span class="who">pnpm · global store</span>
+      <span class="track"><span class="fill" style="width:2.15%"></span></span>
+      <span class="val">115 ms<small>5.3×</small></span></div><div class="bar-row" title="Bun · global store: median 136 ms; runs 136 ms, 102 ms, 144 ms">
+      <span class="who">Bun · global store</span>
+      <span class="track"><span class="fill" style="width:2.55%"></span></span>
+      <span class="val">136 ms<small>6.3×</small></span></div><div class="bar-row" title="Bun 1.5: median 321 ms; runs 321 ms, 333 ms, 172 ms">
+      <span class="who">Bun 1.5</span>
+      <span class="track"><span class="fill" style="width:6.01%"></span></span>
+      <span class="val">321 ms<small>14.8×</small></span></div><div class="bar-row" title="Aube 2.14: median 326 ms; runs 324 ms, 326 ms, 341 ms">
+      <span class="who">Aube 2.14</span>
+      <span class="track"><span class="fill" style="width:6.10%"></span></span>
+      <span class="val">326 ms<small>15.1×</small></span></div><div class="bar-row" title="pnpm 12.31: median 400 ms; runs 406 ms, 400 ms, 396 ms">
+      <span class="who">pnpm 12.31</span>
+      <span class="track"><span class="fill" style="width:7.50%"></span></span>
+      <span class="val">400 ms<small>18.5×</small></span></div><div class="bar-row" title="npm 11.8: median 5.34 s; runs 5.37 s, 5.34 s, 5.29 s">
+      <span class="who">npm 11.8</span>
+      <span class="track"><span class="fill" style="width:100.00%"></span></span>
+      <span class="val">5.34 s<small>246.9×</small></span></div></div></div><div class="scen"><h4>Repeat</h4><p class="desc">Everything installed; run install again</p><div class="bars"><div class="bar-row me" title="bnpm: median 5 ms; runs 5 ms, 5 ms, 5 ms">
+      <span class="who">bnpm</span>
+      <span class="track"><span class="fill" style="width:0.90%"></span></span>
+      <span class="val">5 ms<small>fastest</small></span></div><div class="bar-row" title="Aube 2.14: median 6 ms; runs 6 ms, 6 ms, 6 ms">
+      <span class="who">Aube 2.14</span>
+      <span class="track"><span class="fill" style="width:1.11%"></span></span>
+      <span class="val">6 ms<small>1.2×</small></span></div><div class="bar-row" title="Bun 1.5: median 9 ms; runs 10 ms, 9 ms, 9 ms">
+      <span class="who">Bun 1.5</span>
+      <span class="track"><span class="fill" style="width:1.82%"></span></span>
+      <span class="val">9 ms<small>2.0×</small></span></div><div class="bar-row" title="Bun · global store: median 11 ms; runs 11 ms, 11 ms, 10 ms">
+      <span class="who">Bun · global store</span>
+      <span class="track"><span class="fill" style="width:2.05%"></span></span>
+      <span class="val">11 ms<small>2.3×</small></span></div><div class="bar-row" title="pnpm 12.31: median 13 ms; runs 14 ms, 13 ms, 13 ms">
+      <span class="who">pnpm 12.31</span>
+      <span class="track"><span class="fill" style="width:2.57%"></span></span>
+      <span class="val">13 ms<small>2.8×</small></span></div><div class="bar-row" title="pnpm · global store: median 14 ms; runs 14 ms, 14 ms, 13 ms">
+      <span class="who">pnpm · global store</span>
+      <span class="track"><span class="fill" style="width:2.61%"></span></span>
+      <span class="val">14 ms<small>2.9×</small></span></div><div class="bar-row" title="npm 11.8: median 522 ms; runs 522 ms, 516 ms, 525 ms">
+      <span class="who">npm 11.8</span>
+      <span class="track"><span class="fill" style="width:100.00%"></span></span>
+      <span class="val">522 ms<small>110.6×</small></span></div></div></div></div>
+    <h4 class="sub">All install times (median of 3)</h4>
+    <div class="tablebox"><table><thead><tr><th scope="col" class="l">Tool</th><th scope="col">Cold</th><th scope="col">Cold + lockfile</th><th scope="col">Warm</th><th scope="col">Warm + lockfile</th><th scope="col">Repeat</th></tr></thead><tbody><tr class="me"><th scope="row">bnpm</th><td>1.74 s</td><td>1.65 s</td><td>21 ms</td><td>22 ms</td><td>5 ms</td></tr><tr><th scope="row">Bun 1.5</th><td>1.91 s</td><td>1.64 s</td><td>292 ms</td><td>321 ms</td><td>9 ms</td></tr><tr><th scope="row">Bun · global store</th><td>2.24 s</td><td>1.83 s</td><td>126 ms</td><td>136 ms</td><td>11 ms</td></tr><tr><th scope="row">pnpm 12.31</th><td>4.96 s</td><td>3.86 s</td><td>1.21 s</td><td>400 ms</td><td>13 ms</td></tr><tr><th scope="row">pnpm · global store</th><td>4.54 s</td><td>4.02 s</td><td>448 ms</td><td>115 ms</td><td>14 ms</td></tr><tr><th scope="row">Aube 2.14</th><td>3.23 s</td><td>2.37 s</td><td>524 ms</td><td>326 ms</td><td>6 ms</td></tr><tr><th scope="row">npm 11.8</th><td>21.0 s</td><td>8.74 s</td><td>10.6 s</td><td>5.34 s</td><td>522 ms</td></tr></tbody></table></div>
+    <h4 class="sub">Footprint after install</h4>
+    <div class="tablebox"><table><thead><tr><th scope="col" class="l">Tool</th><th scope="col">Packages</th><th scope="col">Files</th><th scope="col">Package bytes</th><th scope="col">node_modules on disk</th><th scope="col">Cache + store</th><th scope="col">Lockfile</th><th scope="col">Peak memory</th></tr></thead><tbody><tr class="me"><th scope="row">bnpm</th><td>444</td><td>20,243</td><td>321 MB</td><td>2 MB</td><td>462 MB</td><td>220 KB</td><td>9 MB</td></tr><tr><th scope="row">Bun 1.5</th><td>443</td><td>20,872</td><td>331 MB</td><td>390 MB</td><td>425 MB</td><td>125 KB</td><td>16 MB</td></tr><tr><th scope="row">Bun · global store</th><td>443</td><td>20,236</td><td>321 MB</td><td>136 MB</td><td>435 MB</td><td>125 KB</td><td>16 MB</td></tr><tr><th scope="row">pnpm 12.31</th><td>444</td><td>20,243</td><td>321 MB</td><td>392 MB</td><td>489 MB</td><td>176 KB</td><td>128 MB</td></tr><tr><th scope="row">pnpm · global store</th><td>444</td><td>20,243</td><td>321 MB</td><td>2 MB</td><td>517 MB</td><td>176 KB</td><td>120 MB</td></tr><tr><th scope="row">Aube 2.14</th><td>444</td><td>20,243</td><td>321 MB</td><td>391 MB</td><td>474 MB</td><td>171 KB</td><td>79 MB</td></tr><tr><th scope="row">npm 11.8</th><td>445</td><td>20,585</td><td>346 MB</td><td>415 MB</td><td>400 MB</td><td>235 KB</td><td>733 MB</td></tr></tbody></table></div>
+  </section>
+  <p class="desc">Bars are sorted fastest first; hover one to see all three runs. "Package bytes" and "Files" count every package the project can reach, following symlinks, so layouts compare fairly. "node_modules on disk" is <span class="mono">du</span> of the folder itself: global-store layouts keep only symlinks there, and copy-on-write clones share blocks with the store. Peak memory is the maximum resident set during the warm-with-lockfile install.</p>
+</section>
+
+
+
+<section>
+  <h2>Commands: pnpm, Bun and bnpm</h2>
+  <p class="desc">Each task with its command in each tool. bnpm's commands were run end to end on a sample project and a three-package monorepo.</p>
+  <div class="tablebox"><table class="matrix cmds">
+    <thead><tr><th scope="col" class="l">Task</th><th scope="col">pnpm</th><th scope="col">Bun</th><th scope="col">bnpm</th></tr></thead>
+    <tbody>
+      <tr><td>Install everything</td><td><span class="mono">pnpm install</span></td><td><span class="mono">bun install</span></td><td><span class="mono">bnpm install (i)</span></td></tr>
+      <tr><td>CI install, lockfile must match</td><td><span class="mono">pnpm install --frozen-lockfile</span></td><td><span class="mono">bun ci</span></td><td><span class="mono">bnpm ci</span></td></tr>
+      <tr><td>Add a dependency (-D for dev)</td><td><span class="mono">pnpm add</span></td><td><span class="mono">bun add</span></td><td><span class="mono">bnpm add</span></td></tr>
+      <tr><td>Remove a dependency</td><td><span class="mono">pnpm remove</span></td><td><span class="mono">bun remove</span></td><td><span class="mono">bnpm remove (rm)</span></td></tr>
+      <tr><td>Update within ranges / to latest</td><td><span class="mono">pnpm update [--latest]</span></td><td><span class="mono">bun update [--latest]</span></td><td><span class="mono">bnpm update (up) [--latest]</span></td></tr>
+      <tr><td>Show outdated dependencies</td><td><span class="mono">pnpm outdated</span></td><td><span class="mono">bun outdated</span></td><td><span class="mono">bnpm outdated</span></td></tr>
+      <tr><td>Why is a package installed</td><td><span class="mono">pnpm why</span></td><td><span class="mono">bun why</span></td><td><span class="mono">bnpm why</span></td></tr>
+      <tr><td>List installed dependencies</td><td><span class="mono">pnpm list [--depth]</span></td><td><span class="mono">bun pm ls</span></td><td><span class="mono">bnpm list (ls) [--depth]</span></td></tr>
+      <tr><td>Run a script (also bare)</td><td><span class="mono">pnpm run / pnpm &lt;script&gt;</span></td><td><span class="mono">bun run / bun &lt;script&gt;</span></td><td><span class="mono">bnpm run / bnpm &lt;script&gt;</span></td></tr>
+      <tr><td>Run a local binary</td><td><span class="mono">pnpm exec</span></td><td><span class="mono">bunx (local)</span></td><td><span class="mono">bnpm exec</span></td></tr>
+      <tr><td>Run a package without adding it</td><td><span class="mono">pnpm dlx</span></td><td><span class="mono">bunx</span></td><td><span class="mono">bnpm dlx (x, bnpx)</span></td></tr>
+      <tr><td>Create package.json</td><td><span class="mono">pnpm init</span></td><td><span class="mono">bun init</span></td><td><span class="mono">bnpm init</span></td></tr>
+      <tr><td>Store / cache maintenance</td><td><span class="mono">pnpm store path|prune</span></td><td><span class="mono">bun pm cache [rm]</span></td><td><span class="mono">bnpm store path|prune, bnpm cache clean</span></td></tr>
+      <tr><td>Workspace filters, recursive runs</td><td><span class="mono">pnpm -r, --filter</span></td><td><span class="mono">bun --filter</span></td><td><span class="mono">bnpm -r, --filter &lt;sel&gt; (name, glob, ./path, name..., ...name, !sel)</span></td></tr>
+      <tr><td>Security audit</td><td><span class="mono">pnpm audit</span></td><td><span class="mono">bun audit</span></td><td><span class="mono">bnpm audit [--json] [--audit-level]</span></td></tr>
+      <tr><td>Pack a tarball</td><td><span class="mono">pnpm pack</span></td><td><span class="mono">bun pm pack</span></td><td><span class="mono">bnpm pack [--dry-run]</span></td></tr>
+      <tr><td>Publish</td><td><span class="mono">pnpm publish</span></td><td><span class="mono">bun publish</span></td><td><span class="mono">bnpm publish [--tag] [--access] [--dry-run]</span></td></tr>
+      <tr><td>Patch a dependency</td><td><span class="mono">pnpm patch / patch-commit</span></td><td><span class="mono">bun patch</span></td><td><span class="mono">bnpm patch / patch-commit</span></td></tr>
+      <tr><td>Link a local package</td><td><span class="mono">pnpm link</span></td><td><span class="mono">bun link</span></td><td><span class="mono">bnpm link [&lt;dir&gt;|&lt;name&gt;]</span></td></tr>
+      <tr><td>Print node_modules / bin paths</td><td><span class="mono">pnpm root, pnpm bin</span></td><td><span class="mono">bun pm bin</span></td><td><span class="mono">bnpm root, bnpm bin</span></td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section>
+  <h2>Feature and security parity</h2>
+  <p class="desc">Only behavior bnpm implements and was tested here is marked Yes. Partial support is amber.</p>
+  <div class="tablebox"><table class="matrix">
+    <thead><tr><th scope="col" class="l">Capability</th><th scope="col">bnpm</th><th scope="col">pnpm 12</th><th scope="col">Bun</th><th scope="col">npm</th></tr></thead>
+    <tbody>
+      <tr class="group"><td colspan="5">Resolution and layout</td></tr>
+      <tr><td>dependencies, devDependencies, optionalDependencies</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td></tr>
+      <tr><td>npm semver: ^ ~ x-ranges, ||, hyphen ranges, prerelease rules, dist-tags</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td></tr>
+      <tr><td>npm: aliases</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td></tr>
+      <tr><td>Peer dependencies (auto-installed, optional peers)</td><td class="part">No per-peer variants</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td></tr>
+      <tr><td>os / cpu / libc filtering of platform packages</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td></tr>
+      <tr><td>overrides / resolutions / pnpm.overrides</td><td class="yes">Yes, including parent&gt;child and npm nested overrides</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td></tr>
+      <tr><td>Workspaces (package.json workspaces, pnpm-workspace.yaml, workspace: protocol)</td><td class="yes">Yes, with -r / --filter</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td></tr>
+      <tr><td>link: and file: directory dependencies</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td></tr>
+      <tr><td>git (GitHub, GitLab), tarball-URL and file: tarball dependencies</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td></tr>
+      <tr><td>Lockfile, frozen lockfile, locked versions kept on re-resolve</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td></tr>
+      <tr><td>Lockfile records every os/cpu/libc variant (one lockfile for every platform)</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td></tr>
+      <tr><td>.npmrc: registry, scoped registries, per-registry auth tokens, ${ENV} expansion</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td></tr>
+      <tr><td>Isolated node_modules (no phantom dependencies)</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="part">Opt-in</td><td class="no">No</td></tr>
+      <tr><td>Global virtual store</td><td class="yes">Default</td><td class="part">Opt-in</td><td class="part">Opt-in</td><td class="no">No</td></tr>
+      <tr><td>Hoisted (flat) layout</td><td class="yes">--linker hoisted / node-linker=hoisted (same placement as npm)</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td></tr>
+      <tr><td>bin links</td><td class="yes">Root, members, and dependencies' own bins for their scripts</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td></tr>
+      <tr><td>Patches, catalogs</td><td class="yes">Yes (patch / patch-commit, catalog:)</td><td class="yes">Yes</td><td class="part">Patches</td><td class="no">No</td></tr>
+      <tr class="group"><td colspan="5">Security</td></tr>
+      <tr><td>HTTPS only, TLS from an audited system library</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td></tr>
+      <tr><td>SHA-512 integrity verified before unpacking</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td></tr>
+      <tr><td>Tar entries with .., absolute paths or link escapes refused</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td></tr>
+      <tr><td>Dependency lifecycle scripts blocked unless trusted</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="no">No</td></tr>
+      <tr><td>Projects running trusted scripts kept out of the shared store</td><td class="yes">Yes</td><td class="part">n/a by default</td><td class="yes">Yes</td><td class="no">n/a</td></tr>
+      <tr><td>Atomic store writes (temp folder, then rename)</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td><td class="yes">Yes</td></tr>
+      <tr><td>Audit, minimum release age, provenance</td><td class="part">Audit and minimum release age; no provenance</td><td class="yes">Yes</td><td class="part">Audit</td><td class="yes">Yes</td></tr>
+      <tr><td>Release-trust check that blocks a suspicious new release (Aube does this by default)</td><td class="no">No</td><td class="part">Opt-in</td><td class="no">No</td><td class="no">No</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section>
+  <h2>How bnpm is built</h2>
+  <ul class="notes">
+    <li><b>Blood makes every decision</b> (about 3,300 lines): npm semver, packument scanning and the compact cache, the pipelined resolver, integrity checks, gzip and tar parsing with path validation, the content-addressed store, the global virtual store with SCC closure hashing, the linker, the lockfile and the CLI.</li>
+    <li><b>One C file</b> (about 950 lines, no policy) binds what Blood does not ship in audited or fast form: libcurl for HTTP/2 and TLS on a background thread, CommonCrypto or OpenSSL SHA-512, zlib inflate, and the <span class="mono">clonefile</span>/reflink, <span class="mono">openat</span>, <span class="mono">symlink</span> and <span class="mono">posix_spawn</span> syscalls. Blood's own TLS and crypto are documented as unaudited, so using them would have traded away security.</li>
+    <li><b>Tested:</b> 15 Blood tests cover node-semver behavior, metadata decoding and the cache format, plus security regressions: a tampered tarball fails with <span class="mono">integrity mismatch</span>, and tarballs with <span class="mono">../</span> or absolute paths are refused with nothing written outside the store. Installs were checked by running Next.js, webpack, Babel, Express, tsc, Jest, Vite, ESLint, Tailwind and esbuild from the result.</li>
+  </ul>
+</section>
+
+<section>
+  <h2>Method and caveats</h2>
+  <ul class="notes">
+    <li><b>Hosts.</b> Three identical AWS EC2 m7i-flex.large instances in us-east-2 (2 vCPU Intel Xeon Platinum 8488C, 8 GB RAM, 30 GB gp3 EBS, Ubuntu 24.04, Linux 7.0), set up by the same script and running nothing else. Same tool versions everywhere: pnpm 12.31.0, Bun 1.5.0, Aube 2.14.0, npm 11.8.0 on Node 24.13.1; bnpm at commit e7a127a. With 2 vCPUs, cold installs are CPU-bound for every tool (plain curl fetches the Next.js app's 103 MB of tarballs in about 0.3 s), so absolute times are slower than on a workstation.</li>
+<li><b>Ten fresh projects.</b> The three main apps (Vite React, Next.js 15, NestJS) plus seven projects generated on the instances with their official scaffolders in generate-only mode: Astro, SvelteKit, Angular, Vue, React Router, Docusaurus and Expo. The main apps ran 5 round-robin rounds per scenario and tool, the new projects 3; bars show the median, hover for every run. Every tool gets its own empty HOME per measurement, so cold really is cold.</li>
+<li><b>Every project builds after a bnpm install.</b> Astro, SvelteKit, Angular, Vue, React Router and Docusaurus ran their build scripts successfully; Next.js 15 (next build) did too, and so did a Turborepo monorepo with two Next.js 16 apps (Turbopack builds). Expo has no build script.</li>
+<li><b>Next.js and global stores.</b> Turbopack (next build in Next.js 16, next dev --turbopack in 15) bundles only modules whose real path is inside the project. bnpm therefore installs Next.js projects with its project-local layout. Bun's global-store mode (the "Bun · global store" row) does not: on the Next.js 16 monorepo its next build fails with "Can't resolve '@swc/helpers/...'", so its faster warm times on the Next.js app come with that limitation.</li>
+<li><b>Where bnpm stands.</b> Fastest in 34 of the 50 cells. Warm, warm-with-lockfile and no-op installs: fastest in all but three cells, usually by several times. The exceptions are Next.js warm and warm-with-lockfile, where Bun's global store is faster (and fails Next.js 16 builds), and a tie on Vue warm-with-lockfile (18 ms each). These installs use a fraction of the memory. Cold installs: bnpm is fastest cold on Vite, Next.js, Angular, Vue, Docusaurus and Expo, and with a lockfile on Angular; Bun leads the other cold cells, mostly by under 100 ms. Cold rounds vary a lot (registry and CDN latency; bnpm's Next.js cold-with-lockfile runs spanned 1.5-2.2 s, Bun's 1.2-2.2 s). On cold installs bnpm's peak memory is 2-3x Bun's, because whole tarballs are inflated in memory.</li>
+<li><b>Where the cold-install time goes.</b> On 2 vCPUs, bnpm and Bun use about the same total CPU. bnpm's remaining costs are metadata latency (version documents and <span class="mono">/latest</span> come from the registry's origin at about 130 ms, full packuments from its CDN at about 35 ms; bnpm picks per package), the system OpenSSL 3.0 (Bun embeds BoringSSL) and an extra copy of each tarball between the network layer and the extractor.</li>
+    
+    
+
+    <li><b>Global stores:</b> bnpm uses one by default. The "Bun · global store" row runs <span class="mono">--linker isolated</span> with <span class="mono">BUN_INSTALL_GLOBAL_STORE=1</span>, and "pnpm · global store" sets <span class="mono">virtualStoreType: global</span>; both are off by default in those tools. Like Bun's, bnpm's store entries cannot see undeclared dependencies through a hoisting fallback.</li>
+    <li><b>Scripts differ by default.</b> npm runs all dependency scripts, and Bun runs those on its built-in trusted list (esbuild is on it); pnpm, Aube and bnpm skip untrusted ones. pnpm ran with <span class="mono">strictDepBuilds: false</span> so skipping is not reported as a failure.</li>
+    <li><b>Metadata freshness:</b> bnpm, like Bun, reuses cached registry metadata for 5 minutes, the registry's own max-age. The warm scenarios run within that window for every tool.</li>
+    <li><b>bnpm is pre-alpha</b>, built on Blood v0.0.25, itself pre-alpha, and tested on macOS (arm64) and Linux (arm64 and x86-64). The parity table lists what it does not do yet. Treat it as a fast, secure core, not yet a drop-in replacement for pnpm or Bun.</li>
+  </ul>
+</section>
+</div>
+
+<script>
+(function () {
+  const btns = document.querySelectorAll('.switch button');
+  const panels = document.querySelectorAll('.panel');
+  function show(id) {
+    if (!document.getElementById('size-' + id)) id = 'large';
+    panels.forEach((p) => { p.hidden = p.dataset.size !== id; });
+    btns.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.show === id)));
+  }
+  btns.forEach((b) => b.addEventListener('click', () => {
+    show(b.dataset.show);
+    try { history.replaceState(null, '', '#size-' + b.dataset.show); } catch (e) {}
+  }));
+  const h = (location.hash || '').replace('#size-', '');
+  show(h || 'large');
+})();
+</script>
