@@ -306,7 +306,8 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
     // as fresh as cached metadata may be (5 minutes) - the same answer a resolution would give.
     let memo_path = "${store_root()}/memo/${memo_key(specs, project, include_dev)}"
     let from_memo = false
-    if lock_text.is_empty() && !o.update && !o.frozen && (std.sys.Env.var("BNPM_RESOLUTION_MEMO") ?? "1") != "0" {
+    // (A minimum release age changes which versions are allowed, so it never uses the memo.)
+    if lock_text.is_empty() && !o.update && !o.frozen && min_release_age_ms(root, o) == 0 && (std.sys.Env.var("BNPM_RESOLUTION_MEMO") ?? "1") != "0" {
         if read_text(memo_path) is .Some(m) {
             let nl = m.find("\n") ?? 0
             let ts = std.num.parse_i64(m[0..nl].clone()) ?? 0
@@ -427,7 +428,7 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
         specs = workspace_specs(p2, ms, include_dev)
     }
     let new_lock = bnpm.lock.write(g, specs)
-    if !from_memo && !fresh && bumped.is_empty() {
+    if !from_memo && !fresh && bumped.is_empty() && min_release_age_ms(root, o) == 0 {
         let _ = try { std.sys.Fs.make_dir_all("${store_root()}/memo")? } catch { std.sys.IoError { .. } => () }
         let _ = try { std.sys.Fs.write_atomic(memo_path, "${now()}\n$new_lock")? } catch { std.sys.IoError { .. } => () }
     }
