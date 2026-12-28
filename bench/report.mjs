@@ -16,8 +16,8 @@ const SIZES = [
 ];
 // SIZES_JSON overrides the project list ([{id,name,file,fixture?,blurb}]) for other app sets.
 if (process.env.SIZES_JSON) { SIZES.length = 0; for (const x of JSON.parse(fs.readFileSync(process.env.SIZES_JSON, 'utf8'))) SIZES.push(x); }
-const TOOLS = ['bnpm', 'bun', 'bun-gvs', 'pnpm', 'pnpm-gvs', 'aube', 'npm'];
-const LABEL = { bnpm: 'bnpm', bun: 'Bun 1.5', 'bun-gvs': 'Bun · global store', pnpm: 'pnpm 12.31', 'pnpm-gvs': 'pnpm · global store', aube: 'Aube 2.14', npm: 'npm 11.8' };
+const TOOLS = ['bnpm', 'bnpm-gvs', 'bun', 'bun-gvs', 'pnpm', 'pnpm-gvs', 'aube', 'npm'];
+const LABEL = { bnpm: 'bnpm', 'bnpm-gvs': 'bnpm · global store', bun: 'Bun 1.5', 'bun-gvs': 'Bun · global store', pnpm: 'pnpm 12.31', 'pnpm-gvs': 'pnpm · global store', aube: 'Aube 2.14', npm: 'npm 11.8' };
 const SCEN = [
   ['cold', 'Cold', 'No cache, no lockfile'],
   ['cold+lock', 'Cold + lockfile', 'No cache, lockfile (fresh CI machine)'],
@@ -45,7 +45,7 @@ for (const s of SIZES) {
     const fx = s.fixture || s.id;
     let base = path.join(DATA, 'work', fx, t);
     if (!fs.existsSync(base)) base = path.join(DATA, 'work', t);
-    const lockName = { bnpm: 'bnpm-lock.json', bun: 'bun.lock', 'bun-gvs': 'bun.lock', pnpm: 'pnpm-lock.yaml', 'pnpm-gvs': 'pnpm-lock.yaml', aube: 'aube-lock.yaml', npm: 'package-lock.json' }[t];
+    const lockName = { bnpm: 'bnpm-lock.json', 'bnpm-gvs': 'bnpm-lock.json', bun: 'bun.lock', 'bun-gvs': 'bun.lock', pnpm: 'pnpm-lock.yaml', 'pnpm-gvs': 'pnpm-lock.yaml', aube: 'aube-lock.yaml', npm: 'package-lock.json' }[t];
     const lp = path.join(base, 'proj', lockName);
     if (R[t].footprint) { data[s.id].foot[t] = { ...R[t].footprint, rss: R[t]['warm+lock']?.rss ?? 0 }; continue; }
     data[s.id].foot[t] = {
@@ -77,7 +77,8 @@ let wins = 0, cells = 0;
 const grid = SCEN.map(([sid, name, desc]) => {
   const tds = SIZES.map((s) => {
     const { R, tools } = data[s.id];
-    const sorted = tools.map((t) => [t, R[t][sid].ms]).sort((a, b) => a[1] - b[1]);
+    // the grid judges bnpm's default layout against the other tools
+    const sorted = tools.filter((t) => t !== 'bnpm-gvs').map((t) => [t, R[t][sid].ms]).sort((a, b) => a[1] - b[1]);
     const [w, wms] = sorted[0];
     const bn = R.bnpm[sid].ms;
     const next = sorted.find(([t]) => t !== 'bnpm');
@@ -113,7 +114,7 @@ if (fs.existsSync(path.join(DATA, 'results-v1.json'))) {
 }
 
 const big = data.large.R;
-const bestRival = (sid) => data.large.tools.filter((t) => t !== 'bnpm').map((t) => [t, big[t][sid].ms]).sort((a, b) => a[1] - b[1])[0];
+const bestRival = (sid) => data.large.tools.filter((t) => t !== 'bnpm' && t !== 'bnpm-gvs').map((t) => [t, big[t][sid].ms]).sort((a, b) => a[1] - b[1])[0];
 const lead = (r) => (r < 1 ? `${Math.round((1 / r - 1) * 100)}% slower` : r < 1.2 ? `${Math.round((r - 1) * 100)}% faster` : `${r.toFixed(1)}× faster`);
 const kpi = (sid, label) => { const [t, ms] = bestRival(sid); const r = ms / big.bnpm[sid].ms; return `<div class="kpi"><span class="k-label">${label}, large project</span><b>${fmtMs(big.bnpm[sid].ms)}</b><span>${lead(r)} than ${r < 1 ? 'the fastest' : 'the next best'} (${LABEL[t]}, ${fmtMs(ms)})</span></div>`; };
 

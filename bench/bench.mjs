@@ -19,6 +19,7 @@ const OUT = path.join(ROOT, process.env.OUT || `results-${FX}.json`);
 
 const tools = {
   bnpm: { cmd: [process.env.BNPM_BIN || path.join(process.env.HOME, 'src/bnpm/bnpm'), 'install'], lock: 'bnpm-lock.json' },
+  'bnpm-gvs': { cmd: [process.env.BNPM_BIN || path.join(process.env.HOME, 'src/bnpm/bnpm'), 'install', '--global-store'], lock: 'bnpm-lock.json' },
   pnpm: { cmd: [path.join(T, 'node_modules/.bin/pnpm'), 'install', '--reporter=silent'], lock: 'pnpm-lock.yaml', files: { 'pnpm-workspace.yaml': 'strictDepBuilds: false\n' } },
   'pnpm-gvs': { cmd: [path.join(T, 'node_modules/.bin/pnpm'), 'install', '--reporter=silent'], lock: 'pnpm-lock.yaml', files: { 'pnpm-workspace.yaml': 'strictDepBuilds: false\nvirtualStoreType: global\n' } },
   bun: { cmd: [path.join(T, 'bun/bin/bun'), 'install', '--silent'], lock: 'bun.lock' },
