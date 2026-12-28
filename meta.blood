@@ -48,7 +48,8 @@ pub struct Packument {
     /// The registry's ETag for this document, for If-None-Match revalidation.
     pub etag: str = ""
     /// One exact version's document (`/<name>/<version>`), fetched for an exact-version spec.
-    /// It says nothing about other versions or dist-tags, so it is never cached.
+    /// It says nothing about other versions or dist-tags, so it is cached under its own
+    /// `name@version` key, never as the package's packument.
     pub pinned: bool = false
 }
 
@@ -268,7 +269,16 @@ pub fn decode_manifest(c: std.json.Cursor, fallback_name: str) -> Manifest fails
         } else if f.key_eq("libc") {
             str_list(v, mut m.libc)?
         } else if f.key_eq("hasInstallScript") && v.kind()? == .Bool {
-            m.has_install_script = v.as_bool()?
+            if v.as_bool()? { m.has_install_script = true }
+        } else if f.key_eq("gypfile") && v.kind()? == .Bool {
+            // full version documents (`/<name>/<version>`, `/latest`) carry the raw facts the
+            // registry's abbreviated `hasInstallScript` is computed from
+            if v.as_bool()? { m.has_install_script = true }
+        } else if f.key_eq("scripts") && v.kind()? == .Object {
+            let sit = v
+            while sit.next_field()? is .Some(sf) {
+                if sf.key_eq("preinstall") || sf.key_eq("install") || sf.key_eq("postinstall") { m.has_install_script = true }
+            }
         }
     }
     if peer_meta is .Some(pm) {

@@ -94,3 +94,14 @@ test "packument scan: truncated or malformed input is refused" {
         }
     }
 }
+
+test "version documents: install scripts detected from scripts and gypfile" {
+    provide { bnpm.sys.Native } {
+        let a = try { decode_manifest(std.json.Cursor.new(std.bytes.of_str("{\"name\":\"a\",\"version\":\"1.0.0\",\"scripts\":{\"test\":\"x\",\"postinstall\":\"node p.js\"}}")), "a")? } catch { std.json.Bad { .. } => { assert false; return } }
+        assert a.has_install_script
+        let b = try { decode_manifest(std.json.Cursor.new(std.bytes.of_str("{\"name\":\"b\",\"version\":\"1.0.0\",\"gypfile\":true}")), "b")? } catch { std.json.Bad { .. } => { assert false; return } }
+        assert b.has_install_script
+        let c = try { decode_manifest(std.json.Cursor.new(std.bytes.of_str("{\"name\":\"c\",\"version\":\"1.0.0\",\"scripts\":{\"test\":\"x\",\"prepare\":\"y\"}}")), "c")? } catch { std.json.Bad { .. } => { assert false; return } }
+        assert !c.has_install_script
+    }
+}
