@@ -563,6 +563,12 @@ static int copy_one(const char *s, const char *d, mode_t mode) {
     if (out < 0) { int e = errno; close(in); return e; }
     int rc = 0;
     if (ioctl(out, FICLONE, in) != 0) {
+        // no reflinks here (ext4): hard-link instead, as pnpm does, so nothing is copied
+        close(out);
+        unlink(d);
+        if (link(s, d) == 0) { close(in); return 0; }
+        out = open(d, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, mode & 0777);
+        if (out < 0) { int e = errno; close(in); return e; }
         struct stat st;
         fstat(in, &st);
         off_t left = st.st_size;

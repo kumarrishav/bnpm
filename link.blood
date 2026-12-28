@@ -52,6 +52,13 @@ priv fn put_link(target: str, link: str) -> bool needs { bnpm.sys.Native } {
     bnpm.sys.Native.symlink(target, link) == 0
 }
 
+priv fn real_target(p: str) -> str needs { bnpm.sys.Native } {
+    let buf: Vec<u8> = Vec.filled(4096, 0u8)
+    let n = bnpm.sys.Native.readlink(p, mut buf)
+    if n <= 0 { return p.clone() }
+    std.text.from_utf8_slice(buf[0..n.to_u64()]) ?? p.clone()
+}
+
 priv fn safe_rel(p: str) -> bool {
     !p.is_empty() && !p.starts_with("/") && !p.contains("..") && !p.contains("\\")
 }
@@ -65,7 +72,10 @@ priv fn link_one(vdir: str, store: str, g: bnpm.install.Graph, i: u64) -> (u64, 
     let made: Set<str> = []
     if bnpm.sys.Native.kind(dest) == 0 {
         let integ = try { bnpm.store.Integrity.parse(n.integrity)? } catch { bnpm.store.StoreError { what } => return (0, 0, "${n.key}: $what") }
-        let src = bnpm.store.pkg_dir(store, integ.key())
+        let src0 = bnpm.store.pkg_dir(store, integ.key())
+        // a package already published into the global store leaves a symlink behind: copy
+        // from the real directory so node_modules never points outside the project
+        let src = if bnpm.sys.Native.kind(src0) == 3 { real_target(src0) } else { src0 }
         let ok = try { std.sys.Fs.make_dir_all(base)?; true } catch { std.sys.IoError { .. } => false }
         if !ok { return (0, 0, "mkdir $base") }
         ensure_scope_dir(base, n.name, mut made)

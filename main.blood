@@ -359,7 +359,12 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
             if n.has_install_script && project.trusted.contains(n.name) { runs_scripts = true }
         }
     }
-    let global = !o.local_store && !runs_scripts && (std.sys.Env.var("BNPM_GLOBAL_STORE") ?? "1") != "0"
+    // Next.js's Turbopack only resolves modules inside the project directory, so Next.js
+    // projects get the project-local layout (BNPM_GLOBAL_STORE=1 forces the global store).
+    let uses_next = false
+    for n in g.nodes { if n.name == "next" { uses_next = true } }
+    let gvs_env = std.sys.Env.var("BNPM_GLOBAL_STORE") ?? ""
+    let global = !o.local_store && !runs_scripts && gvs_env != "0" && (!uses_next || gvs_env == "1")
     let ls = try { bnpm.link.link(root, cfg.store, g, global)? } catch { bnpm.link.LinkError { what } => fail CliError { what } }
     link_locals(root, locals)?
     if !g.importers.is_empty() { let _ = bnpm.link.link_members(root, g, ls.dirs) }
