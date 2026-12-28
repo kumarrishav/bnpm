@@ -534,6 +534,23 @@ priv fn persist_meta(e: Engine) needs { std.tasks.Tasks, std.sys.Fs, bnpm.sys.Na
     }
 }
 
+/// Whether a metadata request resolution must still wait for: a foreground request for a
+/// name that has no full packument yet. A `/latest` request whose full packument already
+/// arrived (from the registry's CDN, usually first) no longer matters, and the origin's
+/// variable latency on it would otherwise stretch every resolution.
+priv fn blocking_meta(e: Engine) -> bool {
+    let ids = e.req_meta.keys_view()
+    let names = e.req_meta.values_view()
+    for k in 0..ids.len() {
+        if e.req_bg.contains(ids[k]) { continue }
+        if e.pack_index.lookup(names[k]) is .Some(pi) {
+            if !e.packs[pi].lite { continue }
+        }
+        return true
+    }
+    false
+}
+
 priv fn is_lite_result(r: MetaResult) -> bool {
     if r.pack is .Some(p) { p.lite } else { false }
 }
@@ -826,7 +843,10 @@ priv fn process_want(mut e: Engine, w0: Want) needs { std.sys.Fs, bnpm.sys.Nativ
         request_pack(mut e, w.name)
         return
     }
-    if e.packs[pi].lite && e.packs[pi].pick(w.spec).is_none() {
+    // A pinned version document answers only its own exact spec: a range must see every
+    // version (otherwise the answer would depend on which response arrived first).
+    let pinned_mismatch = e.packs[pi].pinned && !(is_exact_version(w.spec) && !e.packs[pi].versions.is_empty() && w.spec.trim() == e.packs[pi].versions[0].text)
+    if (e.packs[pi].lite && e.packs[pi].pick(w.spec).is_none()) || pinned_mismatch {
         let list = e.waiting.remove(w.name) ?? []
         list.push(w.clone())
         e.waiting.insert(w.name.clone(), move list)
@@ -1097,7 +1117,7 @@ priv fn resolve(mut e: Engine, until_tarball: bool) needs { std.tasks.Tasks, std
             if e.stats.tracing { e.stats.trace.push("${tm - e.now_ms} parse $nj jobs took ${bnpm.sys.Native.now_ms() - tm}ms") }
             continue
         }
-        if e.req_meta.len() == e.req_bg.len() && e.req_libc.is_empty() && e.waiting.is_empty() && e.remote_req.is_empty() {
+        if e.waiting.is_empty() && e.req_libc.is_empty() && e.remote_req.is_empty() && !blocking_meta(e) {
             // nothing left to resolve unless peers add work (background full packuments
             // only feed the cache now)
             if !resolve_peers(mut e) { break }
