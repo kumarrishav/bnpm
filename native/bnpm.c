@@ -363,7 +363,7 @@ static int engine_start(void) {
     curl_multi_setopt(G.multi, CURLMOPT_MAX_TOTAL_CONNECTIONS, (long)max_conns);
     curl_multi_setopt(G.multi, CURLMOPT_MAX_HOST_CONNECTIONS, (long)max_conns);
     curl_multi_setopt(G.multi, CURLMOPT_MAX_CONCURRENT_STREAMS, streams);
-    snprintf(G.user_agent, sizeof G.user_agent, "bnpm/0.3.0 (blood)");
+    snprintf(G.user_agent, sizeof G.user_agent, "bnpm/0.3.1 (blood)");
     const char *ew = getenv("BNPM_TARBALL_WINDOW");
     G.tar_window = (ew && atoi(ew) > 0) ? (uint64_t)atoi(ew) : 64;
     const char *er = getenv("BNPM_TARBALL_WINDOW_RESOLVING");
@@ -1202,7 +1202,7 @@ int64_t bn_http_post(const uint8_t *url, size_t ul, const uint8_t *body, size_t 
     curl_easy_setopt(e, CURLOPT_POSTFIELDS, (const char *)body);
     curl_easy_setopt(e, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)bl);
     curl_easy_setopt(e, CURLOPT_WRITEFUNCTION, on_post_body);
-    curl_easy_setopt(e, CURLOPT_USERAGENT, "bnpm/0.3.0 (blood)");
+    curl_easy_setopt(e, CURLOPT_USERAGENT, "bnpm/0.3.1 (blood)");
     curl_easy_setopt(e, CURLOPT_PROTOCOLS_STR, "https");
     curl_easy_setopt(e, CURLOPT_SSL_VERIFYPEER, 1L);
     curl_easy_setopt(e, CURLOPT_SSL_VERIFYHOST, 2L);
@@ -1276,7 +1276,7 @@ int64_t bn_http_put(const uint8_t *url, size_t ul, const uint8_t *body, size_t b
     curl_easy_setopt(e, CURLOPT_POSTFIELDS, (const char *)body);
     curl_easy_setopt(e, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)bl);
     curl_easy_setopt(e, CURLOPT_WRITEFUNCTION, on_post_body);
-    curl_easy_setopt(e, CURLOPT_USERAGENT, "bnpm/0.3.0 (blood)");
+    curl_easy_setopt(e, CURLOPT_USERAGENT, "bnpm/0.3.1 (blood)");
     curl_easy_setopt(e, CURLOPT_PROTOCOLS_STR, "https,http");
     curl_easy_setopt(e, CURLOPT_SSL_VERIFYPEER, 1L);
     curl_easy_setopt(e, CURLOPT_SSL_VERIFYHOST, 2L);

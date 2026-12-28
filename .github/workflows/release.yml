@@ -1,0 +1,40 @@
+name: release
+# On a version tag: build, test and attach the Linux binaries to the GitHub release.
+# (The macOS binary is built and attached by hand; hosted macOS runners are not available.)
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  linux:
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: linux-x64
+          - runner: ubuntu-24.04-arm
+            target: linux-arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y clang lld libcurl4-openssl-dev libssl-dev zlib1g-dev
+      - name: Install Blood
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh | sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: blood pkg fetch
+      - run: blood test
+      - run: blood build bnpm.main -o bnpm
+      - name: Smoke test
+        run: |
+          mkdir -p /tmp/smoke && cd /tmp/smoke
+          echo '{"name":"smoke","dependencies":{"chalk":"^4"}}' > package.json
+          "$GITHUB_WORKSPACE/bnpm" install && node -e "require('chalk')"
+      - name: Package and upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tar -czf bnpm-${{ matrix.target }}.tar.gz bnpm README.md LICENSE THIRD_PARTY_NOTICES.md
+          sha256sum bnpm-${{ matrix.target }}.tar.gz > bnpm-${{ matrix.target }}.tar.gz.sha256
+          gh release upload "$GITHUB_REF_NAME" bnpm-${{ matrix.target }}.tar.gz bnpm-${{ matrix.target }}.tar.gz.sha256 --clobber

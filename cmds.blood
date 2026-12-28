@@ -234,7 +234,7 @@ pub fn script_env(dir: str, event: str, command: str) -> str needs { std.sys.Fs,
         let n = bnpm.sys.Native.readlink("/proc/self/exe", mut buf)
         if n > 0 { exe = std.text.from_utf8_slice(buf[0..n.to_u64()]) ?? exe }
     }
-    let ua = "bnpm/0.3.0 npm/? node/? ${bnpm.install.host_os()} ${bnpm.install.host_cpu()} workspaces/false"
+    let ua = "bnpm/0.3.1 npm/? node/? ${bnpm.install.host_os()} ${bnpm.install.host_cpu()} workspaces/false"
     "export npm_lifecycle_event=${shq(event)} npm_package_name=${shq(name)} npm_package_version=${shq(version)} npm_config_user_agent=${shq(ua)} npm_execpath=${shq(exe)} npm_command=${shq(command)}; "
 }
 
@@ -408,15 +408,7 @@ priv fn cmd_publish(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdi
     let base0 = if !pub_reg.is_empty() { pub_reg.clone() } else { std.sys.Env.var("BNPM_REGISTRY") ?? (if rc.registry.is_empty() { "https://registry.npmjs.org/" } else { rc.registry.clone() }) }
     let base1 = bnpm.npmrc.registry_for(rc, base0, p.name)
     let reg = if base1.ends_with("/") { base1[0..base1.len() - 1].clone() } else { base1 }
-    let token = ""
-    let best: u64 = 0
-    for t in rc.tokens {
-        let pre = t.name.replace("https:", "")
-        if (reg.contains(pre) || "$reg/".contains(pre)) && pre.len() > best {
-            token = t.spec.clone()
-            best = pre.len()
-        }
-    }
+    let token = bnpm.npmrc.token_for(rc, reg)
     let sha512: Vec<u8> = Vec.filled(64, 0u8)
     let _ = bnpm.sys.Native.sha512(p.bytes, mut sha512)
     let sha1: Vec<u8> = Vec.filled(20, 0u8)
@@ -993,7 +985,7 @@ priv fn dispatch(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, 
     if c == "store" { return cmd_store(o)? }
     if c == "cache" { return cmd_cache(o)? }
     if c == "version" {
-        std.sys.Stdio.write_out("bnpm 0.3.0 (blood)\n") ?? ()
+        std.sys.Stdio.write_out("bnpm 0.3.1 (blood)\n") ?? ()
         return 0
     }
     if c == "help" {

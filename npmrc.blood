@@ -75,3 +75,20 @@ pub fn registry_for(rc: NpmRc, default: str, name: str) -> str {
     }
     default.clone()
 }
+
+/// The token for requests to `url`: the longest configured registry prefix that `url` starts
+/// with (scheme ignored), never a registry merely mentioned inside the URL.
+pub fn token_for(rc: NpmRc, url: str) -> str {
+    let target = if url.ends_with("/") { url.clone() } else { "$url/" }
+    let rest = if target.starts_with("https:") { target[6..].clone() } else if target.starts_with("http:") { target[5..].clone() } else { return "" }
+    let best: u64 = 0
+    let token = ""
+    for t in rc.tokens {
+        let pre = t.name.replace("https:", "")
+        if rest.starts_with(pre) && pre.len() > best {
+            token = t.spec.clone()
+            best = pre.len()
+        }
+    }
+    token
+}

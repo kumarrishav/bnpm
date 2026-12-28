@@ -13,3 +13,16 @@ test "npmrc registries, scopes and tokens" {
         assert rc.tokens[0].spec == "s3cret"
     }
 }
+
+test "publish tokens go only to their own registry" {
+    provide { std.sys.Env.Test } {
+        let rc = NpmRc {}
+        apply(mut rc, "//npm.acme.dev/:_authToken=acme\n//registry.npmjs.org/:_authToken=pub\n")
+        assert token_for(rc, "https://npm.acme.dev") == "acme"
+        assert token_for(rc, "https://npm.acme.dev/sub") == "acme"
+        assert token_for(rc, "https://registry.npmjs.org/") == "pub"
+        assert token_for(rc, "https://evil.example//npm.acme.dev/") == ""
+        assert token_for(rc, "https://npm.acme.dev.evil.example/") == ""
+        assert token_for(rc, "https://evil.example/?r=//npm.acme.dev/") == ""
+    }
+}
