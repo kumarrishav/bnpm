@@ -16,6 +16,29 @@ pub struct Node {
     pub has_install_script: bool = false
     pub optional: bool = false
     pub peers_done: bool = false
+    /// Platform constraints, recorded in the lockfile so it serves every platform.
+    pub os: Vec<str> = []
+    pub cpu: Vec<str> = []
+    pub libc: Vec<str> = []
+    /// Optional package for another platform: kept in the graph and lockfile, never
+    /// downloaded or linked here.
+    pub skip: bool = false
+}
+
+/// `libc` for a native package: the manifest's field when present, else what its name says
+/// (the registry's abbreviated metadata omits the field).
+pub fn libc_of(name: str, declared: Vec<str>) -> Vec<str> {
+    if !declared.is_empty() { return declared.clone() }
+    if name.contains("musl") { return ["musl"] }
+    if name.contains("-gnu") || name.contains("glibc") { return ["glibc"] }
+    []
+}
+
+/// Whether a package with these constraints runs on this machine.
+pub fn fits_here(os: Vec<str>, cpu: Vec<str>, libc: Vec<str>) -> bool needs { bnpm.sys.Native } {
+    if !allowed(os, host_os()) || !allowed(cpu, host_cpu()) { return false }
+    let host = host_libc()
+    host.is_empty() || allowed(libc, host)
 }
 
 pub struct Config {
@@ -404,6 +427,7 @@ priv fn attach(mut e: Engine, parent: str, alias: str, key: str) {
 }
 
 priv fn want_tarball(mut e: Engine, i: u64) needs { bnpm.sys.Native } {
+    if e.g.nodes[i].skip { return }
     let key = e.g.nodes[i].key.clone()
     if e.tar_wanted.contains(key) { return }
     e.tar_wanted.insert(key.clone())
@@ -471,8 +495,11 @@ priv fn adopt_locked(mut e: Engine, key: str) -> bool needs { bnpm.sys.Native } 
     let .Some(li) = e.lock.find(key) else { return false }
     let n = e.lock.nodes[li].clone()
     n.peers_done = true
+    n.skip = n.optional && !fits_here(n.os, n.cpu, n.libc)
+    let skipped = n.skip
     let deps = n.deps.clone()
     let i = e.g.add(move n)
+    if skipped { return true }
     want_tarball(mut e, i)
     for d in deps {
         if !adopt_locked(mut e, d.spec) {
@@ -557,24 +584,17 @@ priv fn process_want(mut e: Engine, w0: Want) needs { std.sys.Fs, bnpm.sys.Nativ
             return
         }
     }
-    if !platform_ok(m) {
-        if w.optional { return }
-        e.warnings.push("$key is not built for ${host_os()}/${host_cpu()}")
+    let libc = if (!m.os.is_empty() || !m.cpu.is_empty()) { libc_of(w.name, m.libc) } else { m.libc.clone() }
+    let fits = fits_here(m.os, m.cpu, libc)
+    if !fits && w.optional {
+        // Another platform's optional binary: record it (lockfiles serve every platform) but
+        // never download or link it here.
+        let other = Node { key: key.clone(), name: w.name.clone(), version: m.version.clone(), tarball: m.tarball.clone(), integrity: m.integrity.clone(), bins: m.bins.clone(), optional: true, peers_done: true, os: m.os.clone(), cpu: m.cpu.clone(), libc, skip: true }
+        let _ = e.g.add(move other)
+        attach(mut e, w.parent, w.alias, key)
+        return
     }
-    // The registry's abbreviated metadata omits `libc`, so native packages are matched by
-    // their name, which always carries it (rollup-linux-x64-musl, @next/swc-linux-x64-gnu,
-    // @img/sharp-linuxmusl-x64): no network round trip. A package that declared `libc` without
-    // naming it would at worst add one unneeded optional binary, never drop a needed one.
-    let libc = host_libc()
-    if !libc.is_empty() && (!m.os.is_empty() || !m.cpu.is_empty()) {
-        let wants_musl = w.name.contains("musl")
-        let wants_gnu = !wants_musl && (w.name.contains("-gnu") || w.name.contains("glibc"))
-        let ok = if wants_musl { libc == "musl" } else if wants_gnu { libc == "glibc" } else { true }
-        if !ok {
-            if w.optional { return }
-            e.warnings.push("$key is not built for $libc")
-        }
-    }
+    if !fits { e.warnings.push("$key is not built for ${host_os()}/${host_cpu()}") }
     let n = Node {
         key: key.clone(),
         name: w.name.clone(),
@@ -586,6 +606,9 @@ priv fn process_want(mut e: Engine, w0: Want) needs { std.sys.Fs, bnpm.sys.Nativ
         bins: m.bins.clone(),
         has_install_script: m.has_install_script,
         optional: w.optional,
+        os: m.os.clone(),
+        cpu: m.cpu.clone(),
+        libc,
     }
     let i = e.g.add(move n)
     attach(mut e, w.parent, w.alias, key)
@@ -717,7 +740,7 @@ priv struct Plan {
 priv fn build_plan(e: Engine) -> Plan needs { bnpm.sys.Native } {
     if !e.cfg.global { return Plan { g: Graph {} } }
     for n in e.g.nodes {
-        if n.has_install_script && e.cfg.trusted.contains(n.name) { return Plan { g: Graph {} } }
+        if n.has_install_script && e.cfg.trusted.contains(n.name) && !n.skip { return Plan { g: Graph {} } }
     }
     let hashes = bnpm.gvs.closure_hashes(e.g)
     let owner: Vec<bool> = []

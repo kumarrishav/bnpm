@@ -148,7 +148,7 @@ priv fn run_scripts(root: str, g: bnpm.install.Graph, dirs: Vec<str>, p: bnpm.lo
     let path_root = "$root/node_modules/.bin"
     for ni in 0..g.nodes.len() {
         let n = g.nodes[ni]
-        if !n.has_install_script { continue }
+        if !n.has_install_script || n.skip { continue }
         if !p.trusted.contains(n.name) {
             if !ignored.contains(n.name) { ignored.push(n.name.clone()) }
             continue
@@ -377,7 +377,9 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
     let _ = try { std.sys.Fs.write_atomic(state_path, new_lock)? } catch { std.sys.IoError { .. } => () }
     for w in warnings { std.sys.Stdio.eprintln("warn: $w") }
     if o.quiet { return 0 }
-    let out = "Packages: ${g.nodes.len()} (${stats.tarballs} downloaded, ${stats.reused} from store)\n"
+    let active: u64 = 0
+    for n in g.nodes { if !n.skip { active += 1 } }
+    let out = "Packages: $active (${stats.tarballs} downloaded, ${stats.reused} from store)\n"
     out.push("Metadata: ${stats.packuments} fetched, ${stats.meta_cache_hits} cached | Downloaded ${bytes_h(stats.tarball_bytes)}, unpacked ${bytes_h(stats.unpacked_bytes)}\n")
     out.push("Linked: ${ls.cloned} cloned, ${ls.symlinks} symlinks, ${ls.bins} bins")
     if scripts > 0 { out.push(", ${scripts} scripts") }

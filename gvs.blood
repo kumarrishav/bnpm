@@ -21,7 +21,9 @@ priv struct Tarjan {
 priv fn edges(g: bnpm.install.Graph, i: u64) -> Vec<(str, u64)> {
     let out: Vec<(str, u64)> = []
     for d in g.nodes[i].deps {
-        if g.find(d.spec) is .Some(j) { out.push((d.name.clone(), j)) }
+        if g.find(d.spec) is .Some(j) {
+            if !g.nodes[j].skip { out.push((d.name.clone(), j)) }
+        }
     }
     out
 }
@@ -125,6 +127,7 @@ pub fn build_one(store: str, g: bnpm.install.Graph, hashes: Vec<str>, i: u64, ow
 /// into place; everyone else clones from wherever the content already lives.
 priv fn build_entry(store: str, g: bnpm.install.Graph, hashes: Vec<str>, i: u64, owner: bool) -> (u64, str) needs { std.sys.Fs, bnpm.sys.Native } {
     let n = g.nodes[i]
+    if n.skip { return (0, "") }
     let final_dir = entry_dir(store, n.key, hashes[i])
     if bnpm.sys.Native.kind(final_dir) == 1 { return (0, "") }
     let integ = try { bnpm.store.Integrity.parse(n.integrity)? } catch { bnpm.store.StoreError { what } => return (0, "${n.key}: $what") }
@@ -151,6 +154,7 @@ priv fn build_entry(store: str, g: bnpm.install.Graph, hashes: Vec<str>, i: u64,
     for d in n.deps {
         if d.name == n.name { continue }
         let .Some(j) = g.find(d.spec) else { continue }
+        if g.nodes[j].skip { continue }
         mk_scope(nm, d.name)
         let up = if scope_of(d.name).is_some() { "../../../" } else { "../../" }
         let target = "$up${bnpm.install.key_dir(g.nodes[j].key)}-${hashes[j]}/node_modules/${g.nodes[j].name}"
@@ -181,6 +185,7 @@ pub fn ensure(store: str, g: bnpm.install.Graph) -> GlobalLink needs { std.tasks
     let first: Vec<u64> = []
     let later: Vec<u64> = []
     for i in 0..g.nodes.len() {
+        if g.nodes[i].skip { continue }
         if owners.insert(g.nodes[i].integrity.clone()) { first.push(i) } else { later.push(i) }
     }
     let _ = try { std.sys.Fs.make_dir_all("$store/gvs")? } catch { std.sys.IoError { .. } => fail bnpm.link.LinkError { what: "cannot create $store/gvs" } }

@@ -65,6 +65,7 @@ priv fn safe_rel(p: str) -> bool {
 
 priv fn link_one(vdir: str, store: str, g: bnpm.install.Graph, i: u64) -> (u64, u64, str) needs { std.sys.Fs, bnpm.sys.Native } {
     let n = g.nodes[i]
+    if n.skip { return (0, 0, "") }
     let base = "$vdir/${bnpm.install.key_dir(n.key)}/node_modules"
     let dest = "$base/${n.name}"
     let cloned: u64 = 0
@@ -87,6 +88,7 @@ priv fn link_one(vdir: str, store: str, g: bnpm.install.Graph, i: u64) -> (u64, 
         if d.name == n.name { continue }
         let .Some(di) = g.find(d.spec) else { continue }
         let dn = g.nodes[di]
+        if dn.skip { continue }
         ensure_scope_dir(base, d.name, mut made)
         let target = "${ups(d.name, 2)}${bnpm.install.key_dir(dn.key)}/node_modules/${dn.name}"
         if put_link(target, "$base/${d.name}") { links += 1 }
@@ -116,6 +118,7 @@ priv fn link_global(root: str, store: str, g: bnpm.install.Graph) -> LinkStats n
     }
     for i in 0..g.nodes.len() { order.push(i) }
     for i in order {
+        if g.nodes[i].skip { continue }
         if !hoisted.insert(g.nodes[i].name.clone()) { continue }
         ensure_scope_dir("$vdir/node_modules", g.nodes[i].name, mut made)
         if put_link(gdir(store, g, gl.hashes, i), "$vdir/node_modules/${g.nodes[i].name}") { st.symlinks += 1 }
@@ -124,6 +127,7 @@ priv fn link_global(root: str, store: str, g: bnpm.install.Graph) -> LinkStats n
     let _ = bnpm.sys.Native.mkdir("$nm/.bin")
     for d in g.root_deps {
         let .Some(i) = g.find(d.spec) else { continue }
+        if g.nodes[i].skip { continue }
         let _ = roots.insert(scope_of(d.name) ?? d.name.clone())
         ensure_scope_dir(nm, d.name, mut made)
         if put_link(gdir(store, g, gl.hashes, i), "$nm/${d.name}") { st.symlinks += 1 }
@@ -177,7 +181,7 @@ pub fn link(root: str, store: str, g: bnpm.install.Graph, global: bool) -> LinkS
     for i in 0..g.nodes.len() { order.push(i) }
     for i in order {
         let n = g.nodes[i]
-        if hoisted.contains(n.name) { continue }
+        if n.skip || hoisted.contains(n.name) { continue }
         let _ = hoisted.insert(n.name.clone())
         ensure_scope_dir("$vdir/node_modules", n.name, mut made)
         let target = "${ups(n.name, 1)}${bnpm.install.key_dir(n.key)}/node_modules/${n.name}"
@@ -189,6 +193,7 @@ pub fn link(root: str, store: str, g: bnpm.install.Graph, global: bool) -> LinkS
     for d in g.root_deps {
         let .Some(i) = g.find(d.spec) else { continue }
         let n = g.nodes[i]
+        if n.skip { continue }
         let _ = roots.insert(scope_of(d.name) ?? d.name.clone())
         ensure_scope_dir(nm, d.name, mut made)
         let target = "${ups(d.name, 0)}.bnpm/${bnpm.install.key_dir(n.key)}/node_modules/${n.name}"
@@ -224,6 +229,7 @@ pub fn link_members(root: str, g: bnpm.install.Graph, dirs: Vec<str>) -> u64 nee
         let made: Set<str> = []
         for d in im.deps {
             let .Some(i) = g.find(d.spec) else { continue }
+            if g.nodes[i].skip { continue }
             ensure_scope_dir(nm, d.name, mut made)
             if put_link(dirs[i], "$nm/${d.name}") { n += 1 }
             for b in g.nodes[i].bins {

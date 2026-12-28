@@ -108,6 +108,16 @@ priv fn put_map(mut out: str, indent: str, items: Vec<bnpm.meta.Dep>) {
     out.push("}")
 }
 
+priv fn put_list(mut out: str, key: str, items: Vec<str>) {
+    if items.is_empty() { return }
+    out.push(",\n      \"$key\": [")
+    for k in 0..items.len() {
+        if k > 0 { out.push(", ") }
+        put_str(mut out, items[k])
+    }
+    out.push("]")
+}
+
 pub fn write(g: bnpm.install.Graph, specs: Vec<str>) -> str {
     let out = "{\n  \"lockfileVersion\": 1,\n  \"specs\": ["
     for i in 0..specs.len() {
@@ -156,6 +166,9 @@ pub fn write(g: bnpm.install.Graph, specs: Vec<str>) -> str {
             put_map(mut out, "      ", n.bins)
         }
         if n.optional { out.push(",\n      \"optional\": true") }
+        put_list(mut out, "os", n.os)
+        put_list(mut out, "cpu", n.cpu)
+        put_list(mut out, "libc", n.libc)
         if n.has_install_script { out.push(",\n      \"hasInstallScript\": true") }
         out.push("\n    }")
     }
@@ -200,6 +213,9 @@ pub fn read(text: str) -> Lockfile fails { LockError } {
                     }
                     if v.opt_field("dependencies")? is .Some(d) { str_map(d, mut n.deps)? }
                     if v.opt_field("bin")? is .Some(b) { str_map(b, mut n.bins)? }
+                    if v.opt_field("os")? is .Some(x) { str_list(x, mut n.os)? }
+                    if v.opt_field("cpu")? is .Some(x) { str_list(x, mut n.cpu)? }
+                    if v.opt_field("libc")? is .Some(x) { str_list(x, mut n.libc)? }
                     let _ = lf.graph.add(move n)
                 }
             }
