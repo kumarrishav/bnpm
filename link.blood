@@ -406,7 +406,9 @@ pub fn link_hoisted(root: str, store: str, g: bnpm.install.Graph) -> LinkStats n
                 let src0 = bnpm.store.pkg_dir(store, integ.key())
                 let src = if bnpm.sys.Native.kind(src0) == 3 { real_target(src0) } else { src0 }
                 let dest = "$root/${p.slot}"
-                let parent = dest[0..dest.len() - n.name.len() - 1].clone()
+                // the slot's own parent (node_modules/@scope for a scoped package; the slot's
+                // name, not the package's, for an npm: alias)
+                let parent = std.path.parent(dest) ?? "$root/node_modules"
                 let _ = try { std.sys.Fs.make_dir_all(parent)? } catch { std.sys.IoError { .. } => () }
                 let rc = bnpm.sys.Native.clone_tree(src, dest)
                 if rc != 0 && rc != 17 { "copy ${n.key} failed (errno $rc)" } else { "" }

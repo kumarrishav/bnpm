@@ -160,10 +160,12 @@ priv fn memo_key(root: str, specs: Vec<str>, p: bnpm.lock.Project, include_dev: 
     std.enc.hex_str(out[0..16])
 }
 
-/// The layout asked for by --linker, the project's .npmrc or pnpm-workspace.yaml (what the
-/// up-to-date check can see without the environment).
-priv fn requested_layout(root: str, o: Opts) -> str needs { std.sys.Fs } {
+/// The layout asked for by --linker, BNPM_LINKER, the project's .npmrc or pnpm-workspace.yaml,
+/// in the same order as [[hoisted_layout]], so the up-to-date check sees what an install would build.
+priv fn requested_layout(root: str, o: Opts) -> str needs { std.sys.Fs, std.sys.Env } {
     if !o.linker.is_empty() { return if o.linker == "hoisted" { "hoisted" } else { "isolated" } }
+    let env = std.sys.Env.var("BNPM_LINKER") ?? ""
+    if !env.is_empty() { return if env == "hoisted" { "hoisted" } else { "isolated" } }
     if read_text("$root/.npmrc") is .Some(t) {
         for line in t.split("\n") {
             let x = line.trim()
@@ -367,7 +369,7 @@ priv fn add_to_manifest(text: str, section: str, name: str, spec: str) -> str {
     "${text[0..open + 1]}$trimmed$sep\n    $entry\n  ${text[close..]}"
 }
 
-priv fn run_scripts(root: str, g: bnpm.install.Graph, dirs: Vec<str>, p: bnpm.lock.Project, o: Opts) -> u64 needs { std.sys.Fs, std.sys.Stdio, bnpm.sys.Native } fails { CliError } {
+priv fn run_scripts(root: str, g: bnpm.install.Graph, dirs: Vec<str>, p: bnpm.lock.Project, o: Opts) -> u64 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, bnpm.sys.Native } fails { CliError } {
     if o.ignore_scripts { return 0 }
     let ran: u64 = 0
     let ignored: Vec<str> = []
@@ -490,7 +492,7 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
     let want_global = global_store_requested(root, o) && project.patches.is_empty()
     let early_local = !hoisted_layout(root, o, rc) && !want_global
     let default_registry = effective_registry(rc)
-    for t in rc.tokens { let _ = bnpm.sys.Native.net_add_auth(t.name, t.spec) }
+    for t in rc.tokens { add_auth(t.name, t.spec) }
     let cfg = bnpm.install.Config {
         root: root.clone(),
         npmrc: rc.clone(),
@@ -518,7 +520,11 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
     // NPM_TOKEN authenticates to the default registry only, never to other hosts (tarball
     // URLs, git archives), the same scoping .npmrc tokens get.
     let auth = std.sys.Env.var("NPM_TOKEN") ?? ""
-    if !auth.is_empty() { let _ = bnpm.sys.Native.net_add_auth("${cfg.registry}/", auth) }
+    if !auth.is_empty() { add_auth("${cfg.registry}/", auth) }
+    // Refuse a registry the engine won't fetch from up front, instead of waiting on a request it refused.
+    apply_http_policy(rc)
+    check_registry(cfg.registry, "registry")?
+    for s in rc.scopes { check_registry(s.spec, "registry for ${s.name}")? }
     if bnpm.sys.Native.net_start(64, "") != 0 { fail CliError { what: "cannot start the HTTP engine" } }
     // link:/file: dependencies are symlinked to their folder, not resolved from the registry
     let locals: Vec<bnpm.meta.Dep> = []
@@ -665,7 +671,7 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
 
 /// The repeat-install fast path, checked before any thread pool exists: node_modules already
 /// matches the lockfile, which matches package.json.
-priv fn up_to_date(o: Opts) -> bool needs { std.sys.Fs, std.sys.Stdio, bnpm.sys.Native } {
+priv fn up_to_date(o: Opts) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, bnpm.sys.Native } {
     let t0 = now()
     let root = try { std.sys.Fs.resolve(o.dir)? } catch { std.sys.IoError { .. } => return false }
     let state = read_text("$root/node_modules/.bnpm/.state") ?? return false

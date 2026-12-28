@@ -221,7 +221,54 @@ priv fn member_target(root: str, ms: Vec<Member>, d: bnpm.meta.Dep) -> Option<st
 /// npm's script environment (npm_lifecycle_event, npm_package_name/version,
 /// npm_config_user_agent, npm_execpath, npm_command) as a shell prefix for a script run in
 /// the package at `dir`. Tools rely on these (husky, only-allow, build banners, ...).
-pub fn script_env(dir: str, event: str, command: str) -> str needs { std.sys.Fs, bnpm.sys.Native } {
+/// npm's bundled node-gyp (`<npm>/node_modules/node-gyp/bin/node-gyp.js`), found from
+/// `npm_config_node_gyp` or the `npm` on PATH, as npm itself provides to scripts; "" if none.
+priv fn bundled_node_gyp() -> str needs { std.sys.Env, bnpm.sys.Native } {
+    if std.sys.Env.var("npm_config_node_gyp") is .Some(p) {
+        if !p.is_empty() && bnpm.sys.Native.kind(p) != 0 { return p }
+    }
+    let path = std.sys.Env.var("PATH") ?? ""
+    for d in path.split(":") {
+        if d.is_empty() { continue }
+        let npm = "$d/npm"
+        if bnpm.sys.Native.kind(npm) == 0 { continue }
+        // follow the npm link (bin/npm -> ../lib/node_modules/npm/bin/npm-cli.js) to npm's own dir
+        let at = npm
+        let hops: u64 = 0
+        while hops < 8 && bnpm.sys.Native.kind(at) == 3 {
+            let buf: Vec<u8> = Vec.filled(4096, 0u8)
+            let n = bnpm.sys.Native.readlink(at, mut buf)
+            if n <= 0 { break }
+            let t = std.text.from_utf8_slice(buf[0..n.to_u64()]) ?? ""
+            let base = std.path.parent(at) ?? d
+            at = if t.starts_with("/") { t } else { std.path.normalize("$base/$t") }
+            hops += 1
+        }
+        // .../npm/bin/npm-cli.js (or .../npm/bin/npm): npm's dir is two levels up
+        let bin = std.path.parent(at) ?? ""
+        let root = std.path.parent(bin) ?? ""
+        let js = "$root/node_modules/node-gyp/bin/node-gyp.js"
+        let k = bnpm.sys.Native.kind(js)
+        if !root.is_empty() && (k == 2 || k == 3) { return js }
+    }
+    ""
+}
+
+/// A directory holding a `node-gyp` launcher for npm's bundled node-gyp, appended to every
+/// script's PATH (a project's own node-gyp in node_modules/.bin still comes first); "" if none.
+pub fn node_gyp_bin() -> str needs { std.sys.Fs, std.sys.Env, bnpm.sys.Native } {
+    let js = bundled_node_gyp()
+    if js.is_empty() { return "" }
+    let dir = "${store_root()}/node-gyp-bin"
+    let sh = "#!/bin/sh\nexec node ${shq(js)} \"$@\"\n"
+    let cur = "$dir/node-gyp"
+    if (read_text(cur) ?? "") == sh { return dir }
+    let _ = try { std.sys.Fs.make_dir_all(dir)? } catch { std.sys.IoError { .. } => () }
+    if bnpm.sys.Native.write_file(cur, sh, 493) != 0 { return "" }
+    dir
+}
+
+pub fn script_env(dir: str, event: str, command: str) -> str needs { std.sys.Fs, std.sys.Env, bnpm.sys.Native } {
     let pj = read_text("$dir/package.json") ?? "{}"
     let (name, version) = try {
         let c = std.json.Cursor.new(pj)
@@ -235,7 +282,10 @@ pub fn script_env(dir: str, event: str, command: str) -> str needs { std.sys.Fs,
         if n > 0 { exe = std.text.from_utf8_slice(buf[0..n.to_u64()]) ?? exe }
     }
     let ua = "bnpm/0.3.1 npm/? node/? ${bnpm.install.host_os()} ${bnpm.install.host_cpu()} workspaces/false"
-    "export npm_lifecycle_event=${shq(event)} npm_package_name=${shq(name)} npm_package_version=${shq(version)} npm_config_user_agent=${shq(ua)} npm_execpath=${shq(exe)} npm_command=${shq(command)}; "
+    // npm's bundled node-gyp for native addons (`node-gyp rebuild`), behind the scripts' own bins
+    let gyp_dir = node_gyp_bin()
+    let gyp = if gyp_dir.is_empty() { "" } else { " npm_config_node_gyp=${shq(bundled_node_gyp())} PATH=\"$${PATH}:\"${shq(gyp_dir)}" }
+    "export npm_lifecycle_event=${shq(event)} npm_package_name=${shq(name)} npm_package_version=${shq(version)} npm_config_user_agent=${shq(ua)} npm_execpath=${shq(exe)} npm_command=${shq(command)}$gyp; "
 }
 
 priv fn shq(s: str) -> str {
@@ -409,6 +459,8 @@ priv fn cmd_publish(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdi
     let base1 = bnpm.npmrc.registry_for(rc, base0, p.name)
     let reg = if base1.ends_with("/") { base1[0..base1.len() - 1].clone() } else { base1 }
     let token = bnpm.npmrc.token_for(rc, reg)
+    apply_http_policy(rc)
+    check_registry("$reg/", "registry")?
     let sha512: Vec<u8> = Vec.filled(64, 0u8)
     let _ = bnpm.sys.Native.sha512(p.bytes, mut sha512)
     let sha1: Vec<u8> = Vec.filled(20, 0u8)
@@ -432,6 +484,7 @@ priv fn cmd_publish(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdi
     if token.is_empty() { fail CliError { what: "no auth token for $reg: add //host/:_authToken=... to .npmrc" } }
     let esc = p.name.replace("/", "%2f")
     let status = bnpm.sys.Native.http_put("$reg/$esc", doc, token)
+    if status == -6 { fail CliError { what: "refusing to send your token to $reg over plain http: publish to an https registry (http is fine only on this machine)" } }
     let n = bnpm.sys.Native.http_len()
     let resp: Vec<u8> = Vec.filled(n.to_u64(), 0u8)
     let _ = bnpm.sys.Native.http_take(mut resp)
@@ -494,7 +547,10 @@ priv fn cmd_audit(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio,
         body.push("]")
     }
     body.push("}")
-    let reg = effective_registry(load_npmrc(root))
+    let arc = load_npmrc(root)
+    let reg = effective_registry(arc)
+    apply_http_policy(arc)
+    check_registry("$reg/", "registry")?
     let status = bnpm.sys.Native.http_post("$reg/-/npm/v1/security/advisories/bulk", body)
     if status != 200 { fail CliError { what: "audit request failed (status $status)" } }
     let n = bnpm.sys.Native.http_len()
@@ -704,7 +760,7 @@ priv fn cmd_recursive(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.St
 
 // ------------------------------------------------------------------ run / exec / dlx
 
-priv fn cmd_run(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Stdio, bnpm.sys.Native } fails { CliError } {
+priv fn cmd_run(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, bnpm.sys.Native } fails { CliError } {
     let root = project_root(o)?
     let p = load_project(root)?
     if o.rest.is_empty() {
@@ -849,22 +905,27 @@ priv fn cmd_outdated(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Std
     // the same registries, scopes and tokens as install
     let rc = load_npmrc(root)
     let registry = effective_registry(rc)
-    for t in rc.tokens { let _ = bnpm.sys.Native.net_add_auth(t.name, t.spec) }
+    apply_http_policy(rc)
+    for t in rc.tokens { add_auth(t.name, t.spec) }
     let tok = std.sys.Env.var("NPM_TOKEN") ?? ""
-    if !tok.is_empty() { let _ = bnpm.sys.Native.net_add_auth("$registry/", tok) }
+    if !tok.is_empty() { add_auth("$registry/", tok) }
     let _ = bnpm.sys.Native.net_start(16, "")
     let deps: Vec<(bnpm.meta.Dep, bool)> = []
     for d in p.deps { if !is_local(d.spec) && !d.spec.starts_with("npm:") { deps.push((d.clone(), false)) } }
     for d in p.dev_deps { if !is_local(d.spec) && !d.spec.starts_with("npm:") { deps.push((d.clone(), true)) } }
+    // only requests the engine accepted will answer (it refuses non-https registries)
+    let sent: u64 = 0
     for i in 0..deps.len() {
         let reg0 = bnpm.npmrc.registry_for(rc, "$registry/", deps[i].0.name)
         let reg = if reg0.ends_with("/") { reg0[0..reg0.len() - 1].clone() } else { reg0 }
-        let _ = bnpm.sys.Native.net_submit(i + 1, "$reg/${bnpm.install.escape_name(deps[i].0.name)}", 0)
+        if bnpm.sys.Native.net_submit(i + 1, "$reg/${bnpm.install.escape_name(deps[i].0.name)}", 0) == 0 { sent += 1 } else {
+            std.sys.Stdio.eprintln("cannot request ${deps[i].0.name} from $reg: plain http is allowed only to this machine or hosts in bnpm-allow-http")
+        }
     }
     let packs: Map<u64, bnpm.meta.Packument> = []
     let got: u64 = 0
     let out_ids: Vec<u64> = [0, 0, 0]
-    while got < deps.len() {
+    while got < sent {
         let w = bnpm.sys.Native.net_wait(1000, mut out_ids)
         if w == 2 { break }
         if w != 1 { continue }
@@ -1040,4 +1101,30 @@ priv fn dispatch(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, 
         }
     }
     fail CliError { what: "unknown command '$c' (bnpm help lists commands)" }
+}
+
+/// Registers a registry token for URLs under `prefix`; warns (without the token) when the
+/// engine refuses it, so requests don't silently go out unauthenticated.
+pub fn add_auth(prefix: str, token: str) needs { std.sys.Stdio, bnpm.sys.Native } {
+    if bnpm.sys.Native.net_add_auth(prefix, token) != 0 {
+        std.sys.Stdio.eprintln("warning: ignoring the auth token for $prefix (empty, over 64 KiB, has a line break, or too many registries)")
+    }
+}
+
+/// Applies the plain-http policy before any request: https always; http only to this machine
+/// and to the hosts in .npmrc `bnpm-allow-http` or `BNPM_ALLOW_HTTP` (comma-separated).
+pub fn apply_http_policy(rc: bnpm.npmrc.NpmRc) needs { std.sys.Env, bnpm.sys.Native } {
+    let hosts = std.text.join(rc.allow_http, ",")
+    let env = std.sys.Env.var("BNPM_ALLOW_HTTP") ?? ""
+    if !env.is_empty() { hosts = if hosts.is_empty() { env } else { "$hosts,$env" } }
+    let _ = bnpm.sys.Native.net_allow_http(hosts)
+}
+
+/// Fails with how to allow it when bnpm would refuse to fetch from registry `url`.
+pub fn check_registry(url: str, what: str) needs { bnpm.sys.Native } fails { CliError } {
+    if bnpm.sys.Native.url_allowed(url) != 0 { return }
+    if url.starts_with("http://") {
+        fail CliError { what: "$what $url uses plain http: bnpm allows http only to this machine; add the host to bnpm-allow-http in .npmrc (or BNPM_ALLOW_HTTP) to trust it" }
+    }
+    fail CliError { what: "$what $url is not an https URL" }
 }

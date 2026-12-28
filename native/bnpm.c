@@ -9,6 +9,7 @@
 //    symlink, write-file-with-mode, hard link.
 #define _GNU_SOURCE
 #define CURL_DISABLE_TYPECHECK
+#include <ctype.h>
 #include <curl/curl.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -140,7 +141,7 @@ static struct {
     uint64_t inflight[2];
     int tar_sealed;        // the resolver will submit no more tarballs
     char user_agent[64];
-    char auth[512];        // optional "Authorization: Bearer ..."
+    char *auth;            // optional "Authorization: Bearer ..."
     int http1;
 } G = { .mu = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER };
 
@@ -290,28 +291,127 @@ __attribute__((constructor)) static void bn_tune_malloc(void) {
 }
 #endif
 
+// ---------------------------------------------------------------- plain-http policy
+// bnpm fetches over https. Plain http is allowed only to this machine (localhost, 127.0.0.1,
+// [::1]: local registries such as Verdaccio) and to hosts the user lists explicitly
+// (.npmrc bnpm-allow-http / BNPM_ALLOW_HTTP), as Yarn's unsafeHttpWhitelist does.
+#define MAX_HTTP_HOSTS 32
+static char http_hosts[MAX_HTTP_HOSTS][256];
+static int n_http_hosts;
+
+// The host of an http:// URL ("[::1]" kept bracketed), lowercased into out; 0 if none.
+static int http_host(const char *u, char *out, size_t cap) {
+    if (strncmp(u, "http://", 7) != 0) return 0;
+    const char *s = u + 7, *e = s;
+    if (*s == '[') { while (*e && *e != ']') e++; if (*e) e++; }
+    else while (*e && *e != ':' && *e != '/' && *e != '?' && *e != '#') e++;
+    // userinfo (user@host) is refused outright: it can disguise the real host
+    for (const char *p = s; *p && *p != '/'; p++) if (*p == '@') return 0;
+    size_t n = (size_t)(e - s);
+    if (n == 0 || n >= cap) return 0;
+    for (size_t i = 0; i < n; i++) out[i] = (char)tolower((unsigned char)s[i]);
+    out[n] = 0;
+    return 1;
+}
+
+static int loopback_host(const char *h) {
+    return !strcmp(h, "localhost") || !strcmp(h, "127.0.0.1") || !strcmp(h, "[::1]");
+}
+
+// 1 when a request to u may be made: any https URL, or http to an allowed host.
+static int url_allowed(const char *u) {
+    if (strncmp(u, "https://", 8) == 0) return 1;
+    char h[256];
+    if (!http_host(u, h, sizeof h)) return 0;
+    if (loopback_host(h)) return 1;
+    for (int i = 0; i < n_http_hosts; i++) if (!strcmp(h, http_hosts[i])) return 1;
+    return 0;
+}
+
+// 1 when a token may be sent to u: https, or http to this machine only (never across a network).
+static int token_allowed(const char *u) {
+    if (strncmp(u, "https://", 8) == 0) return 1;
+    char h[256];
+    return http_host(u, h, sizeof h) && loopback_host(h);
+}
+
+// Sets the extra plain-http hosts: a comma- or space-separated list of host names.
+int32_t bn_net_allow_http(const uint8_t *list, size_t n) {
+    n_http_hosts = 0;
+    size_t i = 0;
+    while (i < n && n_http_hosts < MAX_HTTP_HOSTS) {
+        while (i < n && (list[i] == ',' || list[i] == ' ')) i++;
+        size_t s = i;
+        while (i < n && list[i] != ',' && list[i] != ' ') i++;
+        size_t len = i - s;
+        if (len == 0 || len >= sizeof http_hosts[0]) continue;
+        for (size_t k = 0; k < len; k++) http_hosts[n_http_hosts][k] = (char)tolower(list[s + k]);
+        http_hosts[n_http_hosts][len] = 0;
+        n_http_hosts++;
+    }
+    return n_http_hosts;
+}
+
+// 1 when bnpm would fetch from this URL (asked by the CLI before it starts resolving).
+int32_t bn_url_allowed(const uint8_t *url, size_t n) {
+    char u[4097];
+    if (n == 0 || n > 4096) return 0;
+    memcpy(u, url, n);
+    u[n] = 0;
+    return url_allowed(u);
+}
+
 // Per-registry credentials from .npmrc: the token goes only to URLs under its prefix.
 #define MAX_AUTH 32
-static struct { char prefix[512]; char header[640]; size_t plen; } auths[MAX_AUTH];
+static struct { char prefix[512]; char *header; size_t plen; } auths[MAX_AUTH];
 static int n_auth;
 
+// "Authorization: Bearer <token>" sized to the token (registry tokens can be long JWTs), or
+// NULL for an empty or oversized token or one with a CR, LF or NUL (no header injection).
+#define MAX_TOKEN 65536
+static char *bearer_header(const uint8_t *tok, size_t tn) {
+    if (tn == 0 || tn > MAX_TOKEN) return NULL;
+    for (size_t i = 0; i < tn; i++) if (tok[i] == 0 || tok[i] == 0x0d || tok[i] == 0x0a) return NULL;
+    static const char pre[] = "Authorization: Bearer ";
+    char *h = malloc(sizeof pre + tn);
+    if (!h) return NULL;
+    memcpy(h, pre, sizeof pre - 1);
+    memcpy(h + sizeof pre - 1, tok, tn);
+    h[sizeof pre - 1 + tn] = 0;
+    return h;
+}
+
 int32_t bn_net_add_auth(const uint8_t *prefix, size_t pn, const uint8_t *token, size_t tn) {
-    if (n_auth >= MAX_AUTH || pn == 0 || pn >= 512 || tn == 0 || tn >= 600) return -1;
+    if (n_auth >= MAX_AUTH || pn == 0 || pn >= 512) return -1;
+    char *hdr = bearer_header(token, tn);
+    if (!hdr) return -1;
     memcpy(auths[n_auth].prefix, prefix, pn);
     auths[n_auth].prefix[pn] = 0;
     auths[n_auth].plen = pn;
-    snprintf(auths[n_auth].header, sizeof auths[n_auth].header, "Authorization: Bearer %.*s", (int)tn, (const char *)token);
+    auths[n_auth].header = hdr;
     n_auth++;
     return 0;
 }
 
+// "https://host/x" and "http://host/x" both as "//host/x": a registry's token applies over either
+// scheme (whether it may be sent over plain http is token_allowed's decision).
+static const char *no_scheme(const char *u) {
+    if (strncmp(u, "https:", 6) == 0) return u + 6;
+    if (strncmp(u, "http:", 5) == 0) return u + 5;
+    return u;
+}
+
 static const char *auth_for(const char *url) {
+    if (!token_allowed(url)) return NULL;
     const char *best = NULL;
     size_t best_len = 0;
+    const char *rest = no_scheme(url);
     for (int i = 0; i < n_auth; i++) {
-        if (auths[i].plen > best_len && strncmp(url, auths[i].prefix, auths[i].plen) == 0) {
+        const char *pre = no_scheme(auths[i].prefix);
+        size_t plen = strlen(pre);
+        if (plen > best_len && strncmp(rest, pre, plen) == 0) {
             best = auths[i].header;
-            best_len = auths[i].plen;
+            best_len = plen;
         }
     }
     return best;
@@ -323,12 +423,7 @@ int32_t bn_net_start(int32_t max_conns, const uint8_t *auth, size_t auth_len) {
     pthread_mutex_lock(&start_mu);
     if (!G.configured) {
         G.max_conns = max_conns;
-        G.auth[0] = 0;
-        if (auth_len > 0 && auth_len < 400) {
-            memcpy(G.auth, "Authorization: Bearer ", 22);
-            memcpy(G.auth + 22, auth, auth_len);
-            G.auth[22 + auth_len] = 0;
-        }
+        G.auth = bearer_header(auth, auth_len);
         G.configured = 1;
     }
     pthread_mutex_unlock(&start_mu);
@@ -415,7 +510,7 @@ static int32_t submit_job(uint64_t id, const uint8_t *url, size_t url_len, uint3
     char u[4097];
     memcpy(u, url, url_len);
     u[url_len] = 0;
-    if (strncmp(u, "https://", 8) != 0) return -3; // https only
+    if (!url_allowed(u)) return -3; // https, or http to an allowed host
     Req *r = calloc(1, sizeof(Req));
     r->id = id;
     r->kind = kind;
@@ -453,8 +548,8 @@ static int32_t submit_job(uint64_t id, const uint8_t *url, size_t url_len, uint3
     curl_easy_setopt(e, CURLOPT_USERAGENT, G.user_agent);
     curl_easy_setopt(e, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(e, CURLOPT_MAXREDIRS, 5L);
-    curl_easy_setopt(e, CURLOPT_REDIR_PROTOCOLS_STR, "https");
-    curl_easy_setopt(e, CURLOPT_PROTOCOLS_STR, "https");
+    curl_easy_setopt(e, CURLOPT_REDIR_PROTOCOLS_STR, "https"); // redirects never downgrade to http
+    curl_easy_setopt(e, CURLOPT_PROTOCOLS_STR, "https,http"); // URL checked above
     curl_easy_setopt(e, CURLOPT_SSL_VERIFYPEER, 1L);
     curl_easy_setopt(e, CURLOPT_SSL_VERIFYHOST, 2L);
     curl_easy_setopt(e, CURLOPT_CONNECTTIMEOUT_MS, 10000L);
@@ -475,7 +570,7 @@ static int32_t submit_job(uint64_t id, const uint8_t *url, size_t url_len, uint3
     }
     const char *ah = auth_for(u);
     if (ah) h = curl_slist_append(h, ah);
-    else if (G.auth[0]) h = curl_slist_append(h, G.auth);
+    else if (G.auth) h = curl_slist_append(h, G.auth);
     if ((kind & 0xff) != 1 && payload_len > 0 && payload_len < 240) {
         char inm[300];
         snprintf(inm, sizeof inm, "If-None-Match: %.*s", (int)payload_len, (const char *)payload);
@@ -1252,7 +1347,7 @@ int64_t bn_http_post(const uint8_t *url, size_t ul, const uint8_t *body, size_t 
     char u[4097];
     memcpy(u, url, ul);
     u[ul] = 0;
-    if (strncmp(u, "https://", 8) != 0) return -3;
+    if (!url_allowed(u)) return -3;
     post_len = 0;
     CURL *e = curl_easy_init();
     if (!e) return -2;
@@ -1264,7 +1359,7 @@ int64_t bn_http_post(const uint8_t *url, size_t ul, const uint8_t *body, size_t 
     curl_easy_setopt(e, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)bl);
     curl_easy_setopt(e, CURLOPT_WRITEFUNCTION, on_post_body);
     curl_easy_setopt(e, CURLOPT_USERAGENT, "bnpm/0.3.1 (blood)");
-    curl_easy_setopt(e, CURLOPT_PROTOCOLS_STR, "https");
+    curl_easy_setopt(e, CURLOPT_PROTOCOLS_STR, "https,http"); // URL checked above
     curl_easy_setopt(e, CURLOPT_SSL_VERIFYPEER, 1L);
     curl_easy_setopt(e, CURLOPT_SSL_VERIFYHOST, 2L);
     curl_easy_setopt(e, CURLOPT_TIMEOUT_MS, 60000L);
@@ -1313,22 +1408,24 @@ int32_t bn_is_exec(const uint8_t *p, size_t n) {
 
 // One-shot authenticated PUT (publish). Same response handling as bn_http_post.
 int64_t bn_http_put(const uint8_t *url, size_t ul, const uint8_t *body, size_t bl, const uint8_t *tok, size_t tl) {
-    if (ul == 0 || ul > 4096 || tl > 2000) return -1;
+    if (ul == 0 || ul > 4096 || tl > MAX_TOKEN) return -1;
 #ifndef __APPLE__
     if (load_curl() != 0) return -4;
 #endif
     char u[4097];
     memcpy(u, url, ul);
     u[ul] = 0;
-    if (strncmp(u, "https://", 8) != 0 && strncmp(u, "http://localhost", 16) != 0 && strncmp(u, "http://127.0.0.1", 16) != 0) return -3;
+    if (!url_allowed(u)) return -3;
+    if (tl > 0 && !token_allowed(u)) return -6; // never send a token over plain http off this machine
     post_len = 0;
     CURL *e = curl_easy_init();
     if (!e) return -2;
     struct curl_slist *h = curl_slist_append(NULL, "Content-Type: application/json");
     h = curl_slist_append(h, "Accept: application/json");
-    char auth[2100];
+    char *auth = NULL;
     if (tl > 0) {
-        snprintf(auth, sizeof auth, "Authorization: Bearer %.*s", (int)tl, (const char *)tok);
+        auth = bearer_header(tok, tl);
+        if (!auth) { curl_slist_free_all(h); curl_easy_cleanup(e); return -1; }
         h = curl_slist_append(h, auth);
     }
     curl_easy_setopt(e, CURLOPT_URL, u);
@@ -1345,6 +1442,7 @@ int64_t bn_http_put(const uint8_t *url, size_t ul, const uint8_t *body, size_t b
     long status = -5;
     if (curl_easy_perform(e) == CURLE_OK) curl_easy_getinfo(e, CURLINFO_RESPONSE_CODE, &status);
     curl_easy_cleanup(e);
+    free(auth);
     return (int64_t)status;
 }
 

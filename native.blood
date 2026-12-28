@@ -42,6 +42,8 @@ pub shareable extern service Native {
     fn big_release() = "bn_big_release";
     fn nlink(path: [u8]) -> i64 = "bn_nlink";
     fn net_add_auth(prefix: [u8], token: [u8]) -> i32 = "bn_net_add_auth";
+    fn net_allow_http(hosts: [u8]) -> i32 = "bn_net_allow_http";
+    fn url_allowed(url: [u8]) -> i32 = "bn_url_allowed";
     fn gz_open() -> u64 = "bn_gz_open";
     fn gz_close(h: u64) = "bn_gz_close";
     fn gz_step(h: u64, input: [u8], mut out: [u8], mut state: [u64]) -> i64 = "bn_gz_step";

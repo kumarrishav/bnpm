@@ -4,8 +4,12 @@ bnpm treats the registry, tarballs and package metadata as untrusted input.
 
 ## Transport and identity
 
-- Every request is HTTPS with peer and host verification. Plain HTTP is refused. The one
-  exception is `publish` to `localhost`, for local registries.
+- Every request is HTTPS with peer and host verification. Plain HTTP is allowed only to this
+  machine (`localhost`, `127.0.0.1`, `[::1]`: local registries such as Verdaccio) and to hosts
+  you list in `bnpm-allow-http` (`.npmrc`) or `BNPM_ALLOW_HTTP`. Redirects never downgrade
+  to HTTP, and a URL with a user name (`http://localhost@other-host/`) is refused.
+- Tokens are never sent over plain HTTP except to this machine, even to an allowed host:
+  `publish` to a remote HTTP registry is refused rather than leaking the token.
 - Registry tokens from `.npmrc` (`//host/path/:_authToken`) and `NPM_TOKEN` are sent only to
   URLs under that registry's prefix. Never to tarball hosts, git archive hosts or anywhere a
   redirect leads (curl does not forward custom `Authorization` headers to other hosts).

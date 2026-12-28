@@ -10,6 +10,10 @@ pub struct NpmRc {
     pub tokens: Vec<bnpm.meta.Dep> = []
     /// `node-linker` (pnpm): "hoisted" for a flat npm-style node_modules.
     pub linker: str = ""
+    /// `bnpm-allow-http`: extra hosts bnpm may fetch from over plain http (comma-separated).
+    /// This machine (localhost, 127.0.0.1, [::1]) is always allowed, and tokens never go over
+    /// plain http to any other host.
+    pub allow_http: Vec<str> = []
 }
 
 /// Expands `${NAME}` references from the environment, as npm does.
@@ -50,6 +54,12 @@ pub fn apply(mut rc: NpmRc, text: str) needs { std.sys.Env } {
         let val = expand(unquote(line[eq + 1..].clone()))
         if key == "node-linker" {
             rc.linker = val.clone()
+        } else if key == "bnpm-allow-http" {
+            rc.allow_http = []
+            for h in val.split(",") {
+                let t = h.trim()
+                if !t.is_empty() { rc.allow_http.push(t.clone()) }
+            }
         } else if key == "registry" {
             rc.registry = with_slash(val)
         } else if key.starts_with("@") && key.ends_with(":registry") {

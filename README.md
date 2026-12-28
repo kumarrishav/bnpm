@@ -31,7 +31,7 @@ Done in 18ms
 - **Competitive cold installs.** Cold installs are close to Bun, the fastest other tool:
   bnpm leads clearly on Next.js and Vue, and most other differences are within run-to-run
   noise. See [benchmarks](docs/benchmarks.md).
-- **Secure by default.** HTTPS only. SHA-512 integrity is checked before anything is
+- **Secure by default.** HTTPS, with plain HTTP only to this machine or hosts you list. SHA-512 integrity is checked before anything is
   unpacked. Path-traversing tar entries are refused. Dependency lifecycle scripts run only
   for packages you trust. Registry tokens are sent only to their own registry.
 - **Drop-in.** Supports workspaces, `--filter`, catalogs, overrides, patches, aliases,

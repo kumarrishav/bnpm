@@ -27,10 +27,16 @@ registry=https://registry.example.com/
 @acme:registry=https://npm.acme.dev/
 //npm.acme.dev/:_authToken=${ACME_TOKEN}
 node-linker=hoisted
+bnpm-allow-http=npm.corp.internal
 ```
 
 Each token is sent only to URLs under its own registry prefix. `${VAR}` is expanded from
 the environment.
+
+bnpm fetches over HTTPS. A registry on this machine (`http://localhost:4873/`, such as
+Verdaccio) works as is; any other plain-HTTP host must be listed in `bnpm-allow-http`
+(comma-separated), as Yarn's `unsafeHttpWhitelist` does. npm, pnpm and Bun allow any HTTP
+registry. Tokens are never sent over plain HTTP to another host.
 
 ## Environment variables
 
@@ -40,6 +46,7 @@ the environment.
 | `BNPM_REGISTRY` | `.npmrc` or npmjs | Default registry |
 | `NPM_TOKEN` | | Token for the default registry (sent to no other host) |
 | `BNPM_LINKER` | `isolated` | `hoisted` for a flat layout |
+| `BNPM_ALLOW_HTTP` | | Extra plain-HTTP registry hosts, comma-separated (added to `bnpm-allow-http`) |
 | `BNPM_MINIMUM_RELEASE_AGE` | `0` | Minutes, as `--minimum-release-age` |
 | `BNPM_GLOBAL_STORE` | `0` | `1` uses the global virtual store (as `--global-store`); `0` forces the project-local layout |
 | `BNPM_LOW_MEMORY` | `0` | `1`: very large packages unpack one at a time (about 20% less peak memory on Next.js, about 5% slower) |
