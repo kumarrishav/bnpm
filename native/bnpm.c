@@ -26,8 +26,12 @@
 #include <copyfile.h>
 #include <sys/clonefile.h>
 #else
+#include <dirent.h>
+#include <linux/fs.h>
 #include <openssl/sha.h>
+#include <sys/ioctl.h>
 #endif
+#include <sys/utsname.h>
 
 // ---------------------------------------------------------------- utilities
 
@@ -170,7 +174,7 @@ int32_t bn_net_start(int32_t max_conns, const uint8_t *auth, size_t auth_len) {
     return 0;
 }
 
-// kind 0 = packument (abbreviated metadata, gzip), 1 = tarball.
+// kind 0 = packument (abbreviated metadata, gzip), 1 = tarball, 2 = full version document.
 int32_t bn_net_submit(uint64_t id, const uint8_t *url, size_t url_len, uint32_t kind) {
     if (!G.started || url_len == 0 || url_len > 4096) return -1;
     char u[4097];
@@ -200,6 +204,7 @@ int32_t bn_net_submit(uint64_t id, const uint8_t *url, size_t url_len, uint32_t 
     curl_easy_setopt(e, CURLOPT_LOW_SPEED_TIME, 30L);
     curl_easy_setopt(e, CURLOPT_TCP_NODELAY, 1L);
     struct curl_slist *h = NULL;
+    if (kind == 2) curl_easy_setopt(e, CURLOPT_ACCEPT_ENCODING, ""); // full version document
     if (kind == 0) {
         curl_easy_setopt(e, CURLOPT_ACCEPT_ENCODING, "");
         h = curl_slist_append(h, "Accept: application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8, */*");
@@ -301,8 +306,74 @@ int32_t bn_sha1(const uint8_t *p, size_t n, uint8_t *out, size_t out_len) {
 
 // ---------------------------------------------------------------- filesystem
 
-// Copy-on-write clone of a file or whole directory tree (APFS). Falls back to a
-// recursive copy (still clone-per-file where possible). Returns 0 or errno.
+#ifndef __APPLE__
+// Linux: copy one regular file, as a reflink (btrfs/XFS: instant, shares blocks) when the
+// filesystem supports it, otherwise in-kernel with copy_file_range.
+static int copy_one(const char *s, const char *d, mode_t mode) {
+    int in = open(s, O_RDONLY | O_CLOEXEC);
+    if (in < 0) return errno;
+    int out = open(d, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, mode & 0777);
+    if (out < 0) { int e = errno; close(in); return e; }
+    int rc = 0;
+    if (ioctl(out, FICLONE, in) != 0) {
+        struct stat st;
+        fstat(in, &st);
+        off_t left = st.st_size;
+        while (left > 0) {
+            ssize_t n = copy_file_range(in, NULL, out, NULL, (size_t)left, 0);
+            if (n < 0) {
+                if (errno == EINTR) continue;
+                // fall back to read/write (e.g. across filesystems on old kernels)
+                char buf[65536];
+                ssize_t r;
+                while ((r = read(in, buf, sizeof buf)) > 0) {
+                    char *p = buf;
+                    while (r > 0) { ssize_t w = write(out, p, (size_t)r); if (w < 0) { rc = errno; break; } p += w; r -= w; }
+                    if (rc) break;
+                }
+                if (r < 0) rc = errno;
+                break;
+            }
+            if (n == 0) break;
+            left -= n;
+        }
+    }
+    close(in);
+    close(out);
+    return rc;
+}
+
+static int copy_tree(const char *s, const char *d) {
+    struct stat st;
+    if (lstat(s, &st) != 0) return errno;
+    if (S_ISLNK(st.st_mode)) {
+        char t[PATH_MAX];
+        ssize_t n = readlink(s, t, sizeof t - 1);
+        if (n < 0) return errno;
+        t[n] = 0;
+        return symlink(t, d) == 0 ? 0 : errno;
+    }
+    if (S_ISREG(st.st_mode)) return copy_one(s, d, st.st_mode);
+    if (!S_ISDIR(st.st_mode)) return 0;
+    if (mkdir(d, st.st_mode & 0777) != 0) return errno;
+    DIR *dir = opendir(s);
+    if (!dir) return errno;
+    struct dirent *e;
+    int rc = 0;
+    char cs[PATH_MAX], cd[PATH_MAX];
+    while (!rc && (e = readdir(dir))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        if (snprintf(cs, sizeof cs, "%s/%s", s, e->d_name) >= (int)sizeof cs) { rc = ENAMETOOLONG; break; }
+        if (snprintf(cd, sizeof cd, "%s/%s", d, e->d_name) >= (int)sizeof cd) { rc = ENAMETOOLONG; break; }
+        rc = copy_tree(cs, cd);
+    }
+    closedir(dir);
+    return rc;
+}
+#endif
+
+// Copy of a file or whole directory tree. macOS: one clonefile (APFS copy-on-write).
+// Linux: per-file reflink, falling back to an in-kernel copy. Returns 0 or errno.
 int32_t bn_clone(const uint8_t *src, size_t sn, const uint8_t *dst, size_t dn) {
     char s[PATH_MAX], d[PATH_MAX];
     if (cpath(s, src, sn) || cpath(d, dst, dn)) return EINVAL;
@@ -313,8 +384,44 @@ int32_t bn_clone(const uint8_t *src, size_t sn, const uint8_t *dst, size_t dn) {
     if (copyfile(s, d, NULL, COPYFILE_ALL | COPYFILE_RECURSIVE | COPYFILE_CLONE | COPYFILE_NOFOLLOW) == 0) return 0;
     return errno ? errno : e;
 #else
-    return ENOTSUP;
+    struct stat st;
+    if (lstat(d, &st) == 0) return EEXIST;
+    return copy_tree(s, d);
 #endif
+}
+
+// The C library in npm's naming for the `libc` field: "glibc", "musl", or "" when the
+// platform has no such distinction (macOS), in which case npm ignores the field.
+int32_t bn_libc(uint8_t *out, size_t out_len) {
+#ifdef __linux__
+    char v[64];
+    const char *name = "musl";
+#ifdef _CS_GNU_LIBC_VERSION
+    if (confstr(_CS_GNU_LIBC_VERSION, v, sizeof v) > 0) name = "glibc";
+#endif
+    size_t n = strlen(name);
+    if (n > out_len) return -1;
+    memcpy(out, name, n);
+    return (int32_t)n;
+#else
+    (void)out; (void)out_len;
+    return 0;
+#endif
+}
+
+// The CPU in npm's naming (process.arch): arm64, x64, ia32, arm, ...
+int32_t bn_arch(uint8_t *out, size_t out_len) {
+    struct utsname u;
+    if (uname(&u) != 0) return -1;
+    const char *a = u.machine;
+    if (!strcmp(a, "aarch64") || !strcmp(a, "arm64")) a = "arm64";
+    else if (!strcmp(a, "x86_64") || !strcmp(a, "amd64")) a = "x64";
+    else if (a[0] == 'i' && strstr(a, "86")) a = "ia32";
+    else if (!strncmp(a, "arm", 3)) a = "arm";
+    size_t n = strlen(a);
+    if (n > out_len) return -1;
+    memcpy(out, a, n);
+    return (int32_t)n;
 }
 
 int32_t bn_symlink(const uint8_t *target, size_t tn, const uint8_t *link, size_t ln) {

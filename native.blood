@@ -22,4 +22,6 @@ pub shareable extern service Native {
     fn readlink(path: [u8], mut out: [u8]) -> i64 = "bn_readlink";
     fn write_tree(base: [u8], blob: [u8], index: [u64]) -> i64 = "bn_write_tree";
     fn read_at(path: [u8], off: u64, mut out: [u8]) -> i64 = "bn_read_at";
+    fn arch(mut out: [u8]) -> i32 = "bn_arch";
+    fn libc(mut out: [u8]) -> i32 = "bn_libc";
 }

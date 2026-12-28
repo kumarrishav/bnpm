@@ -13,7 +13,7 @@ Package {
             "bn_net_start", "bn_net_submit", "bn_net_wait", "bn_net_take",
             "bn_sha512", "bn_sha1", "bn_clone", "bn_symlink", "bn_hardlink",
             "bn_write_file", "bn_chmod", "bn_mkdir", "bn_kind", "bn_now_ms",
-            "bn_run", "bn_unlink", "bn_readlink", "bn_write_tree", "bn_net_wait_id", "bn_read_at",
+            "bn_run", "bn_unlink", "bn_readlink", "bn_write_tree", "bn_net_wait_id", "bn_read_at", "bn_arch", "bn_libc",
         ]
         macos: Link {
             c_sources: ["native/bnpm.c"]

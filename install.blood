@@ -54,6 +54,12 @@ priv struct Want {
     optional: bool
 }
 
+/// A want parked until its package's `libc` field is known.
+priv struct LibcCheck {
+    key: str
+    want: Want
+}
+
 priv struct MetaJob {
     name: str
     /// Empty when the job should try the on-disk cache.
@@ -92,7 +98,13 @@ pub fn Graph.add(mut g: Graph, move n: Node) -> u64 {
 }
 
 pub fn host_os() -> str { if std.os.target() is .MacOs { "darwin" } else { "linux" } }
-pub fn host_cpu() -> str { if std.os.target() is .MacOs { "arm64" } else { "x64" } }
+/// npm's `process.arch` name for this machine (arm64, x64, ...).
+pub fn host_cpu() -> str needs { bnpm.sys.Native } {
+    let buf: Vec<u8> = Vec.filled(16, 0u8)
+    let n = bnpm.sys.Native.arch(mut buf)
+    if n <= 0 { return "x64" }
+    std.text.from_utf8_slice(buf[0..n.to_u64()]) ?? "x64"
+}
 
 priv fn allowed(list: Vec<str>, cur: str) -> bool {
     if list.is_empty() { return true }
@@ -109,8 +121,17 @@ priv fn allowed(list: Vec<str>, cur: str) -> bool {
     positives == 0 || hit
 }
 
-pub fn platform_ok(m: bnpm.meta.Manifest) -> bool {
-    allowed(m.os, host_os()) && allowed(m.cpu, host_cpu())
+/// "glibc" or "musl" on Linux; "" elsewhere, where npm ignores the `libc` field.
+pub fn host_libc() -> str needs { bnpm.sys.Native } {
+    let buf: Vec<u8> = Vec.filled(16, 0u8)
+    let n = bnpm.sys.Native.libc(mut buf)
+    if n <= 0 { return "" }
+    std.text.from_utf8_slice(buf[0..n.to_u64()]) ?? ""
+}
+
+pub fn platform_ok(m: bnpm.meta.Manifest) -> bool needs { bnpm.sys.Native } {
+    let libc = host_libc()
+    allowed(m.os, host_os()) && allowed(m.cpu, host_cpu()) && (libc.is_empty() || allowed(m.libc, libc))
 }
 
 /// `npm:real@range` aliases; everything else maps to itself.
@@ -140,6 +161,10 @@ priv struct Engine {
     requested: Set<str> = []
     req_meta: Map<u64, str> = []
     req_tar: Map<u64, u64> = []
+    /// Abbreviated metadata omits `libc`, so native packages on Linux get one version-document
+    /// request: request id -> parked want, and the answers by package key.
+    req_libc: Map<u64, LibcCheck> = []
+    libc_ok: Map<str, bool> = []
     tar_wanted: Set<str> = []
     attempts: Map<str, u64> = []
     next_id: u64 = 1
@@ -329,6 +354,23 @@ priv fn process_want(mut e: Engine, w: Want) needs { std.sys.Fs, bnpm.sys.Native
         if w.optional { return }
         e.warnings.push("$key is not built for ${host_os()}/${host_cpu()}")
     }
+    let libc = host_libc()
+    if !libc.is_empty() && (!m.os.is_empty() || !m.cpu.is_empty()) {
+        match e.libc_ok.lookup(key) {
+            .Some(ok) => {
+                if !ok {
+                    if w.optional { return }
+                    e.warnings.push("$key is not built for $libc")
+                }
+            }
+            .None => {
+                let url = "${e.cfg.registry}/${escape_name(w.name)}/${e.packs[pi].versions[vi].text}"
+                let id = submit(mut e, url, 2)
+                e.req_libc.insert(id, LibcCheck { key: key.clone(), want: w.clone() })
+                return
+            }
+        }
+    }
     let n = Node {
         key: key.clone(),
         name: w.name.clone(),
@@ -407,6 +449,30 @@ priv fn on_meta(mut e: Engine, id: u64, status: i64, move body: Vec<u8>) needs {
     for w in ws {
         if !w.optional { e.errors.push("cannot fetch metadata for $name (status $status)") }
     }
+}
+
+priv fn on_libc(mut e: Engine, id: u64, status: i64, body: [u8]) needs { bnpm.sys.Native } {
+    let .Some(chk) = e.req_libc.remove(id) else { return }
+    // Without an answer, keep the package: installing an extra optional binary is safer than
+    // dropping a needed one.
+    let ok = if status != 200 { true } else {
+        let libs: Vec<str> = []
+        let _ = try {
+            if std.json.Cursor.new(body).opt_field("libc")? is .Some(c) {
+                if c.kind()? == .Array {
+                    let it = c
+                    while it.next_elem()? is .Some(x) {
+                        if x.kind()? == .Str { libs.push(x.as_str()?) }
+                    }
+                } else if c.kind()? == .Str {
+                    libs.push(c.as_str()?)
+                }
+            }
+        } catch { std.json.Bad { .. } => () }
+        allowed(libs, host_libc())
+    }
+    e.libc_ok.insert(chk.key.clone(), ok)
+    e.work.push(chk.want)
 }
 
 priv fn on_tarball(mut e: Engine, id: u64, status: i64, move body: Vec<u8>) needs { bnpm.sys.Native } {
@@ -615,6 +681,8 @@ priv fn drain(mut e: Engine, timeout_ms: i32) -> i32 needs { std.sys.Fs, bnpm.sy
     let _ = bnpm.sys.Native.net_take(id, mut body)
     if e.req_meta.contains(id) {
         on_meta(mut e, id, status, move body)
+    } else if e.req_libc.contains(id) {
+        on_libc(mut e, id, status, body)
     } else {
         on_tarball(mut e, id, status, move body)
     }
@@ -652,7 +720,7 @@ pub fn run(cfg: Config, wants: Vec<bnpm.meta.Dep>, wants_optional: Vec<bnpm.meta
             e.stats.meta_ms += bnpm.sys.Native.now_ms() - tm
             continue
         }
-        if e.req_meta.is_empty() {
+        if e.req_meta.is_empty() && e.req_libc.is_empty() {
             // nothing left to resolve unless peers add work
             if !resolve_peers(mut e) { break }
             continue

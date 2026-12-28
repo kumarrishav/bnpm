@@ -20,6 +20,7 @@ pub struct Manifest {
     pub bins: Vec<Dep> = []
     pub os: Vec<str> = []
     pub cpu: Vec<str> = []
+    pub libc: Vec<str> = []
     pub has_install_script: bool = false
 }
 
@@ -157,6 +158,8 @@ pub fn decode_manifest(c: std.json.Cursor, fallback_name: str) -> Manifest fails
             str_list(v, mut m.os)?
         } else if f.key_eq("cpu") {
             str_list(v, mut m.cpu)?
+        } else if f.key_eq("libc") {
+            str_list(v, mut m.libc)?
         } else if f.key_eq("hasInstallScript") && v.kind()? == .Bool {
             m.has_install_script = v.as_bool()?
         }
