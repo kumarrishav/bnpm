@@ -2,14 +2,12 @@ name: ci
 on: [push, pull_request]
 jobs:
   test:
-    strategy:
-      matrix:
-        os: [ubuntu-24.04, macos-14]
-    runs-on: ${{ matrix.os }}
+    # macOS is tested manually before each release (hosted macOS runners are not available
+    # to this repository)
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - name: Linux build dependencies
-        if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y clang lld libcurl4-openssl-dev libssl-dev zlib1g-dev
       - name: Install Blood
         run: |
