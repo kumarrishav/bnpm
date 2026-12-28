@@ -400,6 +400,15 @@ void bn_net_seal(void) {
     if (G.started) curl_multi_wakeup(G.multi);
 }
 
+// Encodings offered for metadata: everything curl supports by default (""), so the registry
+// sends brotli, whose smaller transfers measured faster than gzip on AWS despite its slower
+// decoding. BNPM_META_ENCODING overrides (e.g. "gzip").
+static const char *meta_encoding(void) {
+    static const char *enc;
+    if (!enc) { const char *e = getenv("BNPM_META_ENCODING"); enc = e ? e : ""; }
+    return enc;
+}
+
 static int32_t submit_job(uint64_t id, const uint8_t *url, size_t url_len, uint32_t kind, const uint8_t *payload, size_t payload_len) {
     if (url_len == 0 || url_len > 4096) return -1;
     if (ensure_started() != 0) return -2;
@@ -455,13 +464,13 @@ static int32_t submit_job(uint64_t id, const uint8_t *url, size_t url_len, uint3
     // Big receive buffer: fewer, larger reads and write callbacks for multi-MB tarballs.
     curl_easy_setopt(e, CURLOPT_BUFFERSIZE, 524288L);
     struct curl_slist *h = NULL;
-    if (kind == 2) curl_easy_setopt(e, CURLOPT_ACCEPT_ENCODING, ""); // full version document
+    if (kind == 2) curl_easy_setopt(e, CURLOPT_ACCEPT_ENCODING, meta_encoding()); // full version document
     if (kind == 4) { // full packument with publish times (minimum release age)
-        curl_easy_setopt(e, CURLOPT_ACCEPT_ENCODING, "");
+        curl_easy_setopt(e, CURLOPT_ACCEPT_ENCODING, meta_encoding());
         h = curl_slist_append(h, "Accept: application/json");
     }
     if (kind == 0) {
-        curl_easy_setopt(e, CURLOPT_ACCEPT_ENCODING, "");
+        curl_easy_setopt(e, CURLOPT_ACCEPT_ENCODING, meta_encoding());
         h = curl_slist_append(h, "Accept: application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8, */*");
     }
     const char *ah = auth_for(u);
@@ -1198,7 +1207,7 @@ int64_t bn_http_post(const uint8_t *url, size_t ul, const uint8_t *body, size_t 
     curl_easy_setopt(e, CURLOPT_SSL_VERIFYPEER, 1L);
     curl_easy_setopt(e, CURLOPT_SSL_VERIFYHOST, 2L);
     curl_easy_setopt(e, CURLOPT_TIMEOUT_MS, 60000L);
-    curl_easy_setopt(e, CURLOPT_ACCEPT_ENCODING, "");
+    curl_easy_setopt(e, CURLOPT_ACCEPT_ENCODING, meta_encoding());
     long status = -5;
     if (curl_easy_perform(e) == CURLE_OK) curl_easy_getinfo(e, CURLINFO_RESPONSE_CODE, &status);
     curl_easy_cleanup(e);
@@ -1289,3 +1298,7 @@ void bn_big_release(void) {
     }
     if (tl_big_locked) { tl_big_locked = 0; pthread_mutex_unlock(&big_mu); }
 }
+
+// Index just past the JSON value starting at `at` (a non-space byte), or -1 when the input
+// ends first. Bracket matching that skips string contents; values are not validated here
+// (bnpm decodes every value it uses with Blood's strict JSON parser).

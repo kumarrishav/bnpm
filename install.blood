@@ -111,6 +111,8 @@ pub struct Config {
     pub parallel_latest: bool = true
     /// Fetch `/<name>/<version>` documents for exact-version specs.
     pub pinned_docs: bool = true
+    /// Only root and same-family exact pins use version documents.
+    pub pin_family: bool = true
     /// Catalog entries `<catalog>:<package>` -> range, for `catalog:` specs.
     pub catalog: Vec<bnpm.meta.Dep> = []
     /// Minimum release age in ms (0: off). Versions younger than this are never picked;
@@ -381,6 +383,29 @@ priv fn meta_work(j: MetaJob, cfg: Config, now_ms: i64) -> MetaResult needs { st
 /// that points into it. Runs after resolution, in parallel, while downloads finish.
 /// Requests metadata for `name`: the tiny `/<name>/latest` document first, unless a range
 /// already showed that the full version list is needed.
+/// `@scope` of a scoped name, else the bare name.
+priv fn family_of(name: str) -> str {
+    if name.starts_with("@") {
+        let slash = name.find("/") ?? return name.clone()
+        return name[1..slash].clone()
+    }
+    name.clone()
+}
+
+/// Whether an exact pin should fetch the version document: root dependencies (few, and they
+/// include the giants like next), and pins inside one release family (typescript-eslint ->
+/// @typescript-eslint/*, next -> @next/*, @angular/* -> @angular/*), whose synchronized
+/// releases make their packuments huge. A pin across families is usually a small package
+/// whose CDN-cached packument beats the registry origin's version document.
+priv fn pin_worthy(e: Engine, w: Want) -> bool {
+    if !e.cfg.pin_family { return true }
+    let .Some(pi) = e.g.find(w.parent) else { return true }
+    let parent = e.g.nodes[pi].name.clone()
+    let pf = family_of(parent)
+    let cf = family_of(w.name)
+    pf == cf || (w.name.starts_with("@") && cf == parent)
+}
+
 /// Whether the package `parent_key` was resolved from an exact-version document.
 priv fn parent_pinned(e: Engine, parent_key: str) -> bool {
     let .Some(i) = e.g.find(parent_key) else { return false }
@@ -874,7 +899,7 @@ priv fn process_want(mut e: Engine, w0: Want) needs { std.sys.Fs, bnpm.sys.Nativ
         // origin in ~130 ms), so they keep the packument, unless their parent was itself
         // pinned: then they belong to the same release train (next -> @next/swc-*) and their
         // packuments are large too.
-        if e.cfg.pinned_docs && !e.exact.contains(w.name) && is_exact_version(w.spec) && (!w.optional || parent_pinned(e, w.parent)) { e.exact.insert(w.name.clone(), w.spec.trim().clone()) }
+        if e.cfg.pinned_docs && !e.exact.contains(w.name) && is_exact_version(w.spec) && (!w.optional || parent_pinned(e, w.parent)) && pin_worthy(e, w) { e.exact.insert(w.name.clone(), w.spec.trim().clone()) }
         let list = e.waiting.remove(w.name) ?? []
         list.push(w.clone())
         e.waiting.insert(w.name.clone(), move list)
