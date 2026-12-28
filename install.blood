@@ -109,6 +109,8 @@ pub struct Config {
     /// Request `/<name>/latest` alongside each full packument and resolve from it when it
     /// satisfies the range; the full document finishes in the background for the cache.
     pub parallel_latest: bool = true
+    /// Fetch `/<name>/<version>` documents for exact-version specs.
+    pub pinned_docs: bool = true
     /// Catalog entries `<catalog>:<package>` -> range, for `catalog:` specs.
     pub catalog: Vec<bnpm.meta.Dep> = []
     /// Minimum release age in ms (0: off). Versions younger than this are never picked;
@@ -872,7 +874,7 @@ priv fn process_want(mut e: Engine, w0: Want) needs { std.sys.Fs, bnpm.sys.Nativ
         // origin in ~130 ms), so they keep the packument, unless their parent was itself
         // pinned: then they belong to the same release train (next -> @next/swc-*) and their
         // packuments are large too.
-        if !e.exact.contains(w.name) && is_exact_version(w.spec) && (!w.optional || parent_pinned(e, w.parent)) { e.exact.insert(w.name.clone(), w.spec.trim().clone()) }
+        if e.cfg.pinned_docs && !e.exact.contains(w.name) && is_exact_version(w.spec) && (!w.optional || parent_pinned(e, w.parent)) { e.exact.insert(w.name.clone(), w.spec.trim().clone()) }
         let list = e.waiting.remove(w.name) ?? []
         list.push(w.clone())
         e.waiting.insert(w.name.clone(), move list)
