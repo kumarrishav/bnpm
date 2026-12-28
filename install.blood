@@ -95,6 +95,10 @@ pub struct Config {
     pub verbose: bool = false
     /// Build global-store entries as packages finish unpacking.
     pub global: bool = false
+    /// When the project-local layout is known in advance: its `.bnpm` folder. Workers copy
+    /// each package there right after unpacking it, overlapped with the remaining downloads,
+    /// instead of in a separate phase at the end.
+    pub local_vdir: str = ""
     /// Packages allowed to run lifecycle scripts; any of them in the graph keeps the project local.
     pub trusted: Vec<str> = []
     /// `overrides` / `resolutions` / `pnpm.overrides`: name -> spec, applied everywhere.
@@ -280,10 +284,25 @@ pub fn escape_name(name: str) -> str { name.replace("/", "%2f") }
 
 pub fn key_dir(key: str) -> str { key.replace("/", "+") }
 
-priv fn meta_path(cfg: Config, name: str) -> str { "${cfg.store}/meta/${escape_name(name)}.bnm" }
+/// Cached metadata is kept per registry (the one serving `name`, after .npmrc scopes): a
+/// package's metadata from one registry must never answer for another.
+priv fn reg_dir(cfg: Config, name: str) -> str {
+    let reg = bnpm.npmrc.registry_for(cfg.npmrc, cfg.registry, name)
+    let r = if reg.starts_with("https://") { reg[8..].clone() } else if reg.starts_with("http://") { reg[7..].clone() } else { reg }
+    let out = ""
+    for i in 0..r.len() {
+        let c = r.byte(i)
+        let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-'
+        out.push(if ok { r[i..i + 1].clone() } else { "_" })
+    }
+    while out.ends_with("_") { out = out[0..out.len() - 1].clone() }
+    out
+}
+
+priv fn meta_path(cfg: Config, name: str) -> str { "${cfg.store}/meta/${reg_dir(cfg, name)}/${escape_name(name)}.bnm" }
 
 /// Cache file for one exact version's document: kept apart from the package's full packument.
-priv fn pinned_path(cfg: Config, name: str, ver: str) -> str { "${cfg.store}/meta/${escape_name(name)}@$ver.bnm" }
+priv fn pinned_path(cfg: Config, name: str, ver: str) -> str { "${cfg.store}/meta/${reg_dir(cfg, name)}/${escape_name(name)}@$ver.bnm" }
 
 priv struct Engine {
     cfg: Config
@@ -1160,7 +1179,21 @@ priv fn build_plan(e: Engine) -> Plan needs { bnpm.sys.Native } {
 /// One extraction worker: takes finished tarball downloads straight from the network engine,
 /// verifies and unpacks them, retries failed downloads on a fresh connection, and exits when
 /// the resolver has sealed the queue and everything has arrived.
-priv fn extract_worker(store: str, plan: Plan) -> Vec<Outcome> needs { std.sys.Fs, bnpm.sys.Native } {
+/// The project-local copy of a freshly unpacked package (the same files `bnpm.link` would
+/// create later, which then finds them in place).
+priv fn early_local_copy(vdir: str, store: str, key: str, store_key: str) needs { std.sys.Fs, bnpm.sys.Native } {
+    let at = if key.starts_with("@") { (key[1..].rfind("@") ?? 0) + 1 } else { key.rfind("@") ?? 0 }
+    if at == 0 { return }
+    let name = key[0..at].clone()
+    let base = "$vdir/${key_dir(key)}/node_modules"
+    let dest = "$base/$name"
+    if bnpm.sys.Native.kind(dest) != 0 { return }
+    let parent = if name.starts_with("@") { "$base/${name[0..(name.find("/") ?? 0)]}" } else { base }
+    let _ = try { std.sys.Fs.make_dir_all(parent)? } catch { std.sys.IoError { .. } => return }
+    let _ = bnpm.sys.Native.clone_tree(bnpm.store.pkg_dir(store, store_key), dest)
+}
+
+priv fn extract_worker(store: str, plan: Plan, vdir: str) -> Vec<Outcome> needs { std.sys.Fs, bnpm.sys.Native } {
     let outs: Vec<Outcome> = []
     let meta: Vec<u64> = [0, 0, 0, 0]
     // Reused across packages: they only grow, so the steady state allocates nothing.
@@ -1203,6 +1236,7 @@ priv fn extract_worker(store: str, plan: Plan) -> Vec<Outcome> needs { std.sys.F
                 continue
             }
         }
+        if !vdir.is_empty() { early_local_copy(vdir, store, j.key, j.store_key) }
         let err = ""
         if !plan.hashes.is_empty() {
             let (_, e2) = bnpm.gvs.build_one(store, plan.g, plan.hashes, j.node, plan.owner[j.node])
@@ -1280,7 +1314,11 @@ pub fn run(cfg: Config, wants: Vec<bnpm.meta.Dep>, wants_optional: Vec<bnpm.meta
     let e = Engine { cfg: cfg.clone(), g: Graph {}, lock }
     e.now_ms = bnpm.sys.Native.now_ms()
     e.stats.tracing = cfg.trace
-    let _ = try { std.sys.Fs.make_dir_all("${cfg.store}/meta")? } catch { std.sys.IoError { .. } => () }
+    // one metadata folder per registry in use (default and .npmrc scopes)
+    let _ = try { std.sys.Fs.make_dir_all("${cfg.store}/meta/${reg_dir(cfg, "x")}")? } catch { std.sys.IoError { .. } => () }
+    for sc in cfg.npmrc.scopes {
+        let _ = try { std.sys.Fs.make_dir_all("${cfg.store}/meta/${reg_dir(cfg, "${sc.name}/x")}")? } catch { std.sys.IoError { .. } => () }
+    }
     let _ = try { std.sys.Fs.make_dir_all("${cfg.store}/tmp")? } catch { std.sys.IoError { .. } => () }
     let _ = try { std.sys.Fs.make_dir_all("${cfg.store}/gvs")? } catch { std.sys.IoError { .. } => () }
     let _ = try { std.sys.Fs.make_dir_all("${cfg.store}/pkgs")? } catch { std.sys.IoError { .. } => () }
@@ -1310,7 +1348,8 @@ pub fn run(cfg: Config, wants: Vec<bnpm.meta.Dep>, wants_optional: Vec<bnpm.meta
         e.stats.resolved_at = bnpm.sys.Native.now_ms() - e.now_ms
         bnpm.sys.Native.net_seal()
         let plan = build_plan(e)
-        results = std.tasks.par_map_dynamic(slots, 1) { k => extract_worker(store, plan) }
+        let vd = cfg.local_vdir.clone()
+        results = std.tasks.par_map_dynamic(slots, 1) { k => extract_worker(store, plan, vd) }
     } else {
         // Extraction runs on pool threads from the start; the resolver on this thread only
         // ever waits on metadata, never on disk.
@@ -1330,7 +1369,8 @@ pub fn run(cfg: Config, wants: Vec<bnpm.meta.Dep>, wants_optional: Vec<bnpm.meta
             persist_meta(e)
         } else {
             results = scope {
-                let t = fork { std.tasks.par_map_dynamic(half, 1) { k => extract_worker(store, none) } }
+                let vd = cfg.local_vdir.clone()
+                let t = fork { std.tasks.par_map_dynamic(half, 1) { k => extract_worker(store, none, vd) } }
                 resolve(mut e, false)
                 fix_optional(mut e)
         e.stats.resolved_at = bnpm.sys.Native.now_ms() - e.now_ms

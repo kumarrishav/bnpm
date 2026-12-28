@@ -728,6 +728,60 @@ static int link_tree_at(int sfd, int dfd) {
 }
 #endif
 
+#ifndef __APPLE__
+// Hard-links a store package into `d` from its sidecar listing (`<s>.files`: "d <dir>" and
+// "f <file>" lines in creation order, written at extraction): one mkdirat per directory and
+// one linkat per file through two root handles, with no directory scans. Returns -1 when
+// there is no listing (packages unpacked by older versions), else 0 or an errno.
+static int link_from_list(const char *s, const char *d) {
+    char lp[PATH_MAX];
+    if (snprintf(lp, sizeof lp, "%s.files", s) >= (int)sizeof lp) return -1;
+    int lf = open(lp, O_RDONLY | O_CLOEXEC);
+    if (lf < 0) return -1;
+    struct stat st;
+    if (fstat(lf, &st) != 0 || st.st_size <= 0 || st.st_size > (64 << 20)) { close(lf); return -1; }
+    char *buf = malloc((size_t)st.st_size + 1);
+    if (!buf) { close(lf); return -1; }
+    size_t got = 0;
+    while (got < (size_t)st.st_size) {
+        ssize_t k = read(lf, buf + got, (size_t)st.st_size - got);
+        if (k <= 0) break;
+        got += (size_t)k;
+    }
+    close(lf);
+    if (got != (size_t)st.st_size) { free(buf); return -1; }
+    buf[got] = 0;
+    if (mkdir(d, 0755) != 0 && errno != EEXIST) { int e = errno; free(buf); return e; }
+    int sfd = open(s, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    int dfd = open(d, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    int rc = (sfd < 0 || dfd < 0) ? errno : 0;
+    char *line = buf;
+    while (!rc && *line) {
+        char *nl = strchr(line, '\n');
+        if (nl) *nl = 0;
+        if (line[0] && line[1] == ' ') {
+            const char *rel = line + 2;
+            // the listing comes from bnpm's own validated extraction; still refuse anything
+            // that could leave the package folder
+            size_t rl = strlen(rel);
+            int dotdot = (rl == 2 && rel[0] == '.' && rel[1] == '.') || strncmp(rel, "../", 3) == 0 || strstr(rel, "/../") != NULL || (rl >= 3 && strcmp(rel + rl - 3, "/..") == 0);
+            if (rel[0] == '/' || dotdot) { rc = EINVAL; break; }
+            if (line[0] == 'd') {
+                if (mkdirat(dfd, rel, 0755) != 0 && errno != EEXIST) rc = errno;
+            } else if (line[0] == 'f') {
+                if (linkat(sfd, rel, dfd, rel, 0) != 0 && errno != EEXIST) rc = errno;
+            }
+        }
+        if (!nl) break;
+        line = nl + 1;
+    }
+    if (sfd >= 0) close(sfd);
+    if (dfd >= 0) close(dfd);
+    free(buf);
+    return rc;
+}
+#endif
+
 // Copy of a file or whole directory tree. macOS: one clonefile (APFS copy-on-write).
 // Linux: per-file reflink, falling back to an in-kernel copy. Returns 0 or errno.
 int32_t bn_clone(const uint8_t *src, size_t sn, const uint8_t *dst, size_t dn) {
@@ -742,6 +796,13 @@ int32_t bn_clone(const uint8_t *src, size_t sn, const uint8_t *dst, size_t dn) {
 #else
     struct stat st;
     if (lstat(d, &st) == 0) return EEXIST;
+    if (__atomic_load_n(&no_reflink, __ATOMIC_RELAXED)) {
+        int lr = link_from_list(s, d);
+        if (lr == 0) return 0;
+        if (lr > 0 && lr != EXDEV) return lr;
+        if (lr == EXDEV) return copy_tree(s, d);
+        // no listing: scan the directory below
+    }
     if (__atomic_load_n(&no_reflink, __ATOMIC_RELAXED) && lstat(s, &st) == 0 && S_ISDIR(st.st_mode)) {
         // known reflink-less filesystem: hard-link the tree via directory handles
         if (mkdir(d, st.st_mode & 0777) != 0) return errno;

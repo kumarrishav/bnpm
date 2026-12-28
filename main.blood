@@ -9,6 +9,8 @@ priv struct Opts {
     no_optional: bool = false
     verbose: bool = false
     local_store: bool = false
+    /// --global-store: symlink into the global virtual store (opt-in)
+    global_store: bool = false
     adds: Vec<str> = []
     add_dev: bool = false
     /// Project directory (dlx installs into its own cache folder).
@@ -63,6 +65,7 @@ priv fn parse_args(args: Vec<str>) -> Opts fails { CliError } {
         else if a == "-v" || a == "--verbose" { o.verbose = true }
         else if a == "--silent" || a == "-s" { o.quiet = true }
         else if a == "--no-global-store" { o.local_store = true }
+        else if a == "--global-store" { o.global_store = true }
         else if a == "--latest" || a == "-L" { o.latest = true }
         else if a == "-D" || a == "--save-dev" || a == "--dev" { o.add_dev = true }
         else if a == "--depth" && i < args.len() {
@@ -139,9 +142,17 @@ priv fn read_text(path: str) -> Option<str> needs { std.sys.Fs } {
 
 /// Everything that determines a resolution, hashed: package.json ranges (root and members),
 /// dev inclusion, overrides, registry, platform and bnpm's version.
-priv fn memo_key(specs: Vec<str>, p: bnpm.lock.Project, include_dev: bool) -> str needs { std.sys.Env, bnpm.sys.Native } {
+/// The default registry, without a trailing slash: BNPM_REGISTRY, else .npmrc, else npmjs.
+priv fn effective_registry(rc: bnpm.npmrc.NpmRc) -> str needs { std.sys.Env } {
+    std.sys.Env.var("BNPM_REGISTRY") ?? (if rc.registry.is_empty() { "https://registry.npmjs.org" } else { rc.registry[0..rc.registry.len() - 1].clone() })
+}
+
+priv fn memo_key(root: str, specs: Vec<str>, p: bnpm.lock.Project, include_dev: bool) -> str needs { std.sys.Fs, std.sys.Env, bnpm.sys.Native } {
     let text = std.text.join(specs, "\n")
-    text.push("\ndev=${include_dev}\nregistry=${std.sys.Env.var("BNPM_REGISTRY") ?? "https://registry.npmjs.org"}")
+    // every registry the resolution can come from: a different .npmrc must not reuse it
+    let rc = load_npmrc(root)
+    text.push("\ndev=${include_dev}\nregistry=${effective_registry(rc)}")
+    for sc in rc.scopes { text.push("\nscope ${sc.name} ${sc.spec}") }
     text.push("\nplatform=${bnpm.install.host_os()}/${bnpm.install.host_cpu()}/${bnpm.install.host_libc()}\nbnpm=0.3.1")
     for ov in p.overrides { text.push("\noverride ${ov.name} ${ov.spec}") }
     let out: Vec<u8> = Vec.filled(64, 0u8)
@@ -165,6 +176,32 @@ priv fn requested_layout(root: str, o: Opts) -> str needs { std.sys.Fs } {
         }
     }
     "isolated"
+}
+
+/// The global virtual store (symlinks into a store shared by all projects: the fastest warm
+/// installs) is opt-in, as in pnpm: --global-store, BNPM_GLOBAL_STORE=1, .npmrc
+/// global-virtual-store=true, or pnpm-workspace.yaml virtualStoreType: global. The default is
+/// the project-local isolated layout, which every bundler can read (some, like Turbopack,
+/// refuse files outside the project).
+priv fn global_store_requested(root: str, o: Opts) -> bool needs { std.sys.Fs, std.sys.Env } {
+    if o.local_store { return false }
+    if o.global_store { return true }
+    let env = std.sys.Env.var("BNPM_GLOBAL_STORE") ?? ""
+    if env == "1" { return true }
+    if env == "0" { return false }
+    if read_text("$root/.npmrc") is .Some(t) {
+        for line in t.split("\n") {
+            let x = line.trim()
+            if x.starts_with("global-virtual-store") && x.contains("true") { return true }
+        }
+    }
+    if read_text("$root/pnpm-workspace.yaml") is .Some(y) {
+        for line in y.split("\n") {
+            let x = line.trim()
+            if x.starts_with("virtualStoreType:") && x.contains("global") { return true }
+        }
+    }
+    false
 }
 
 /// Flat npm-style node_modules: --linker hoisted (bun), node-linker=hoisted in .npmrc or
@@ -423,9 +460,11 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
     let specs = workspace_specs(project, ms, include_dev)
     let lock_path = "$root/bnpm-lock.json"
     let lock_text = read_text(lock_path) ?? ""
+    // what is on disk (lock_text may come from the resolution memo instead)
+    let disk_lock = lock_text.clone()
     // Resolution memo: with no lockfile, reuse the resolution of these exact inputs when it is
     // as fresh as cached metadata may be (5 minutes) - the same answer a resolution would give.
-    let memo_path = "${store_root()}/memo/${memo_key(specs, project, include_dev)}"
+    let memo_path = "${store_root()}/memo/${memo_key(root, specs, project, include_dev)}"
     let from_memo = false
     // (A minimum release age changes which versions are allowed, so it never uses the memo.)
     if lock_text.is_empty() && !o.update && !o.frozen && min_release_age_ms(root, o) == 0 && (std.sys.Env.var("BNPM_RESOLUTION_MEMO") ?? "1") != "0" {
@@ -446,7 +485,11 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
         fail CliError { what: "bnpm-lock.json is missing or out of date with package.json (--frozen-lockfile)" }
     }
     let rc = load_npmrc(root)
-    let default_registry = std.sys.Env.var("BNPM_REGISTRY") ?? (if rc.registry.is_empty() { "https://registry.npmjs.org" } else { rc.registry[0..rc.registry.len() - 1].clone() })
+    // Known before resolving: will this project get the project-local layout? (Next.js,
+    // patches, --no-global-store.) Then workers copy packages into it as they unpack.
+    let want_global = global_store_requested(root, o) && project.patches.is_empty()
+    let early_local = !hoisted_layout(root, o, rc) && !want_global
+    let default_registry = effective_registry(rc)
     for t in rc.tokens { let _ = bnpm.sys.Native.net_add_auth(t.name, t.spec) }
     let cfg = bnpm.install.Config {
         root: root.clone(),
@@ -464,7 +507,8 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
         include_dev,
         include_optional: !o.no_optional,
         verbose: o.verbose,
-        global: !o.local_store && (std.sys.Env.var("BNPM_GLOBAL_STORE") ?? "1") != "0",
+        global: want_global,
+        local_vdir: if early_local { "$root/node_modules/.bnpm" } else { "" },
         trusted: if o.ignore_scripts { [] } else { project.trusted.clone() },
         overrides: project.overrides.clone(),
         unlocked: if o.update { if o.adds.is_empty() { ["*"] } else { o.adds.clone() } } else { [] },
@@ -532,7 +576,7 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
     // Fast path: node_modules already matches this exact lockfile.
     let state_path = "$root/node_modules/.bnpm/.state"
     let same_layout = (read_text("$root/node_modules/.bnpm/.layout") ?? "isolated") == requested_layout(root, o)
-    if fresh && same_layout && (read_text(state_path) ?? "") == lock_text && locals.is_empty() && member_locals.is_empty() {
+    if fresh && !from_memo && same_layout && (read_text(state_path) ?? "") == lock_text && locals.is_empty() && member_locals.is_empty() {
         if !o.quiet { std.sys.Stdio.write_out("Already up to date (${now() - t0}ms)\n") ?? () }
         return 0
     }
@@ -562,7 +606,7 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
         let _ = try { std.sys.Fs.write_atomic(memo_path, "${now()}\n$new_lock")? } catch { std.sys.IoError { .. } => () }
     }
     // --frozen-lockfile / ci never rewrite the lockfile (it already matched package.json)
-    if new_lock != lock_text && !o.frozen {
+    if new_lock != disk_lock && !o.frozen {
         let _ = try { std.sys.Fs.write_atomic(lock_path, new_lock)? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot write bnpm-lock.json" } }
     }
     if pj_text != original_pj && !o.frozen {
@@ -576,15 +620,8 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
             if n.has_install_script && project.trusted.contains(n.name) { runs_scripts = true }
         }
     }
-    // Next.js's Turbopack bundles only modules whose real path is inside the project (next
-    // build in Next 16, next dev --turbopack in 15): a global store, even with next itself
-    // copied locally, fails there (Bun's global store does too). Next.js projects get the
-    // project-local layout; BNPM_GLOBAL_STORE=1 forces the global store.
-    let uses_next = false
-    for n in g.nodes { if n.name == "next" { uses_next = true } }
-    let gvs_env = std.sys.Env.var("BNPM_GLOBAL_STORE") ?? ""
-    // patched packages are rewritten in place, so they never live in the shared store
-    let global = !o.local_store && !runs_scripts && project.patches.is_empty() && gvs_env != "0" && (!uses_next || gvs_env == "1")
+    // trusted install scripts and patches rewrite package folders: never in the shared store
+    let global = want_global && !runs_scripts
     let local_names: Vec<str> = []
     let hoisted = hoisted_layout(root, o, cfg.npmrc)
     // leaving a hoisted layout: its real package folders would block the isolated links

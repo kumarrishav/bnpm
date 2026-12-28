@@ -494,7 +494,7 @@ priv fn cmd_audit(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio,
         body.push("]")
     }
     body.push("}")
-    let reg = std.sys.Env.var("BNPM_REGISTRY") ?? "https://registry.npmjs.org"
+    let reg = effective_registry(load_npmrc(root))
     let status = bnpm.sys.Native.http_post("$reg/-/npm/v1/security/advisories/bulk", body)
     if status != 200 { fail CliError { what: "audit request failed (status $status)" } }
     let n = bnpm.sys.Native.http_len()
@@ -846,7 +846,10 @@ priv fn cmd_outdated(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Std
     let root = project_root(o)?
     let p = load_project(root)?
     let g = load_lock(root)?
-    let registry = std.sys.Env.var("BNPM_REGISTRY") ?? "https://registry.npmjs.org"
+    // the same registries, scopes and tokens as install
+    let rc = load_npmrc(root)
+    let registry = effective_registry(rc)
+    for t in rc.tokens { let _ = bnpm.sys.Native.net_add_auth(t.name, t.spec) }
     let tok = std.sys.Env.var("NPM_TOKEN") ?? ""
     if !tok.is_empty() { let _ = bnpm.sys.Native.net_add_auth("$registry/", tok) }
     let _ = bnpm.sys.Native.net_start(16, "")
@@ -854,7 +857,9 @@ priv fn cmd_outdated(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Std
     for d in p.deps { if !is_local(d.spec) && !d.spec.starts_with("npm:") { deps.push((d.clone(), false)) } }
     for d in p.dev_deps { if !is_local(d.spec) && !d.spec.starts_with("npm:") { deps.push((d.clone(), true)) } }
     for i in 0..deps.len() {
-        let _ = bnpm.sys.Native.net_submit(i + 1, "$registry/${bnpm.install.escape_name(deps[i].0.name)}", 0)
+        let reg0 = bnpm.npmrc.registry_for(rc, "$registry/", deps[i].0.name)
+        let reg = if reg0.ends_with("/") { reg0[0..reg0.len() - 1].clone() } else { reg0 }
+        let _ = bnpm.sys.Native.net_submit(i + 1, "$reg/${bnpm.install.escape_name(deps[i].0.name)}", 0)
     }
     let packs: Map<u64, bnpm.meta.Packument> = []
     let got: u64 = 0
