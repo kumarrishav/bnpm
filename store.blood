@@ -151,7 +151,14 @@ pub fn ensure_len(mut v: Vec<u8>, need: u64) {
 }
 
 pub fn add_tarball(root: str, key: str, integ: Integrity, tgz: [u8], bins: Vec<str>, mut scratch: Scratch) -> u64 needs { std.sys.Fs, bnpm.sys.Native } fails { StoreError } {
-    if !integ.verify(tgz) { fail StoreError { what: "integrity mismatch" } }
+    add_tarball_hashed(root, key, integ, tgz, [], bins, mut scratch)?
+}
+
+/// `add_tarball` with the SHA-512 of `tgz` already computed (while it downloaded); empty
+/// means hash it here. Either way nothing is unpacked unless the integrity matches.
+pub fn add_tarball_hashed(root: str, key: str, integ: Integrity, tgz: [u8], sha512: [u8], bins: Vec<str>, mut scratch: Scratch) -> u64 needs { std.sys.Fs, bnpm.sys.Native } fails { StoreError } {
+    let ok = if integ.algo == "sha512" && sha512.len() == 64 { std.slice.eq(sha512, integ.digest) } else { integ.verify(tgz) }
+    if !ok { fail StoreError { what: "integrity mismatch" } }
     let final_dir = pkg_dir(root, key)
     let tmp = "$root/tmp/$key"
     if bnpm.sys.Native.kind(tmp) != 0 {

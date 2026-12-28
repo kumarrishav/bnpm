@@ -93,9 +93,25 @@ static int load_curl(void) { return 0; }
 
 // ---------------------------------------------------------------- HTTP engine
 
+// Tarballs are hashed (SHA-512) as their bytes arrive, on the network thread, which is
+// otherwise waiting on sockets; workers then only compare digests.
+#ifdef __APPLE__
+typedef CC_SHA512_CTX StreamSha;
+#define SHA_INIT(c) CC_SHA512_Init(c)
+#define SHA_UPDATE(c, p, n) CC_SHA512_Update(c, p, (CC_LONG)(n))
+#define SHA_FINAL(out, c) CC_SHA512_Final(out, c)
+#else
+typedef SHA512_CTX StreamSha;
+#define SHA_INIT(c) SHA512_Init(c)
+#define SHA_UPDATE(c, p, n) SHA512_Update(c, p, n)
+#define SHA_FINAL(out, c) SHA512_Final(out, c)
+#endif
+
 typedef struct Req {
     uint64_t id;
     uint32_t kind;
+    int hashing;
+    StreamSha sha;
     CURL *easy;
     char *buf;
     size_t len, cap;
@@ -113,6 +129,8 @@ typedef struct Done {
     size_t len;
     char *payload;
     size_t payload_len;
+    int has_digest;
+    uint8_t digest[64];
     struct Done *next;
 } Done;
 
@@ -183,6 +201,7 @@ static size_t on_body(char *data, size_t sz, size_t nm, void *ud) {
     }
     memcpy(r->buf + r->len, data, n);
     r->len += n;
+    if (r->hashing) SHA_UPDATE(&r->sha, data, n);
     return n;
 }
 
@@ -202,6 +221,11 @@ static void push_done(Req *r, int64_t status) {
     d->status = status;
     d->buf = r->buf;
     d->len = r->len;
+    if (r->hashing) {
+        SHA_FINAL(d->digest, &r->sha);
+        d->has_digest = 1;
+        r->hashing = 0;
+    }
     if (r->kind != 1) {
         free(r->payload);
         r->payload = NULL;
@@ -446,6 +470,7 @@ static int32_t submit_job(uint64_t id, const uint8_t *url, size_t url_len, uint3
     int front = (kind & 0x200) != 0; // large tarball: start it before the queued small ones
     kind &= 0xff;
     r->kind = kind;
+    if (kind == 1) { SHA_INIT(&r->sha); r->hashing = 1; }
     curl_easy_setopt(e, CURLOPT_PIPEWAIT, h1 ? 0L : 1L);
     // HTTP/2 priorities: metadata (on the resolver's critical path) far above tarballs
     if (!h1 && getenv("BNPM_H2_PRIORITY")) curl_easy_setopt(e, CURLOPT_STREAM_WEIGHT, (kind & 0xff) == 1 ? 1L : 256L);
@@ -551,6 +576,19 @@ int32_t bn_net_payload(uint64_t id, uint8_t *dst, size_t dst_len) {
         if (d->payload_len) memcpy(dst, d->payload, d->payload_len);
         rc = 0;
     }
+    pthread_mutex_unlock(&G.mu);
+    return rc;
+}
+
+// The SHA-512 of a taken tarball completion's body, computed while it downloaded (call before
+// bn_net_take). Returns 0, or -1 when there is none.
+int32_t bn_net_digest(uint64_t id, uint8_t *dst, size_t dst_len) {
+    if (dst_len != 64) return -1;
+    pthread_mutex_lock(&G.mu);
+    Done *d = G.taken;
+    while (d && d->id != id) d = d->next;
+    int32_t rc = -1;
+    if (d && d->has_digest) { memcpy(dst, d->digest, 64); rc = 0; }
     pthread_mutex_unlock(&G.mu);
     return rc;
 }

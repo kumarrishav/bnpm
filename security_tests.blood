@@ -45,3 +45,23 @@ test "path traversal and absolute entries are refused" {
         std.r#test.TempDir.close(move t)?
     }
 }
+
+test "a digest computed while downloading must still match the expected integrity" {
+    provide { std.sys.Host, bnpm.sys.Native } {
+        let t = std.r#test.TempDir.with_prefix("bnpm")?
+        let tgz = try { std.sys.Fs.read("testdata/good.tgz")? } catch { std.sys.IoError { .. } => { assert false; return } }
+        let good = "sha512-TlftBlbPQ09eRcIAxyIc/A5f01X45n2S4Nem7NiE4j+FcVyzXIb9kgKJBE9apC13gYHByVV4O9NUNLfa400AMw=="
+        let integ = try { Integrity.parse(good)? } catch { StoreError { .. } => { assert false; return } }
+        let scratch = Scratch {}
+        // a wrong streamed digest is refused even though the bytes themselves are good
+        let wrong: Vec<u8> = Vec.filled(64, 7u8)
+        let r1 = try { let _ = add_tarball_hashed(t.path(), integ.key(), integ, tgz, wrong, [], mut scratch)?; "ok" } catch { StoreError { what } => what }
+        assert r1 == "integrity mismatch"
+        // the right streamed digest is accepted
+        let right: Vec<u8> = Vec.filled(64, 0u8)
+        let _ = bnpm.sys.Native.sha512(tgz, mut right)
+        let r2 = try { let _ = add_tarball_hashed(t.path(), integ.key(), integ, tgz, right, [], mut scratch)?; "ok" } catch { StoreError { what } => what }
+        assert r2 == "ok"
+        std.r#test.TempDir.close(move t)?
+    }
+}
