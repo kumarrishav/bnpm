@@ -30,6 +30,7 @@ pub shareable extern service Native {
     fn libc(mut out: [u8]) -> i32 = "bn_libc";
     fn gunzip(input: [u8], mut out: [u8]) -> i64 = "bn_gunzip";
     fn inflate_all(input: [u8], mut out: [u8]) -> i64 = "bn_inflate_all";
+    fn net_add_auth(prefix: [u8], token: [u8]) -> i32 = "bn_net_add_auth";
     fn gz_open() -> u64 = "bn_gz_open";
     fn gz_close(h: u64) = "bn_gz_close";
     fn gz_step(h: u64, input: [u8], mut out: [u8], mut state: [u64]) -> i64 = "bn_gz_step";

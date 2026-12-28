@@ -276,6 +276,33 @@ static void *engine(void *arg) {
 static pthread_mutex_t start_mu = PTHREAD_MUTEX_INITIALIZER;
 static int engine_start(void);
 
+// Per-registry credentials from .npmrc: the token goes only to URLs under its prefix.
+#define MAX_AUTH 32
+static struct { char prefix[512]; char header[640]; size_t plen; } auths[MAX_AUTH];
+static int n_auth;
+
+int32_t bn_net_add_auth(const uint8_t *prefix, size_t pn, const uint8_t *token, size_t tn) {
+    if (n_auth >= MAX_AUTH || pn == 0 || pn >= 512 || tn == 0 || tn >= 600) return -1;
+    memcpy(auths[n_auth].prefix, prefix, pn);
+    auths[n_auth].prefix[pn] = 0;
+    auths[n_auth].plen = pn;
+    snprintf(auths[n_auth].header, sizeof auths[n_auth].header, "Authorization: Bearer %.*s", (int)tn, (const char *)token);
+    n_auth++;
+    return 0;
+}
+
+static const char *auth_for(const char *url) {
+    const char *best = NULL;
+    size_t best_len = 0;
+    for (int i = 0; i < n_auth; i++) {
+        if (auths[i].plen > best_len && strncmp(url, auths[i].prefix, auths[i].plen) == 0) {
+            best = auths[i].header;
+            best_len = auths[i].plen;
+        }
+    }
+    return best;
+}
+
 // Records the engine configuration. The engine (and libcurl) starts on the first request,
 // so installs that never touch the network never pay for it.
 int32_t bn_net_start(int32_t max_conns, const uint8_t *auth, size_t auth_len) {
@@ -416,7 +443,9 @@ static int32_t submit_job(uint64_t id, const uint8_t *url, size_t url_len, uint3
         curl_easy_setopt(e, CURLOPT_ACCEPT_ENCODING, "");
         h = curl_slist_append(h, "Accept: application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8, */*");
     }
-    if (G.auth[0]) h = curl_slist_append(h, G.auth);
+    const char *ah = auth_for(u);
+    if (ah) h = curl_slist_append(h, ah);
+    else if (G.auth[0]) h = curl_slist_append(h, G.auth);
     if ((kind & 0xff) != 1 && payload_len > 0 && payload_len < 240) {
         char inm[300];
         snprintf(inm, sizeof inm, "If-None-Match: %.*s", (int)payload_len, (const char *)payload);

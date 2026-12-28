@@ -1,0 +1,73 @@
+/// `.npmrc` support: the default registry, per-scope registries and per-registry auth tokens,
+/// from the user's ~/.npmrc then the project's .npmrc (later files win).
+namespace bnpm.npmrc
+
+pub struct NpmRc {
+    pub registry: str = ""
+    /// "@scope" -> registry URL
+    pub scopes: Vec<bnpm.meta.Dep> = []
+    /// URL prefix ("https://host/path/") -> token
+    pub tokens: Vec<bnpm.meta.Dep> = []
+}
+
+/// Expands `${NAME}` references from the environment, as npm does.
+pub fn expand(v: str) -> str needs { std.sys.Env } {
+    let out = ""
+    let i: u64 = 0
+    while i < v.len() {
+        if v.byte(i) == '$' && i + 1 < v.len() && v.byte(i + 1) == '{' {
+            let end = v.find_from("}", i) ?? v.len()
+            if end < v.len() {
+                let name = v[i + 2..end].clone()
+                out.push(std.sys.Env.var(name) ?? "")
+                i = end + 1
+                continue
+            }
+        }
+        out.push(v[i..i + 1].clone())
+        i += 1
+    }
+    out
+}
+
+priv fn unquote(v: str) -> str {
+    let t = v.trim()
+    if t.len() >= 2 && ((t.starts_with("\"") && t.ends_with("\"")) || (t.starts_with("'") && t.ends_with("'"))) { return t[1..t.len() - 1].clone() }
+    t.clone()
+}
+
+priv fn with_slash(u: str) -> str { if u.ends_with("/") { u.clone() } else { "$u/" } }
+
+/// Applies one .npmrc file's text on top of `rc`.
+pub fn apply(mut rc: NpmRc, text: str) needs { std.sys.Env } {
+    for raw in text.split("\n") {
+        let line = raw.trim()
+        if line.is_empty() || line.starts_with("#") || line.starts_with(";") { continue }
+        let eq = line.find("=") ?? continue
+        let key = line[0..eq].trim().clone()
+        let val = expand(unquote(line[eq + 1..].clone()))
+        if key == "registry" {
+            rc.registry = with_slash(val)
+        } else if key.starts_with("@") && key.ends_with(":registry") {
+            let scope = key[0..key.len() - 9].clone()
+            rc.scopes.retain { d => d.name != scope }
+            rc.scopes.push(bnpm.meta.Dep { name: scope, spec: with_slash(val) })
+        } else if key.starts_with("//") && key.ends_with(":_authToken") {
+            let prefix = "https:${key[0..key.len() - 11]}"
+            rc.tokens.retain { d => d.name != prefix }
+            rc.tokens.push(bnpm.meta.Dep { name: prefix, spec: val })
+        }
+    }
+}
+
+/// The registry serving `name`: its scope's registry if configured, else the default.
+pub fn registry_for(rc: NpmRc, default: str, name: str) -> str {
+    if name.starts_with("@") {
+        let slash = name.find("/") ?? return default.clone()
+        let scope = name[0..slash].clone()
+        for d in rc.scopes {
+            if d.name == scope { return d.spec.clone() }
+        }
+    }
+    default.clone()
+}

@@ -1,0 +1,15 @@
+namespace bnpm.npmrc
+
+test "npmrc registries, scopes and tokens" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.TestControl.set("MY_TOKEN", "s3cret")
+        let rc = NpmRc {}
+        apply(mut rc, "registry=https://registry.example.com\n@acme:registry=https://npm.acme.dev/\n//npm.acme.dev/:_authToken=$${MY_TOKEN}\n# comment\n")
+        assert rc.registry == "https://registry.example.com/"
+        assert registry_for(rc, rc.registry, "@acme/ui") == "https://npm.acme.dev/"
+        assert registry_for(rc, rc.registry, "react") == "https://registry.example.com/"
+        assert rc.tokens.len() == 1
+        assert rc.tokens[0].name == "https://npm.acme.dev/"
+        assert rc.tokens[0].spec == "s3cret"
+    }
+}

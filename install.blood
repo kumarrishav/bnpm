@@ -61,6 +61,8 @@ pub struct Config {
     pub lock_fresh: bool = false
     /// Resolve from `/<name>/latest` documents when they satisfy the range.
     pub lite_first: bool = true
+    /// Registries and scopes from .npmrc.
+    pub npmrc: bnpm.npmrc.NpmRc = bnpm.npmrc.NpmRc {}
 }
 
 pub struct Stats {
@@ -255,7 +257,11 @@ priv fn submit(mut e: Engine, url: str, kind: u32) -> u64 needs { bnpm.sys.Nativ
     id
 }
 
-priv fn packument_url(cfg: Config, name: str) -> str { "${cfg.registry}/${escape_name(name)}" }
+priv fn packument_url(cfg: Config, name: str) -> str {
+    let reg = bnpm.npmrc.registry_for(cfg.npmrc, cfg.registry, name)
+    let base = if reg.ends_with("/") { reg[0..reg.len() - 1].clone() } else { reg }
+    "$base/${escape_name(name)}"
+}
 
 /// Parses a packument from the network, or from the cache when fresh (5 min, the registry's
 /// max-age) or when offline is preferred. Runs on pool workers.

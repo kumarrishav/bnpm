@@ -98,6 +98,16 @@ priv fn memo_key(specs: Vec<str>, p: bnpm.lock.Project, include_dev: bool) -> st
     std.enc.hex_str(out[0..16])
 }
 
+/// ~/.npmrc, then the project's .npmrc on top.
+priv fn load_npmrc(root: str) -> bnpm.npmrc.NpmRc needs { std.sys.Fs, std.sys.Env } {
+    let rc = bnpm.npmrc.NpmRc {}
+    if std.sys.Env.var("HOME") is .Some(home) {
+        if read_text("$home/.npmrc") is .Some(t) { bnpm.npmrc.apply(mut rc, t) }
+    }
+    if read_text("$root/.npmrc") is .Some(t) { bnpm.npmrc.apply(mut rc, t) }
+    rc
+}
+
 priv fn bytes_h(n: u64) -> str {
     if n >= 1_048_576 { "${n / 1_048_576}.${(n % 1_048_576) * 10 / 1_048_576} MB" } else { "${n / 1024} KB" }
 }
@@ -244,9 +254,13 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
     if o.frozen && !fresh {
         fail CliError { what: "bnpm-lock.json is missing or out of date with package.json (--frozen-lockfile)" }
     }
+    let rc = load_npmrc(root)
+    let default_registry = std.sys.Env.var("BNPM_REGISTRY") ?? (if rc.registry.is_empty() { "https://registry.npmjs.org" } else { rc.registry[0..rc.registry.len() - 1].clone() })
+    for t in rc.tokens { let _ = bnpm.sys.Native.net_add_auth(t.name, t.spec) }
     let cfg = bnpm.install.Config {
         root: root.clone(),
-        registry: std.sys.Env.var("BNPM_REGISTRY") ?? "https://registry.npmjs.org",
+        npmrc: rc.clone(),
+        registry: default_registry,
         store: store_root(),
         prefer_offline: o.prefer_offline,
         include_dev,
