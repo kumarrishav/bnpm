@@ -296,8 +296,17 @@ int32_t bn_net_submit(uint64_t id, const uint8_t *url, size_t url_len, uint32_t 
     curl_easy_setopt(e, CURLOPT_PRIVATE, r);
     curl_easy_setopt(e, CURLOPT_WRITEFUNCTION, on_body);
     curl_easy_setopt(e, CURLOPT_WRITEDATA, r);
-    curl_easy_setopt(e, CURLOPT_HTTP_VERSION, G.http1 ? (long)CURL_HTTP_VERSION_1_1 : (long)CURL_HTTP_VERSION_2TLS);
-    curl_easy_setopt(e, CURLOPT_PIPEWAIT, 1L);
+    // Tarballs: HTTP/1.1 over many connections, so one stalled connection holds up one
+    // download, not every stream multiplexed on it. Metadata: HTTP/2 (small, latency-bound).
+    int h1 = G.http1 || kind == 1 || kind >= 0x100;
+    curl_easy_setopt(e, CURLOPT_HTTP_VERSION, h1 ? (long)CURL_HTTP_VERSION_1_1 : (long)CURL_HTTP_VERSION_2TLS);
+    if (kind & 0x100) { // retry: never reuse a connection that may be the stalled one
+        curl_easy_setopt(e, CURLOPT_FRESH_CONNECT, 1L);
+        curl_easy_setopt(e, CURLOPT_FORBID_REUSE, 1L);
+    }
+    kind &= 0xff;
+    r->kind = kind;
+    curl_easy_setopt(e, CURLOPT_PIPEWAIT, h1 ? 0L : 1L);
     curl_easy_setopt(e, CURLOPT_SHARE, G.share);
     curl_easy_setopt(e, CURLOPT_USERAGENT, G.user_agent);
     curl_easy_setopt(e, CURLOPT_FOLLOWLOCATION, 1L);
@@ -306,9 +315,9 @@ int32_t bn_net_submit(uint64_t id, const uint8_t *url, size_t url_len, uint32_t 
     curl_easy_setopt(e, CURLOPT_PROTOCOLS_STR, "https");
     curl_easy_setopt(e, CURLOPT_SSL_VERIFYPEER, 1L);
     curl_easy_setopt(e, CURLOPT_SSL_VERIFYHOST, 2L);
-    curl_easy_setopt(e, CURLOPT_CONNECTTIMEOUT_MS, 15000L);
+    curl_easy_setopt(e, CURLOPT_CONNECTTIMEOUT_MS, 10000L);
     curl_easy_setopt(e, CURLOPT_LOW_SPEED_LIMIT, 1L);
-    curl_easy_setopt(e, CURLOPT_LOW_SPEED_TIME, 30L);
+    curl_easy_setopt(e, CURLOPT_LOW_SPEED_TIME, 10L);
     curl_easy_setopt(e, CURLOPT_TCP_NODELAY, 1L);
     struct curl_slist *h = NULL;
     if (kind == 2) curl_easy_setopt(e, CURLOPT_ACCEPT_ENCODING, ""); // full version document

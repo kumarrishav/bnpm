@@ -232,7 +232,7 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
         unlocked: if o.update { if o.adds.is_empty() { ["*"] } else { o.adds.clone() } } else { [] },
     }
     let auth = std.sys.Env.var("NPM_TOKEN") ?? ""
-    if bnpm.sys.Native.net_start(32, auth) != 0 { fail CliError { what: "cannot start the HTTP engine" } }
+    if bnpm.sys.Native.net_start(64, auth) != 0 { fail CliError { what: "cannot start the HTTP engine" } }
     // link:/file: dependencies are symlinked to their folder, not resolved from the registry
     let locals: Vec<bnpm.meta.Dep> = []
     let wants: Vec<bnpm.meta.Dep> = []
@@ -347,6 +347,7 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
     out.push("\n")
     if o.verbose {
         out.push("timing: prep ${t_resolve - t0}ms, resolve+fetch+unpack ${t_fetched - t_resolve}ms (network wait ${stats.wait_ms}ms, unpack ${stats.unpack_ms}ms, metadata parse ${stats.meta_ms}ms), link ${t_linked - t_fetched}ms\n")
+        out.push("timeline: first metadata at ${stats.first_meta_at}ms, resolved at ${stats.resolved_at}ms, all tarballs in at ${stats.done_at}ms\n")
     }
     out.push("Done in ${now() - t0}ms\n")
     std.sys.Stdio.write_out(out) ?? ()

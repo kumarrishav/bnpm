@@ -46,6 +46,10 @@ pub struct Stats {
     pub unpack_ms: i64 = 0
     pub wait_ms: i64 = 0
     pub meta_ms: i64 = 0
+    /// Timeline, ms since the engine started.
+    pub first_meta_at: i64 = 0
+    pub resolved_at: i64 = 0
+    pub done_at: i64 = 0
 }
 
 pub struct InstallError { pub what: str }
@@ -398,21 +402,18 @@ priv fn process_want(mut e: Engine, w0: Want) needs { std.sys.Fs, bnpm.sys.Nativ
         if w.optional { return }
         e.warnings.push("$key is not built for ${host_os()}/${host_cpu()}")
     }
+    // The registry's abbreviated metadata omits `libc`, so native packages are matched by
+    // their name, which always carries it (rollup-linux-x64-musl, @next/swc-linux-x64-gnu,
+    // @img/sharp-linuxmusl-x64): no network round trip. A package that declared `libc` without
+    // naming it would at worst add one unneeded optional binary, never drop a needed one.
     let libc = host_libc()
     if !libc.is_empty() && (!m.os.is_empty() || !m.cpu.is_empty()) {
-        match e.libc_ok.lookup(key) {
-            .Some(ok) => {
-                if !ok {
-                    if w.optional { return }
-                    e.warnings.push("$key is not built for $libc")
-                }
-            }
-            .None => {
-                let url = "${e.cfg.registry}/${escape_name(w.name)}/${e.packs[pi].versions[vi].text}"
-                let id = submit(mut e, url, 2)
-                e.req_libc.insert(id, LibcCheck { key: key.clone(), want: w.clone() })
-                return
-            }
+        let wants_musl = w.name.contains("musl")
+        let wants_gnu = !wants_musl && (w.name.contains("-gnu") || w.name.contains("glibc"))
+        let ok = if wants_musl { libc == "musl" } else if wants_gnu { libc == "glibc" } else { true }
+        if !ok {
+            if w.optional { return }
+            e.warnings.push("$key is not built for $libc")
         }
     }
     let n = Node {
@@ -478,6 +479,7 @@ priv fn resolve_peers(mut e: Engine) -> bool {
 
 priv fn on_meta(mut e: Engine, id: u64, status: i64, move body: Vec<u8>) needs { std.sys.Fs, bnpm.sys.Native } {
     let name = e.req_meta.remove(id) ?? return
+    if e.stats.first_meta_at == 0 { e.stats.first_meta_at = bnpm.sys.Native.now_ms() - e.now_ms }
     if status == 200 && !body.is_empty() {
         e.meta_jobs.push(MetaJob { name, body })
         return
@@ -485,7 +487,8 @@ priv fn on_meta(mut e: Engine, id: u64, status: i64, move body: Vec<u8>) needs {
     let tries = (e.attempts.lookup(name) ?? 0) + 1
     e.attempts.insert(name.clone(), tries)
     if (status < 0 || status >= 500 || status == 429) && tries < 4 {
-        let nid = submit(mut e, packument_url(e.cfg, name), 0)
+        // retry flag (0x100): the engine opens a fresh connection
+        let nid = submit(mut e, packument_url(e.cfg, name), 256)
         e.req_meta.insert(nid, name.clone())
         return
     }
@@ -526,7 +529,7 @@ priv fn on_tarball(mut e: Engine, id: u64, status: i64, move body: Vec<u8>) need
         let tries = (e.attempts.lookup(key) ?? 0) + 1
         e.attempts.insert(key.clone(), tries)
         if (status < 0 || status >= 500 || status == 429) && tries < 4 {
-            let nid = submit(mut e, e.g.nodes[i].tarball.clone(), 1)
+            let nid = submit(mut e, e.g.nodes[i].tarball.clone(), 257)
             e.req_tar.insert(nid, i)
             return
         }
@@ -705,7 +708,7 @@ priv fn pipeline(mut e: Engine) needs { std.tasks.Tasks, std.sys.Fs, bnpm.sys.Na
                 let tries = (e.attempts.lookup(key) ?? 0) + 1
                 e.attempts.insert(key.clone(), tries)
                 if (r.status < 0 || r.status >= 500 || r.status == 429) && tries < 4 {
-                    let nid = submit(mut e, e.g.nodes[r.node].tarball.clone(), 1)
+                    let nid = submit(mut e, e.g.nodes[r.node].tarball.clone(), 257)
                     e.req_tar.insert(nid, r.node)
                 } else if !e.g.nodes[r.node].optional {
                     e.errors.push("cannot download $key (status ${r.status})")
@@ -784,7 +787,9 @@ pub fn run(cfg: Config, wants: Vec<bnpm.meta.Dep>, wants_optional: Vec<bnpm.meta
     // Phase 2: every remaining tarball is known. One work-stealing pass where each worker
     // waits for its own download and unpacks it, so no thread waits on another's package.
     let tp = bnpm.sys.Native.now_ms()
+    e.stats.resolved_at = tp - e.now_ms
     pipeline(mut e)
+    e.stats.done_at = bnpm.sys.Native.now_ms() - e.now_ms
     e.stats.unpack_ms += bnpm.sys.Native.now_ms() - tp
     if !e.errors.is_empty() {
         let msg = std.text.join(e.errors, "\n  ")
