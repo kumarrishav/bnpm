@@ -82,7 +82,8 @@ priv fn push6(mut v: Vec<u64>, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) {
 }
 
 /// Packages up to this unpacked size are inflated whole (libdeflate); larger ones stream.
-priv const WHOLE_CAP: u64 = 33_554_432
+/// 256 MiB covers real packages, including native compiler binaries.
+priv const WHOLE_CAP: u64 = 268_435_456
 
 priv const MAX_UNPACKED: u64 = 1_073_741_824
 

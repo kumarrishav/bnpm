@@ -556,40 +556,37 @@ int32_t bn_sha1(const uint8_t *p, size_t n, uint8_t *out, size_t out_len) {
 #ifndef __APPLE__
 // Linux: copy one regular file, as a reflink (btrfs/XFS: instant, shares blocks) when the
 // filesystem supports it, otherwise in-kernel with copy_file_range.
+// Set once a reflink attempt fails on this filesystem: from then on every file is a single
+// link() call instead of open/open/ioctl/close/unlink/link.
+static int no_reflink;
+
 static int copy_one(const char *s, const char *d, mode_t mode) {
+    if (__atomic_load_n(&no_reflink, __ATOMIC_RELAXED)) {
+        if (link(s, d) == 0) return 0;
+        if (errno != EXDEV && errno != EPERM && errno != EMLINK) return errno;
+    }
     int in = open(s, O_RDONLY | O_CLOEXEC);
     if (in < 0) return errno;
     int out = open(d, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, mode & 0777);
     if (out < 0) { int e = errno; close(in); return e; }
+    if (ioctl(out, FICLONE, in) == 0) { close(in); close(out); return 0; }
+    // no reflinks here (ext4): hard-link instead, as pnpm does, so nothing is copied
+    __atomic_store_n(&no_reflink, 1, __ATOMIC_RELAXED);
+    close(out);
+    unlink(d);
+    if (link(s, d) == 0) { close(in); return 0; }
+    // different filesystem: copy the bytes in the kernel
+    out = open(d, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, mode & 0777);
+    if (out < 0) { int e = errno; close(in); return e; }
     int rc = 0;
-    if (ioctl(out, FICLONE, in) != 0) {
-        // no reflinks here (ext4): hard-link instead, as pnpm does, so nothing is copied
-        close(out);
-        unlink(d);
-        if (link(s, d) == 0) { close(in); return 0; }
-        out = open(d, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, mode & 0777);
-        if (out < 0) { int e = errno; close(in); return e; }
-        struct stat st;
-        fstat(in, &st);
-        off_t left = st.st_size;
-        while (left > 0) {
-            ssize_t n = copy_file_range(in, NULL, out, NULL, (size_t)left, 0);
-            if (n < 0) {
-                if (errno == EINTR) continue;
-                // fall back to read/write (e.g. across filesystems on old kernels)
-                char buf[65536];
-                ssize_t r;
-                while ((r = read(in, buf, sizeof buf)) > 0) {
-                    char *p = buf;
-                    while (r > 0) { ssize_t w = write(out, p, (size_t)r); if (w < 0) { rc = errno; break; } p += w; r -= w; }
-                    if (rc) break;
-                }
-                if (r < 0) rc = errno;
-                break;
-            }
-            if (n == 0) break;
-            left -= n;
-        }
+    struct stat st;
+    fstat(in, &st);
+    off_t left = st.st_size;
+    while (left > 0) {
+        ssize_t n = copy_file_range(in, NULL, out, NULL, (size_t)left, 0);
+        if (n < 0) { if (errno == EINTR) continue; rc = errno; break; }
+        if (n == 0) break;
+        left -= n;
     }
     close(in);
     close(out);

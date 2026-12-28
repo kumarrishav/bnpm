@@ -18,13 +18,13 @@ Package {
         macos: Link {
             c_sources: ["native/bnpm.c", "native/libdeflate/lib/deflate_decompress.c", "native/libdeflate/lib/gzip_decompress.c", "native/libdeflate/lib/crc32.c", "native/libdeflate/lib/utils.c", "native/libdeflate/lib/x86/cpu_features.c", "native/libdeflate/lib/arm/cpu_features.c"]
             include_dirs: ["native", "native/libdeflate"]
-            c_flags: ["-std=c11", "-O2", "-Wall"]
+            c_flags: ["-std=gnu11", "-O2", "-Wall"]
             libs: ["curl", "z"]
         }
         linux: Link {
             c_sources: ["native/bnpm.c", "native/libdeflate/lib/deflate_decompress.c", "native/libdeflate/lib/gzip_decompress.c", "native/libdeflate/lib/crc32.c", "native/libdeflate/lib/utils.c", "native/libdeflate/lib/x86/cpu_features.c", "native/libdeflate/lib/arm/cpu_features.c"]
             include_dirs: ["native", "native/libdeflate"]
-            c_flags: ["-std=c11", "-O2", "-Wall"]
+            c_flags: ["-std=gnu11", "-O2", "-Wall"]
             libs: ["crypto", "z", "pthread", "dl"]
         }
     }
