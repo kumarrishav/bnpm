@@ -40,6 +40,27 @@ pub struct Packument {
     pub blob_path: str = ""
     pub tags: Vec<Dep> = []
     pub versions: Vec<VersionAt> = []
+    /// Only the `latest` version is known (from the registry's `/<name>/latest` document);
+    /// any range it doesn't satisfy needs the full packument.
+    pub lite: bool = false
+    /// The registry's ETag for this document, for If-None-Match revalidation.
+    pub etag: str = ""
+}
+
+/// A one-version packument from the registry's `/<name>/latest` document: a few KB instead of
+/// the full version list (often MBs). Resolving a range that `latest` satisfies gives the same
+/// answer as the full packument, since npm prefers `latest` whenever it satisfies.
+pub fn lite_packument(move body: Vec<u8>, name: str) -> Packument fails { BadMeta } {
+    let ver = try { std.json.Cursor.new(body).str_or("version", "")? } catch { std.json.Bad { .. } => fail BadMeta { what: "malformed latest document for $name" } }
+    let v = try { bnpm.semver.Version.parse_fast(ver)? } catch { bnpm.semver.BadSemver { .. } => fail BadMeta { what: "bad latest version for $name" } }
+    let len = body.len()
+    Packument {
+        name: name.clone(),
+        blob: body,
+        tags: [Dep { name: "latest", spec: ver.clone() }],
+        versions: [VersionAt { v, text: ver, start: 0, len }],
+        lite: true,
+    }
 }
 
 pub struct BadMeta { pub what: str }
@@ -232,8 +253,12 @@ pub fn Packument.pick(p: Packument, spec: str) -> Option<u64> {
 /// index; one version's bytes are read and decoded only when resolution picks it.
 pub fn encode_cache(p: Packument, ts: i64) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.with_capacity(p.blob.len() + p.versions.len() * 24 + 256)
-    out.push_str("BNPM1 ")
+    out.push_str(if p.lite { "BNPML " } else { "BNPM1 " })
     out.push_i64(ts)
+    if !p.etag.is_empty() && !p.etag.contains(" ") && !p.etag.contains("\n") {
+        out.push_byte(' ')
+        out.push_str(p.etag)
+    }
     out.push_byte('\n')
     out.push_str(p.name)
     out.push_byte('\n')
@@ -273,8 +298,12 @@ priv fn num(s: str) -> u64 fails { BadMeta } { std.num.parse_u64(s) ?? fail BadM
 pub fn decode_cache(move bytes: Vec<u8>, blob_path: str) -> (i64, Packument) fails { BadMeta } {
     let at: u64 = 0
     let head = next_line(bytes, mut at)?
-    if !head.starts_with("BNPM1 ") { fail BadMeta { what: "not a bnpm cache file" } }
-    let ts = std.num.parse_i64(head[6..].clone()) ?? fail BadMeta { what: "bad cache time" }
+    let lite = head.starts_with("BNPML ")
+    if !head.starts_with("BNPM1 ") && !lite { fail BadMeta { what: "not a bnpm cache file" } }
+    let rest = head[6..].clone()
+    let sp = rest.find(" ") ?? rest.len()
+    let ts = std.num.parse_i64(rest[0..sp].clone()) ?? fail BadMeta { what: "bad cache time" }
+    let etag = if sp < rest.len() { rest[sp + 1..].clone() } else { "" }
     let name = next_line(bytes, mut at)?
     let nt = num(next_line(bytes, mut at)?)?
     let tags: Vec<Dep> = []
@@ -311,5 +340,5 @@ pub fn decode_cache(move bytes: Vec<u8>, blob_path: str) -> (i64, Packument) fai
         let v = try { bnpm.semver.Version.parse_fast(text)? } catch { bnpm.semver.BadSemver { .. } => fail BadMeta { what: "bad cached version" } }
         versions.push(VersionAt { v, text, start, len })
     }
-    (ts, Packument { name, blob_path: blob_path.clone(), tags, versions })
+    (ts, Packument { name, blob_path: blob_path.clone(), tags, versions, lite, etag })
 }

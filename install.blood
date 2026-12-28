@@ -36,6 +36,8 @@ pub struct Config {
     pub unlocked: Vec<str> = []
     /// The lockfile matches package.json, so resolution needs no network.
     pub lock_fresh: bool = false
+    /// Resolve from `/<name>/latest` documents when they satisfy the range.
+    pub lite_first: bool = true
 }
 
 pub struct Stats {
@@ -51,6 +53,9 @@ pub struct Stats {
     /// Timeline, ms since the engine started.
     pub first_meta_at: i64 = 0
     pub resolved_at: i64 = 0
+    pub lite_requests: u64 = 0
+    pub lite_misses: u64 = 0
+    pub revalidated: u64 = 0
     pub done_at: i64 = 0
 }
 
@@ -71,6 +76,10 @@ priv struct LibcCheck {
 }
 
 priv struct MetaJob {
+    /// The body is a `/<name>/latest` document, not a full packument.
+    lite: bool = false
+    /// The response's ETag, kept for revalidation.
+    etag: str = ""
     name: str
     /// Empty when the job should try the on-disk cache.
     body: Vec<u8>
@@ -81,6 +90,8 @@ priv struct MetaResult {
     pack: Option<bnpm.meta.Packument>
     from_cache: bool
     err: str
+    /// The cached copy is older than 5 minutes: revalidate it with its ETag.
+    stale: bool = false
 }
 
 priv struct TarJob {
@@ -200,6 +211,13 @@ priv struct Engine {
     /// Packuments fetched this run (indices into `packs`), cached after resolution.
     fresh_packs: Vec<u64> = []
     tar_submitted: u64 = 0
+    /// latest-document requests in flight, and names whose full packument is needed
+    req_lite: Set<u64> = []
+    need_full: Set<str> = []
+    /// stale cached packuments being revalidated
+    stale_packs: Map<str, bnpm.meta.Packument> = []
+    /// ranges guessed while revalidating a stale tree
+    guessed: Map<str, Vec<str>> = []
     errors: Vec<str> = []
     warnings: Vec<str> = []
     stats: Stats = Stats {}
@@ -222,7 +240,8 @@ priv fn meta_work(j: MetaJob, cfg: Config, now_ms: i64) -> MetaResult needs { st
     if !j.body.is_empty() {
         return try {
             // parse only: the cache is written after resolution, off the critical path
-            let p = bnpm.meta.parse_packument(j.body.clone())?
+            let p = if j.lite { bnpm.meta.lite_packument(j.body.clone(), j.name)? } else { bnpm.meta.parse_packument(j.body.clone())? }
+            p.etag = j.etag.clone()
             MetaResult { name: j.name.clone(), pack: .Some(p), from_cache: false, err: "" }
         } catch {
             bnpm.meta.BadMeta { what } => MetaResult { name: j.name.clone(), pack: .None, from_cache: false, err: what }
@@ -232,21 +251,45 @@ priv fn meta_work(j: MetaJob, cfg: Config, now_ms: i64) -> MetaResult needs { st
     let mp = meta_path(cfg, j.name)
     let bytes = try { std.sys.Fs.read(mp)? } catch { std.sys.IoError { .. } => return miss }
     let (ts, p) = try { bnpm.meta.decode_cache(move bytes, "$mp.blob")? } catch { bnpm.meta.BadMeta { .. } => return miss }
-    if !cfg.prefer_offline && now_ms - ts > 300_000 { return miss }
+    if !cfg.prefer_offline && now_ms - ts > 300_000 {
+        return MetaResult { name: j.name.clone(), pack: .Some(p), from_cache: true, err: "", stale: true }
+    }
     MetaResult { name: j.name.clone(), pack: .Some(p), from_cache: true, err: "" }
 }
 
 /// Writes this run's fetched packuments to the metadata cache: blob first, then the index
 /// that points into it. Runs after resolution, in parallel, while downloads finish.
+/// Requests metadata for `name`: the tiny `/<name>/latest` document first, unless a range
+/// already showed that the full version list is needed.
+priv fn fetch_meta(mut e: Engine, name: str) needs { bnpm.sys.Native } {
+    if e.cfg.lite_first && !e.need_full.contains(name) {
+        let id = submit(mut e, "${packument_url(e.cfg, name)}/latest", 2)
+        e.req_meta.insert(id, name.clone())
+        let _ = e.req_lite.insert(id)
+        e.stats.lite_requests += 1
+        return
+    }
+    let id = submit(mut e, packument_url(e.cfg, name), 0)
+    e.req_meta.insert(id, name.clone())
+}
+
 priv fn persist_meta(e: Engine) needs { std.tasks.Tasks, std.sys.Fs, bnpm.sys.Native } {
     if e.fresh_packs.is_empty() { return }
+    // only each name's final packument: a full one supersedes a latest-only one
+    let fresh: Set<u64> = []
+    for i in e.fresh_packs { let _ = fresh.insert(i) }
+    let finals: Vec<u64> = []
+    for i in e.pack_index.values_view() {
+        if fresh.contains(i) { finals.push(i) }
+    }
     let cfg = e.cfg.clone()
     let now_ms = e.now_ms
     let packs = e.packs.clone()
-    let _ = std.tasks.par_map_dynamic(e.fresh_packs.clone(), 8) { i =>
+    let _ = std.tasks.par_map_dynamic(finals, 8) { i =>
         let p = packs[i]
         let mp = meta_path(cfg, p.name)
-        let ok = try { std.sys.Fs.write_atomic("$mp.blob", p.blob)?; true } catch { std.sys.IoError { .. } => false }
+        // a revalidated cache entry keeps its blob; only the index (timestamp) is rewritten
+        let ok = p.blob.is_empty() || (try { std.sys.Fs.write_atomic("$mp.blob", p.blob)?; true } catch { std.sys.IoError { .. } => false })
         if ok { let _ = try { std.sys.Fs.write_atomic(mp, bnpm.meta.encode_cache(p, now_ms))? } catch { std.sys.IoError { .. } => () } }
         0u64
     }
@@ -258,6 +301,24 @@ priv fn run_meta_jobs(mut e: Engine) needs { std.tasks.Tasks, std.sys.Fs, bnpm.s
     let now_ms = e.now_ms
     let results = std.tasks.par_map_dynamic(jobs, 1) { j => meta_work(j, cfg, now_ms) }
     for r in move results {
+        if r.stale {
+            // Too old to trust as is: ask the registry whether it changed. A 304 reuses it.
+            if r.pack is .Some(old) {
+                let url = if old.lite { "${packument_url(e.cfg, r.name)}/latest" } else { packument_url(e.cfg, r.name) }
+                let kind: u32 = if old.lite { 2 } else { 0 }
+                let id = e.next_id
+                e.next_id += 1
+                let _ = bnpm.sys.Native.net_submit_job(id, url, kind, old.etag)
+                e.req_meta.insert(id, r.name.clone())
+                if old.lite { let _ = e.req_lite.insert(id) }
+                e.stale_packs.insert(r.name.clone(), old.clone())
+                // 304s are tiny but slow (they reach the registry's origin), so revalidate the
+                // whole stale tree in parallel: guess each package's dependencies from the old
+                // copy and start their revalidations now instead of level by level.
+                prefetch_from(mut e, r.name, old)
+            }
+            continue
+        }
         if r.pack is .Some(p) {
             if r.from_cache { e.stats.meta_cache_hits += 1 } else {
                 e.stats.packuments += 1
@@ -265,10 +326,36 @@ priv fn run_meta_jobs(mut e: Engine) needs { std.tasks.Tasks, std.sys.Fs, bnpm.s
             }
             add_pack(mut e, r.name, p.clone())
         } else if r.from_cache {
-            let id = submit(mut e, packument_url(e.cfg, r.name), 0)
-            e.req_meta.insert(id, r.name.clone())
+            fetch_meta(mut e, r.name)
         } else {
             e.errors.push("${r.name}: ${r.err}")
+        }
+    }
+}
+
+priv fn guess(mut e: Engine, name: str, range: str) needs { std.sys.Fs, bnpm.sys.Native } {
+    let list = e.guessed.remove(name) ?? []
+    if !list.contains(range) { list.push(range.clone()) }
+    e.guessed.insert(name.clone(), move list)
+    request_pack(mut e, name)
+}
+
+/// Uses a stale cached packument to guess which versions resolution will pick and requests
+/// their dependencies' metadata right away. Only guesses: resolution uses revalidated data.
+priv fn prefetch_from(mut e: Engine, name: str, old: bnpm.meta.Packument) needs { std.sys.Fs, bnpm.sys.Native } {
+    let specs: Vec<str> = []
+    if e.waiting.get_view(name) is .Some(ws) { for w in ws { specs.push(w.spec.clone()) } }
+    if e.guessed.get_view(name) is .Some(gs) { for g in gs { specs.push(g.clone()) } }
+    for spec in specs {
+        let .Some(vi) = old.pick(spec) else { continue }
+        let m = try { old.manifest(vi)? } catch { bnpm.meta.BadMeta { .. } => continue }
+        for d in m.deps {
+            let (real, range) = split_alias(d.name, d.spec)
+            guess(mut e, real, range)
+        }
+        for d in m.optional_deps {
+            let (real, range) = split_alias(d.name, d.spec)
+            guess(mut e, real, range)
         }
     }
 }
@@ -445,6 +532,16 @@ priv fn process_want(mut e: Engine, w0: Want) needs { std.sys.Fs, bnpm.sys.Nativ
         request_pack(mut e, w.name)
         return
     }
+    if e.packs[pi].lite && e.packs[pi].pick(w.spec).is_none() {
+        let list = e.waiting.remove(w.name) ?? []
+        list.push(w.clone())
+        e.waiting.insert(w.name.clone(), move list)
+        if e.need_full.insert(w.name.clone()) {
+            e.stats.lite_misses += 1
+            fetch_meta(mut e, w.name)
+        }
+        return
+    }
     let .Some(vi) = e.packs[pi].pick(w.spec) else {
         if !w.optional { e.errors.push("no version of ${w.name} matches '${w.spec}'") }
         return
@@ -539,11 +636,28 @@ priv fn resolve_peers(mut e: Engine) -> bool {
     added
 }
 
-priv fn on_meta(mut e: Engine, id: u64, status: i64, move body: Vec<u8>) needs { std.sys.Fs, bnpm.sys.Native } {
+priv fn on_meta(mut e: Engine, id: u64, status: i64, move body: Vec<u8>, etag: str) needs { std.sys.Fs, bnpm.sys.Native } {
     let name = e.req_meta.remove(id) ?? return
     if e.stats.first_meta_at == 0 { e.stats.first_meta_at = bnpm.sys.Native.now_ms() - e.now_ms }
+    let lite = e.req_lite.remove(id)
+    if status == 304 {
+        if e.stale_packs.remove(name) is .Some(p) {
+            // unchanged: reuse the cached copy and refresh its timestamp
+            e.stats.revalidated += 1
+            e.fresh_packs.push(e.packs.len())
+            add_pack(mut e, name, p)
+            return
+        }
+    }
+    let _ = e.stale_packs.remove(name)
     if status == 200 && !body.is_empty() {
-        e.meta_jobs.push(MetaJob { name, body })
+        e.meta_jobs.push(MetaJob { name, body, lite, etag: etag.clone() })
+        return
+    }
+    if lite {
+        // no usable latest document (unusual): fall back to the full packument
+        let _ = e.need_full.insert(name.clone())
+        fetch_meta(mut e, name)
         return
     }
     let tries = (e.attempts.lookup(name) ?? 0) + 1
@@ -693,15 +807,18 @@ priv fn resolve(mut e: Engine, until_tarball: bool) needs { std.tasks.Tasks, std
 }
 
 priv fn drain(mut e: Engine, timeout_ms: i32) -> i32 needs { std.sys.Fs, bnpm.sys.Native } {
-    let out: Vec<u64> = [0, 0, 0]
-    let w = bnpm.sys.Native.net_wait(timeout_ms, mut out)
+    let out: Vec<u64> = [0, 0, 0, 0]
+    let w = bnpm.sys.Native.net_wait_kind(0, timeout_ms, mut out)
     if w != 1 { return w }
     let id = out[0]
     let status = out[1].to_i64()
+    let tag: Vec<u8> = Vec.filled(out[3], 0u8)
+    let _ = bnpm.sys.Native.net_payload(id, mut tag)
+    let etag = std.text.from_utf8_slice(tag) ?? ""
     let body: Vec<u8> = Vec.filled(out[2], 0u8)
     let _ = bnpm.sys.Native.net_take(id, mut body)
     if e.req_meta.contains(id) {
-        on_meta(mut e, id, status, move body)
+        on_meta(mut e, id, status, move body, etag)
     } else if e.req_libc.contains(id) {
         on_libc(mut e, id, status, body)
     }

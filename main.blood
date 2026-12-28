@@ -86,6 +86,18 @@ priv fn read_text(path: str) -> Option<str> needs { std.sys.Fs } {
     }
 }
 
+/// Everything that determines a resolution, hashed: package.json ranges (root and members),
+/// dev inclusion, overrides, registry, platform and bnpm's version.
+priv fn memo_key(specs: Vec<str>, p: bnpm.lock.Project, include_dev: bool) -> str needs { std.sys.Env, bnpm.sys.Native } {
+    let text = std.text.join(specs, "\n")
+    text.push("\ndev=${include_dev}\nregistry=${std.sys.Env.var("BNPM_REGISTRY") ?? "https://registry.npmjs.org"}")
+    text.push("\nplatform=${bnpm.install.host_os()}/${bnpm.install.host_cpu()}/${bnpm.install.host_libc()}\nbnpm=0.2.0")
+    for ov in p.overrides { text.push("\noverride ${ov.name} ${ov.spec}") }
+    let out: Vec<u8> = Vec.filled(64, 0u8)
+    let _ = bnpm.sys.Native.sha512(text, mut out)
+    std.enc.hex_str(out[0..16])
+}
+
 priv fn bytes_h(n: u64) -> str {
     if n >= 1_048_576 { "${n / 1_048_576}.${(n % 1_048_576) * 10 / 1_048_576} MB" } else { "${n / 1024} KB" }
 }
@@ -211,6 +223,20 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
     let specs = workspace_specs(project, ms, include_dev)
     let lock_path = "$root/bnpm-lock.json"
     let lock_text = read_text(lock_path) ?? ""
+    // Resolution memo: with no lockfile, reuse the resolution of these exact inputs when it is
+    // as fresh as cached metadata may be (5 minutes) - the same answer a resolution would give.
+    let memo_path = "${store_root()}/memo/${memo_key(specs, project, include_dev)}"
+    let from_memo = false
+    if lock_text.is_empty() && !o.update && !o.frozen && (std.sys.Env.var("BNPM_RESOLUTION_MEMO") ?? "1") != "0" {
+        if read_text(memo_path) is .Some(m) {
+            let nl = m.find("\n") ?? 0
+            let ts = std.num.parse_i64(m[0..nl].clone()) ?? 0
+            if nl > 0 && now() - ts < 300_000 {
+                lock_text = m[nl + 1..].clone()
+                from_memo = true
+            }
+        }
+    }
     let lockfile = if lock_text.is_empty() { bnpm.lock.Lockfile {} } else {
         try { bnpm.lock.read(lock_text)? } catch { bnpm.lock.LockError { what } => fail CliError { what } }
     }
@@ -231,6 +257,7 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
         overrides: project.overrides.clone(),
         unlocked: if o.update { if o.adds.is_empty() { ["*"] } else { o.adds.clone() } } else { [] },
         lock_fresh: fresh,
+        lite_first: (std.sys.Env.var("BNPM_LITE_METADATA") ?? "0") == "1",
     }
     let auth = std.sys.Env.var("NPM_TOKEN") ?? ""
     if bnpm.sys.Native.net_start(64, auth) != 0 { fail CliError { what: "cannot start the HTTP engine" } }
@@ -314,6 +341,10 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
         specs = workspace_specs(p2, ms, include_dev)
     }
     let new_lock = bnpm.lock.write(g, specs)
+    if !from_memo && !fresh && bumped.is_empty() {
+        let _ = try { std.sys.Fs.make_dir_all("${store_root()}/memo")? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.Fs.write_atomic(memo_path, "${now()}\n$new_lock")? } catch { std.sys.IoError { .. } => () }
+    }
     if new_lock != lock_text {
         let _ = try { std.sys.Fs.write_atomic(lock_path, new_lock)? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot write bnpm-lock.json" } }
     }
@@ -348,7 +379,7 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
     out.push("\n")
     if o.verbose {
         out.push("timing: prep ${t_resolve - t0}ms, resolve+fetch+unpack ${t_fetched - t_resolve}ms (network wait ${stats.wait_ms}ms, unpack ${stats.unpack_ms}ms, metadata parse ${stats.meta_ms}ms), link ${t_linked - t_fetched}ms\n")
-        out.push("timeline: first metadata at ${stats.first_meta_at}ms, resolved at ${stats.resolved_at}ms, all tarballs in at ${stats.done_at}ms\n")
+        out.push("timeline: first metadata at ${stats.first_meta_at}ms, resolved at ${stats.resolved_at}ms, all tarballs in at ${stats.done_at}ms; latest-first ${stats.lite_requests} requests, ${stats.lite_misses} needed the full packument; ${stats.revalidated} revalidated (304)\n")
     }
     out.push("Done in ${now() - t0}ms\n")
     std.sys.Stdio.write_out(out) ?? ()

@@ -17,6 +17,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <time.h>
@@ -96,8 +97,9 @@ typedef struct Req {
     CURL *easy;
     char *buf;
     size_t len, cap;
-    char *payload;         // opaque job description handed back with the completion
-    size_t payload_len;
+    char *payload;         // tarballs: opaque job description handed back with the completion;
+    size_t payload_len;    // metadata: the ETag to revalidate, replaced by the response's ETag
+    char etag[256];
     struct Req *next;
 } Req;
 
@@ -140,6 +142,23 @@ static struct {
     int http1;
 } G = { .mu = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER };
 
+// Captures the ETag of metadata responses so the cache can revalidate with If-None-Match.
+static size_t on_header(char *data, size_t sz, size_t nm, void *ud) {
+    Req *r = (Req *)ud;
+    size_t n = sz * nm;
+    if (n > 5 && strncasecmp(data, "etag:", 5) == 0) {
+        size_t i = 5;
+        while (i < n && (data[i] == ' ' || data[i] == '\t')) i++;
+        size_t j = n;
+        while (j > i && (data[j - 1] == '\r' || data[j - 1] == '\n' || data[j - 1] == ' ')) j--;
+        if (j > i && j - i < sizeof r->etag) {
+            memcpy(r->etag, data + i, j - i);
+            r->etag[j - i] = 0;
+        }
+    }
+    return n;
+}
+
 static size_t on_body(char *data, size_t sz, size_t nm, void *ud) {
     Req *r = (Req *)ud;
     size_t n = sz * nm;
@@ -181,8 +200,17 @@ static void push_done(Req *r, int64_t status) {
     d->status = status;
     d->buf = r->buf;
     d->len = r->len;
-    d->payload = r->payload;
-    d->payload_len = r->payload_len;
+    if (r->kind != 1) {
+        free(r->payload);
+        r->payload = NULL;
+        size_t el = strlen(r->etag);
+        d->payload = el ? malloc(el) : NULL;
+        if (el) memcpy(d->payload, r->etag, el);
+        d->payload_len = el;
+    } else {
+        d->payload = r->payload;
+        d->payload_len = r->payload_len;
+    }
     r->buf = NULL;
     r->payload = NULL;
     int c = CLS(r->kind);
@@ -352,6 +380,10 @@ static int32_t submit_job(uint64_t id, const uint8_t *url, size_t url_len, uint3
     curl_easy_setopt(e, CURLOPT_PRIVATE, r);
     curl_easy_setopt(e, CURLOPT_WRITEFUNCTION, on_body);
     curl_easy_setopt(e, CURLOPT_WRITEDATA, r);
+    if ((kind & 0xff) != 1) {
+        curl_easy_setopt(e, CURLOPT_HEADERFUNCTION, on_header);
+        curl_easy_setopt(e, CURLOPT_HEADERDATA, r);
+    }
     // HTTP/2 multiplexing (few TLS handshakes) for everything; a retry never reuses a
     // connection, so one stalled connection can't hold a download hostage. BNPM_HTTP1=1
     // switches to HTTP/1.1 over many connections.
@@ -385,6 +417,11 @@ static int32_t submit_job(uint64_t id, const uint8_t *url, size_t url_len, uint3
         h = curl_slist_append(h, "Accept: application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8, */*");
     }
     if (G.auth[0]) h = curl_slist_append(h, G.auth);
+    if ((kind & 0xff) != 1 && payload_len > 0 && payload_len < 240) {
+        char inm[300];
+        snprintf(inm, sizeof inm, "If-None-Match: %.*s", (int)payload_len, (const char *)payload);
+        h = curl_slist_append(h, inm);
+    }
     if (h) curl_easy_setopt(e, CURLOPT_HTTPHEADER, h); // slist leaked per request: tiny, bounded by request count
     pthread_mutex_lock(&G.mu);
     r->next = NULL;
