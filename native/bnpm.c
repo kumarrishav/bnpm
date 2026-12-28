@@ -296,9 +296,10 @@ int32_t bn_net_submit(uint64_t id, const uint8_t *url, size_t url_len, uint32_t 
     curl_easy_setopt(e, CURLOPT_PRIVATE, r);
     curl_easy_setopt(e, CURLOPT_WRITEFUNCTION, on_body);
     curl_easy_setopt(e, CURLOPT_WRITEDATA, r);
-    // Tarballs: HTTP/1.1 over many connections, so one stalled connection holds up one
-    // download, not every stream multiplexed on it. Metadata: HTTP/2 (small, latency-bound).
-    int h1 = G.http1 || kind == 1 || kind >= 0x100;
+    // HTTP/2 multiplexing (few TLS handshakes) for everything; a retry never reuses a
+    // connection, so one stalled connection can't hold a download hostage. BNPM_HTTP1=1
+    // switches to HTTP/1.1 over many connections.
+    int h1 = G.http1;
     curl_easy_setopt(e, CURLOPT_HTTP_VERSION, h1 ? (long)CURL_HTTP_VERSION_1_1 : (long)CURL_HTTP_VERSION_2TLS);
     if (kind & 0x100) { // retry: never reuse a connection that may be the stalled one
         curl_easy_setopt(e, CURLOPT_FRESH_CONNECT, 1L);
