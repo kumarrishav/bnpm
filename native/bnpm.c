@@ -274,7 +274,19 @@ static void *engine(void *arg) {
 }
 
 static pthread_mutex_t start_mu = PTHREAD_MUTEX_INITIALIZER;
+
 static int engine_start(void);
+
+#if defined(__linux__) && defined(__GLIBC__)
+#include <malloc.h>
+// glibc hands large blocks back to the kernel on free, so every tarball-sized buffer is
+// faulted in (and zeroed by the kernel) again. Keep freed memory for reuse instead.
+__attribute__((constructor)) static void bn_tune_malloc(void) {
+    mallopt(M_MMAP_THRESHOLD, 64 << 20);
+    mallopt(M_TRIM_THRESHOLD, 256 << 20);
+    mallopt(M_TOP_PAD, 16 << 20);
+}
+#endif
 
 // Per-registry credentials from .npmrc: the token goes only to URLs under its prefix.
 #define MAX_AUTH 32
@@ -420,6 +432,7 @@ static int32_t submit_job(uint64_t id, const uint8_t *url, size_t url_len, uint3
         curl_easy_setopt(e, CURLOPT_FRESH_CONNECT, 1L);
         curl_easy_setopt(e, CURLOPT_FORBID_REUSE, 1L);
     }
+    int front = (kind & 0x200) != 0; // large tarball: start it before the queued small ones
     kind &= 0xff;
     r->kind = kind;
     curl_easy_setopt(e, CURLOPT_PIPEWAIT, h1 ? 0L : 1L);
@@ -437,6 +450,8 @@ static int32_t submit_job(uint64_t id, const uint8_t *url, size_t url_len, uint3
     curl_easy_setopt(e, CURLOPT_LOW_SPEED_LIMIT, 1L);
     curl_easy_setopt(e, CURLOPT_LOW_SPEED_TIME, 10L);
     curl_easy_setopt(e, CURLOPT_TCP_NODELAY, 1L);
+    // Big receive buffer: fewer, larger reads and write callbacks for multi-MB tarballs.
+    curl_easy_setopt(e, CURLOPT_BUFFERSIZE, 524288L);
     struct curl_slist *h = NULL;
     if (kind == 2) curl_easy_setopt(e, CURLOPT_ACCEPT_ENCODING, ""); // full version document
     if (kind == 0) {
@@ -454,7 +469,11 @@ static int32_t submit_job(uint64_t id, const uint8_t *url, size_t url_len, uint3
     if (h) curl_easy_setopt(e, CURLOPT_HTTPHEADER, h); // slist leaked per request: tiny, bounded by request count
     pthread_mutex_lock(&G.mu);
     r->next = NULL;
-    if (kind == 1) {
+    if (kind == 1 && front) {
+        r->next = G.tar_head;
+        G.tar_head = r;
+        if (!G.tar_tail) G.tar_tail = r;
+    } else if (kind == 1) {
         if (G.tar_tail) G.tar_tail->next = r; else G.tar_head = r;
         G.tar_tail = r;
     } else {
@@ -521,7 +540,7 @@ int32_t bn_net_payload(uint64_t id, uint8_t *dst, size_t dst_len) {
     return rc;
 }
 
-// Copies the body of completion `id` into dst (must be exactly len bytes) and frees it.
+// Copies the body of completion `id` into dst (at least len bytes; callers reuse buffers) and frees it.
 int32_t bn_net_take(uint64_t id, uint8_t *dst, size_t dst_len) {
     pthread_mutex_lock(&G.mu);
     Done **pp = &G.taken;
@@ -534,7 +553,7 @@ int32_t bn_net_take(uint64_t id, uint8_t *dst, size_t dst_len) {
     if (!d) return -1;
     if (freed_slot) curl_multi_wakeup(G.multi);
     int32_t rc = 0;
-    if (dst_len != d->len) rc = -2;
+    if (dst_len < d->len) rc = -2;
     else if (d->len) memcpy(dst, d->buf, d->len);
     free(d->buf);
     free(d->payload);
@@ -1078,4 +1097,39 @@ int64_t bn_inflate_all(const uint8_t *in, size_t in_len, uint8_t *out, size_t ou
     enum libdeflate_result r = libdeflate_gzip_decompress_ex(tl_dec, in, in_len, out, out_len, &in_used, &out_got);
     if (r != LIBDEFLATE_SUCCESS || in_used != in_len) return -1; // multi-member or bad: stream instead
     return (int64_t)out_got;
+}
+
+// Giant packages (hundreds of MB unpacked): inflate whole into a per-thread buffer that is
+// reused across packages and backed by transparent huge pages, so it costs a few hundred page
+// faults instead of tens of thousands, with no zero-fill. Blood copies it out in chunks.
+#include <sys/mman.h>
+static __thread uint8_t *tl_big;
+static __thread size_t tl_big_cap, tl_big_len;
+
+int64_t bn_big_inflate(const uint8_t *in, size_t in_len, uint64_t want) {
+    if (want == 0 || want > ((uint64_t)1 << 32)) return -1;
+    if (tl_big_cap < want) {
+        if (tl_big) munmap(tl_big, tl_big_cap);
+        size_t cap = (want + (2u << 20) - 1) & ~(size_t)((2u << 20) - 1);
+        void *p = mmap(NULL, cap, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (p == MAP_FAILED) { tl_big = NULL; tl_big_cap = 0; return -1; }
+#ifdef MADV_HUGEPAGE
+        madvise(p, cap, MADV_HUGEPAGE);
+#endif
+        tl_big = p;
+        tl_big_cap = cap;
+    }
+    if (!tl_dec && !(tl_dec = libdeflate_alloc_decompressor())) return -1;
+    size_t used = 0, got = 0;
+    if (libdeflate_gzip_decompress_ex(tl_dec, in, in_len, tl_big, want, &used, &got) != LIBDEFLATE_SUCCESS || used != in_len || got != want) return -1;
+    tl_big_len = got;
+    return (int64_t)got;
+}
+
+// Copies bytes [at, at+len(out)) of the last bn_big_inflate output into out. Returns bytes copied.
+int64_t bn_big_read(uint64_t at, uint8_t *out, size_t out_len) {
+    if (!tl_big || at >= tl_big_len) return 0;
+    size_t n = tl_big_len - at < out_len ? tl_big_len - at : out_len;
+    memcpy(out, tl_big + at, n);
+    return (int64_t)n;
 }

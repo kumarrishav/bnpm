@@ -23,6 +23,8 @@ pub struct Node {
     /// Optional package for another platform: kept in the graph and lockfile, never
     /// downloaded or linked here.
     pub skip: bool = false
+    /// Unpacked size from the registry; large tarballs are downloaded first.
+    pub size: u64 = 0
 }
 
 /// `libc` for a native package: the manifest's field when present, else what its name says
@@ -432,6 +434,9 @@ priv fn attach(mut e: Engine, parent: str, alias: str, key: str) {
     e.g.nodes[pi].deps.push(bnpm.meta.Dep { name: alias.clone(), spec: key.clone() })
 }
 
+/// Unpacked size above which a tarball jumps the download queue.
+priv const BIG_TARBALL: u64 = 8_388_608
+
 priv fn want_tarball(mut e: Engine, i: u64) needs { bnpm.sys.Native } {
     if e.g.nodes[i].skip { return }
     let key = e.g.nodes[i].key.clone()
@@ -454,7 +459,10 @@ priv fn want_tarball(mut e: Engine, i: u64) needs { bnpm.sys.Native } {
     let id = e.next_id
     e.next_id += 1
     e.tar_submitted += 1
-    let rc = bnpm.sys.Native.net_submit_job(id, job.url, 1, encode_job(job))
+    // Big packages go to the front of the download queue so their transfer overlaps all the
+    // small ones instead of finishing alone at the end.
+    let kind: u32 = if e.g.nodes[i].size >= BIG_TARBALL { 513 } else { 1 }
+    let rc = bnpm.sys.Native.net_submit_job(id, job.url, kind, encode_job(job))
     if rc != 0 { e.errors.push("cannot request ${job.url} (rc $rc)") }
 }
 
@@ -615,6 +623,7 @@ priv fn process_want(mut e: Engine, w0: Want) needs { std.sys.Fs, bnpm.sys.Nativ
         os: m.os.clone(),
         cpu: m.cpu.clone(),
         libc,
+        size: m.size,
     }
     let i = e.g.add(move n)
     attach(mut e, w.parent, w.alias, key)
@@ -761,6 +770,9 @@ priv fn build_plan(e: Engine) -> Plan needs { bnpm.sys.Native } {
 priv fn extract_worker(store: str, plan: Plan) -> Vec<Outcome> needs { std.sys.Fs, bnpm.sys.Native } {
     let outs: Vec<Outcome> = []
     let meta: Vec<u64> = [0, 0, 0, 0]
+    // Reused across packages: they only grow, so the steady state allocates nothing.
+    let body_buf: Vec<u8> = []
+    let scratch = bnpm.store.Scratch {}
     loop {
         let w = bnpm.sys.Native.net_wait_kind(1, 500, mut meta)
         if w == 2 { break }
@@ -769,8 +781,10 @@ priv fn extract_worker(store: str, plan: Plan) -> Vec<Outcome> needs { std.sys.F
         let status = meta[1].to_i64()
         let payload: Vec<u8> = Vec.filled(meta[3], 0u8)
         let _ = bnpm.sys.Native.net_payload(id, mut payload)
-        let body: Vec<u8> = Vec.filled(meta[2], 0u8)
-        let _ = bnpm.sys.Native.net_take(id, mut body)
+        let blen = meta[2]
+        bnpm.store.ensure_len(mut body_buf, blen)
+        let _ = bnpm.sys.Native.net_take(id, mut body_buf)
+        let body = body_buf[0..blen]
         let .Some(j) = decode_job(payload) else {
             outs.push(Outcome { node: 0, status: 0, downloaded: 0, unpacked: 0, err: "internal: unreadable download job" })
             continue
@@ -789,7 +803,7 @@ priv fn extract_worker(store: str, plan: Plan) -> Vec<Outcome> needs { std.sys.F
         }
         let n = try {
             let integ = bnpm.store.Integrity.parse(j.integrity)?
-            bnpm.store.add_tarball(store, j.store_key, integ, body, j.bins)?
+            bnpm.store.add_tarball(store, j.store_key, integ, body, j.bins, mut scratch)?
         } catch {
             bnpm.store.StoreError { what } => {
                 outs.push(Outcome { node: j.node, status: 200, downloaded: body.len(), unpacked: 0, err: "${j.key}: $what" })

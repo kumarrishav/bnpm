@@ -22,6 +22,8 @@ pub struct Manifest {
     pub cpu: Vec<str> = []
     pub libc: Vec<str> = []
     pub has_install_script: bool = false
+    /// `dist.unpackedSize` when the registry gives it (0 otherwise).
+    pub size: u64 = 0
 }
 
 pub struct VersionAt {
@@ -169,6 +171,7 @@ pub fn decode_manifest(c: std.json.Cursor, fallback_name: str) -> Manifest fails
         } else if f.key_eq("dist") && v.kind()? == .Object {
             m.tarball = v.str_or("tarball", "")?
             m.integrity = v.str_or("integrity", "")?
+            m.size = v.u64_or("unpackedSize", 0)?
             if m.integrity.is_empty() {
                 let sha = v.str_or("shasum", "")?
                 if !sha.is_empty() { m.integrity = "sha1hex-$sha" }

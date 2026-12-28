@@ -157,6 +157,7 @@ pub fn write(g: bnpm.install.Graph, specs: Vec<str>) -> str {
         put_str(mut out, n.tarball)
         out.push(",\n      \"integrity\": ")
         put_str(mut out, n.integrity)
+        if n.size > 0 { out.push(",\n      \"size\": ${n.size}") }
         if !n.deps.is_empty() {
             out.push(",\n      \"dependencies\": ")
             put_map(mut out, "      ", n.deps)
@@ -208,6 +209,7 @@ pub fn read(text: str) -> Lockfile fails { LockError } {
                         tarball: v.str_or("resolved", "")?,
                         integrity: v.str_or("integrity", "")?,
                         optional: v.bool_or("optional", false)?,
+                        size: v.u64_or("size", 0)?,
                         has_install_script: v.bool_or("hasInstallScript", false)?,
                         peers_done: true,
                     }

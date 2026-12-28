@@ -11,11 +11,12 @@ test "perf: unpack the mid project's tarballs" {
         let root = t.path()
         let t0 = bnpm.sys.Native.now_ms()
         let total: u64 = 0
+        let scratch = Scratch {}
         for k in 0..bodies.len() {
             let d: Vec<u8> = Vec.filled(64, 0u8)
             let _ = bnpm.sys.Native.sha512(bodies[k], mut d)
             let integ = Integrity { algo: "sha512", digest: d }
-            total += add_tarball(root, "p$k-${integ.key()}", integ, bodies[k], []) ?? 0
+            total += add_tarball(root, "p$k-${integ.key()}", integ, bodies[k], [], mut scratch) ?? 0
         }
         let t1 = bnpm.sys.Native.now_ms()
         std.sys.Stdio.eprintln("PERF unpack: ${bodies.len()} tarballs, ${total / 1048576} MB out, ${t1 - t0} ms single thread")
