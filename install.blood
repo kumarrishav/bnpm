@@ -30,6 +30,10 @@ pub struct Config {
     pub global: bool = false
     /// Packages allowed to run lifecycle scripts; any of them in the graph keeps the project local.
     pub trusted: Vec<str> = []
+    /// `overrides` / `resolutions` / `pnpm.overrides`: name -> spec, applied everywhere.
+    pub overrides: Vec<bnpm.meta.Dep> = []
+    /// Direct dependencies resolved fresh instead of from the lockfile (`update`; "*" = all).
+    pub unlocked: Vec<str> = []
 }
 
 pub struct Stats {
@@ -81,11 +85,28 @@ priv struct TarJob {
     bins: Vec<str>
 }
 
+/// A workspace member: its path relative to the root and its alias -> key edges.
+pub struct Importer {
+    pub path: str
+    pub deps: Vec<bnpm.meta.Dep> = []
+}
+
+/// One root dependency of a workspace member.
+pub struct MemberWant {
+    pub path: str
+    pub dep: bnpm.meta.Dep
+    pub optional: bool = false
+}
+
+priv const IMPORTER: str = "@importer:"
+
 pub struct Graph {
     pub nodes: Vec<Node> = []
     pub index: Map<str, u64> = []
     /// root alias -> key
     pub root_deps: Vec<bnpm.meta.Dep> = []
+    /// workspace members (empty outside a workspace)
+    pub importers: Vec<Importer> = []
 }
 
 pub fn Graph.find(g: Graph, key: str) -> Option<u64> { g.index.lookup(key) }
@@ -243,6 +264,20 @@ priv fn request_pack(mut e: Engine, name: str) needs { std.sys.Fs, bnpm.sys.Nati
 }
 
 priv fn attach(mut e: Engine, parent: str, alias: str, key: str) {
+    if parent.starts_with(IMPORTER) {
+        let path = parent[IMPORTER.len()..].clone()
+        for k in 0..e.g.importers.len() {
+            if e.g.importers[k].path == path {
+                for d in e.g.importers[k].deps {
+                    if d.name == alias { return }
+                }
+                e.g.importers[k].deps.push(bnpm.meta.Dep { name: alias.clone(), spec: key.clone() })
+                return
+            }
+        }
+        e.g.importers.push(Importer { path, deps: [bnpm.meta.Dep { name: alias.clone(), spec: key.clone() }] })
+        return
+    }
     if parent.is_empty() {
         for d in e.g.root_deps {
             if d.name == alias { return }
@@ -316,13 +351,22 @@ priv fn unsupported(spec: str) -> bool {
     spec.starts_with("git") || spec.starts_with("http:") || spec.starts_with("https:") || spec.starts_with("file:") || spec.starts_with("link:") || spec.starts_with("workspace:") || spec.contains("/") && !spec.starts_with("npm:")
 }
 
-priv fn process_want(mut e: Engine, w: Want) needs { std.sys.Fs, bnpm.sys.Native } {
+priv fn process_want(mut e: Engine, w0: Want) needs { std.sys.Fs, bnpm.sys.Native } {
+    let w = w0.clone()
+    for ov in e.cfg.overrides {
+        if ov.name == w.name && !ov.spec.starts_with("$") {
+            let (real, spec) = split_alias(w.name, ov.spec)
+            w.name = real
+            w.spec = spec
+        }
+    }
     if unsupported(w.spec) {
         if w.optional { return }
         e.errors.push("${w.alias}@${w.spec}: only registry specs are supported in this version")
         return
     }
-    if locked_choice(e, w.name, w.spec) is .Some(key) {
+    let unlocked = (w.parent.is_empty() || w.parent.starts_with(IMPORTER)) && (e.cfg.unlocked.contains("*") || e.cfg.unlocked.contains(w.alias))
+    if unlocked { } else if locked_choice(e, w.name, w.spec) is .Some(key) {
         if adopt_locked(mut e, key) {
             attach(mut e, w.parent, w.alias, key)
             return
@@ -691,7 +735,7 @@ priv fn drain(mut e: Engine, timeout_ms: i32) -> i32 needs { std.sys.Fs, bnpm.sy
 
 /// Resolves `wants` (root deps) against the lockfile and registry, then makes sure every
 /// package is unpacked in the store.
-pub fn run(cfg: Config, wants: Vec<bnpm.meta.Dep>, wants_optional: Vec<bnpm.meta.Dep>, move lock: Graph) -> (Graph, Stats, Vec<str>) needs { std.tasks.Tasks, std.sys.Fs, bnpm.sys.Native } fails { InstallError } {
+pub fn run(cfg: Config, wants: Vec<bnpm.meta.Dep>, wants_optional: Vec<bnpm.meta.Dep>, members: Vec<MemberWant>, move lock: Graph) -> (Graph, Stats, Vec<str>) needs { std.tasks.Tasks, std.sys.Fs, bnpm.sys.Native } fails { InstallError } {
     let e = Engine { cfg: cfg.clone(), g: Graph {}, lock }
     e.now_ms = bnpm.sys.Native.now_ms()
     let _ = try { std.sys.Fs.make_dir_all("${cfg.store}/meta")? } catch { std.sys.IoError { .. } => () }
@@ -705,6 +749,10 @@ pub fn run(cfg: Config, wants: Vec<bnpm.meta.Dep>, wants_optional: Vec<bnpm.meta
     for d in wants_optional {
         let (real, spec) = split_alias(d.name, d.spec)
         e.work.push(Want { parent: "", alias: d.name.clone(), name: real, spec, optional: true })
+    }
+    for m in members {
+        let (real, spec) = split_alias(m.dep.name, m.dep.spec)
+        e.work.push(Want { parent: "$IMPORTER${m.path}", alias: m.dep.name.clone(), name: real, spec, optional: m.optional })
     }
     // Phase 1: resolve. Unpack opportunistically while metadata round-trips are in flight.
     loop {

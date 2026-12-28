@@ -11,6 +11,10 @@ pub struct Project {
     /// `pnpm.onlyBuiltDependencies`).
     pub trusted: Vec<str> = []
     pub scripts: Vec<bnpm.meta.Dep> = []
+    pub overrides: Vec<bnpm.meta.Dep> = []
+    /// `workspaces` globs (array form or `{ packages: [...] }`).
+    pub workspaces: Vec<str> = []
+    pub bins: Vec<bnpm.meta.Dep> = []
 }
 
 pub struct LockError { pub what: str }
@@ -45,8 +49,17 @@ pub fn read_project(text: str) -> Project fails { LockError } {
             else if f.key_eq("optionalDependencies") { str_map(f.value, mut p.optional_deps)? }
             else if f.key_eq("trustedDependencies") { str_list(f.value, mut p.trusted)? }
             else if f.key_eq("scripts") { str_map(f.value, mut p.scripts)? }
+            else if f.key_eq("overrides") || f.key_eq("resolutions") { str_map(f.value, mut p.overrides)? }
+            else if f.key_eq("workspaces") {
+                if f.value.kind()? == .Array { str_list(f.value, mut p.workspaces)? }
+                else if f.value.kind()? == .Object {
+                    if f.value.opt_field("packages")? is .Some(w) { str_list(w, mut p.workspaces)? }
+                }
+            }
+            else if f.key_eq("bin") && f.value.kind()? == .Object { str_map(f.value, mut p.bins)? }
             else if f.key_eq("pnpm") && f.value.kind()? == .Object {
                 if f.value.opt_field("onlyBuiltDependencies")? is .Some(b) { str_list(b, mut p.trusted)? }
+                if f.value.opt_field("overrides")? is .Some(ov) { str_map(ov, mut p.overrides)? }
             }
         }
         p
@@ -104,6 +117,19 @@ pub fn write(g: bnpm.install.Graph, specs: Vec<str>) -> str {
     }
     out.push("\n  ],\n  \"importers\": ")
     put_map(mut out, "  ", g.root_deps)
+    if !g.importers.is_empty() {
+        let ims = g.importers.clone()
+        ims.sort_by { a, b => a.path.cmp(b.path) }
+        out.push(",\n  \"workspaces\": {")
+        for k in 0..ims.len() {
+            if k > 0 { out.push(",") }
+            out.push("\n    ")
+            put_str(mut out, ims[k].path)
+            out.push(": ")
+            put_map(mut out, "    ", ims[k].deps)
+        }
+        out.push("\n  }")
+    }
     out.push(",\n  \"packages\": {")
     let order: Vec<u64> = []
     for i in 0..g.nodes.len() { order.push(i) }
@@ -151,6 +177,13 @@ pub fn read(text: str) -> Lockfile fails { LockError } {
                 str_list(f.value, mut lf.specs)?
             } else if f.key_eq("importers") {
                 str_map(f.value, mut lf.graph.root_deps)?
+            } else if f.key_eq("workspaces") {
+                let ws = f.value
+                while ws.next_field()? is .Some(wf) {
+                    let im = bnpm.install.Importer { path: std.json.key_str(wf.key_raw)? }
+                    str_map(wf.value, mut im.deps)?
+                    lf.graph.importers.push(im)
+                }
             } else if f.key_eq("packages") {
                 let ps = f.value
                 while ps.next_field()? is .Some(pf) {

@@ -1,0 +1,525 @@
+/// bnpm's command surface (pnpm / bun equivalents in brackets):
+///   install | i | ci, add, remove | rm, update | up [--latest]   dependency management
+///   run [pnpm run / bun run], exec [pnpm exec], dlx | x | bnpx   [pnpm dlx / bunx]
+///   outdated, why, list | ls [--depth N], init                   inspection and setup
+///   store path | prune, cache clean, version, help              maintenance
+namespace bnpm
+
+priv const HELP: str = """
+    bnpm, a fast Node.js package manager written in Blood
+
+    Install and manage dependencies
+      bnpm install | i            install everything in package.json (alias: bnpm ci --frozen-lockfile)
+      bnpm add <pkg>[@range] [-D] add a dependency (devDependency with -D)
+      bnpm remove | rm <pkg>...   remove dependencies
+      bnpm update | up [pkg]...   re-resolve within ranges; --latest moves to the latest version
+      bnpm outdated               show direct dependencies with newer versions
+      bnpm why <pkg>              show why a package is installed
+      bnpm list | ls [--depth N]  list installed dependencies
+
+    Run code
+      bnpm run <script> [args]    run a package.json script (also: bnpm <script>)
+      bnpm exec <cmd> [args]      run a binary from node_modules/.bin
+      bnpm dlx | x <pkg> [args]   run a package's binary without adding it (like npx / bunx)
+
+    Project and store
+      bnpm init                   create a package.json
+      bnpm store path | prune     show the store, or clean temporary leftovers
+      bnpm cache clean            drop cached registry metadata
+
+    Flags: --frozen-lockfile --prod --prefer-offline --ignore-scripts --no-optional
+           --no-global-store -v (timings) --silent
+    """
+
+// ------------------------------------------------------------------ package.json helpers
+
+priv fn is_dep_section(line: str) -> bool {
+    let t = line.trim()
+    (t.starts_with("\"dependencies\"") || t.starts_with("\"devDependencies\"") || t.starts_with("\"optionalDependencies\"") || t.starts_with("\"peerDependencies\"")) && t.ends_with("{")
+}
+
+priv fn manifest_has(text: str, name: str) -> bool {
+    let key = "\"$name\""
+    let inside = false
+    for line in text.split("\n") {
+        if is_dep_section(line) { inside = true; continue }
+        if inside && line.trim().starts_with("}") { inside = false; continue }
+        if inside && line.trim().starts_with(key) { return true }
+    }
+    false
+}
+
+/// Drops `"name": ...` from every dependency section, fixing the trailing comma.
+priv fn remove_from_manifest(text: str, name: str) -> str {
+    let key = "\"$name\""
+    let out: Vec<str> = []
+    let inside = false
+    for line in text.split("\n") {
+        if is_dep_section(line) {
+            inside = true
+            out.push(line.clone())
+            continue
+        }
+        if inside && line.trim().starts_with("}") {
+            inside = false
+            // the removed entry may have been the last one: drop the dangling comma
+            let last = out.len() - 1
+            let prev = out[last].trim_end().clone()
+            if prev.ends_with(",") { out[last] = prev[0..prev.len() - 1].clone() }
+            out.push(line.clone())
+            continue
+        }
+        if inside && line.trim().starts_with(key) { continue }
+        out.push(line.clone())
+    }
+    std.text.join(out, "\n")
+}
+
+/// Replaces the spec of `name` in whichever dependency section holds it.
+priv fn set_spec_anywhere(text: str, name: str, spec: str) -> str {
+    let key = "\"$name\""
+    let out: Vec<str> = []
+    let inside = false
+    for line in text.split("\n") {
+        if is_dep_section(line) { inside = true }
+        else if inside && line.trim().starts_with("}") { inside = false }
+        else if inside && line.trim().starts_with(key) {
+            let indent = line[0..(line.find("\"") ?? 0)].clone()
+            let comma = if line.trim_end().ends_with(",") { "," } else { "" }
+            out.push("$indent\"$name\": \"$spec\"$comma")
+            continue
+        }
+        out.push(line.clone())
+    }
+    std.text.join(out, "\n")
+}
+
+priv fn with_spec(p: bnpm.lock.Project, name: str, spec: str) -> bnpm.lock.Project {
+    let q = p.clone()
+    for d in mut q.deps { if d.name == name { d.spec = spec.clone() } }
+    for d in mut q.dev_deps { if d.name == name { d.spec = spec.clone() } }
+    for d in mut q.optional_deps { if d.name == name { d.spec = spec.clone() } }
+    q
+}
+
+priv fn is_local(spec: str) -> bool {
+    (spec.starts_with("link:") || spec.starts_with("file:")) && !spec.ends_with(".tgz") && !spec.ends_with(".tar.gz")
+}
+
+priv fn local_target(root: str, spec: str) -> str {
+    let colon = spec.find(":") ?? 0
+    let p = spec[colon + 1..].clone()
+    if p.starts_with("/") { std.path.normalize(p) } else { std.path.normalize(std.path.join(root, p)) }
+}
+
+/// `link:` / `file:` directory dependencies: a symlink to the folder, as pnpm does for `link:`.
+priv fn link_locals(root: str, locals: Vec<bnpm.meta.Dep>) needs { std.sys.Fs, bnpm.sys.Native } fails { CliError } {
+    for d in locals {
+        let target = local_target(root, d.spec)
+        if bnpm.sys.Native.kind(target) != 1 { fail CliError { what: "${d.name}: ${d.spec} is not a directory" } }
+        let link = "$root/node_modules/${d.name}"
+        if d.name.starts_with("@") {
+            let slash = d.name.find("/") ?? 0
+            let _ = bnpm.sys.Native.mkdir("$root/node_modules/${d.name[0..slash]}")
+        }
+        if bnpm.sys.Native.kind(link) != 0 {
+            let _ = try { std.sys.Fs.remove_tree(link)? } catch { std.sys.IoError { .. } => () }
+        }
+        if bnpm.sys.Native.symlink(target, link) != 0 { fail CliError { what: "cannot link ${d.name}" } }
+    }
+}
+
+// ------------------------------------------------------------------ workspaces
+
+priv struct Member {
+    path: str
+    project: bnpm.lock.Project
+}
+
+/// `pnpm-workspace.yaml`'s `packages:` list (the subset of YAML that file uses).
+priv fn yaml_packages(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let inside = false
+    for line in text.split("\n") {
+        let t = line.trim()
+        if t.starts_with("packages:") { inside = true; continue }
+        if inside {
+            if t.starts_with("-") {
+                let v = t[1..].trim().clone()
+                out.push(v.replace("'", "").replace("\"", ""))
+            } else if !t.is_empty() && !t.starts_with("#") {
+                inside = false
+            }
+        }
+    }
+    out
+}
+
+/// Workspace members from package.json `workspaces` or pnpm-workspace.yaml. Globs: `dir/*`,
+/// `dir/**` (one level) and plain paths; `!` patterns are skipped.
+priv fn members(root: str, p: bnpm.lock.Project) -> Vec<Member> needs { std.sys.Fs, bnpm.sys.Native } {
+    let pats = p.workspaces.clone()
+    if read_text("$root/pnpm-workspace.yaml") is .Some(y) {
+        for x in yaml_packages(y) { pats.push(x.clone()) }
+    }
+    let out: Vec<Member> = []
+    let seen: Set<str> = []
+    for pat in pats {
+        if pat.starts_with("!") || pat.is_empty() { continue }
+        let dirs: Vec<str> = []
+        if pat.ends_with("/*") || pat.ends_with("/**") {
+            let base = pat[0..(pat.find("/*") ?? pat.len())].clone()
+            let ents = try { std.sys.Fs.list("$root/$base")? } catch { std.sys.IoError { .. } => [] }
+            for e in ents {
+                if !e.name.starts_with(".") && e.name != "node_modules" { dirs.push("$base/${e.name}") }
+            }
+        } else {
+            dirs.push(if pat.starts_with("./") { pat[2..].clone() } else { pat.clone() })
+        }
+        for d in dirs {
+            if d == "." || !seen.insert(d.clone()) { continue }
+            let text = read_text("$root/$d/package.json") ?? continue
+            let mp = try { bnpm.lock.read_project(text)? } catch { bnpm.lock.LockError { .. } => continue }
+            out.push(Member { path: d.clone(), project: mp.clone() })
+        }
+    }
+    out
+}
+
+/// Lockfile spec lines for the root and every member, so editing any package.json
+/// invalidates the lockfile.
+priv fn workspace_specs(p: bnpm.lock.Project, ms: Vec<Member>, include_dev: bool) -> Vec<str> {
+    let lines = bnpm.lock.spec_lines(p, include_dev)
+    for m in ms {
+        for l in bnpm.lock.spec_lines(m.project, include_dev) { lines.push("ws ${m.path} $l") }
+    }
+    lines.sort()
+    lines
+}
+
+/// Whether a member's dependency is satisfied by a sibling member (workspace: protocol, or a
+/// plain dependency on a member's name, as bun does).
+priv fn member_target(root: str, ms: Vec<Member>, d: bnpm.meta.Dep) -> Option<str> {
+    for m in ms {
+        if m.project.name == d.name && (d.spec.starts_with("workspace:") || !is_local(d.spec)) {
+            return .Some("link:$root/${m.path}")
+        }
+    }
+    .None
+}
+
+priv fn shq(s: str) -> str {
+    let out = "'"
+    for i in 0..s.len() {
+        if s.byte(i) == '\'' { out.push("'\\''") } else { out.push(s[i..i + 1].clone()) }
+    }
+    out.push("'")
+    out
+}
+
+priv fn project_root(o: Opts) -> str needs { std.sys.Fs } fails { CliError } {
+    try { std.sys.Fs.resolve(o.dir)? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot resolve ${o.dir}" } }
+}
+
+priv fn load_project(root: str) -> bnpm.lock.Project needs { std.sys.Fs } fails { CliError } {
+    let text = read_text("$root/package.json") ?? fail CliError { what: "no package.json in $root (run `bnpm init`)" }
+    try { bnpm.lock.read_project(text)? } catch { bnpm.lock.LockError { what } => fail CliError { what } }
+}
+
+priv fn load_lock(root: str) -> bnpm.install.Graph needs { std.sys.Fs } fails { CliError } {
+    let text = read_text("$root/bnpm-lock.json") ?? fail CliError { what: "no bnpm-lock.json: run `bnpm install` first" }
+    try { bnpm.lock.read(text)?.graph } catch { bnpm.lock.LockError { what } => fail CliError { what } }
+}
+
+priv fn rc_u8(rc: i32) -> u8 { if rc < 0 { 1 } else if rc > 255 { 255 } else { rc.to_u8() } }
+
+// ------------------------------------------------------------------ run / exec / dlx
+
+priv fn cmd_run(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Stdio, bnpm.sys.Native } fails { CliError } {
+    let root = project_root(o)?
+    let p = load_project(root)?
+    if o.rest.is_empty() {
+        let out = "Scripts in ${p.name}:\n"
+        for s in p.scripts { out.push("  ${s.name}\n    ${s.spec}\n") }
+        std.sys.Stdio.write_out(out) ?? ()
+        return 0
+    }
+    let name = o.rest[0].clone()
+    let args = ""
+    for i in 1..o.rest.len() { args.push(" ${shq(o.rest[i])}") }
+    let main = ""
+    let found = false
+    for s in p.scripts {
+        if s.name == name {
+            main = s.spec.clone()
+            found = true
+        }
+    }
+    if !found { fail CliError { what: "missing script: $name" } }
+    let path = "$root/node_modules/.bin"
+    for s in p.scripts {
+        if s.name == "pre$name" {
+            let rc = bnpm.sys.Native.run(root, s.spec, path)
+            if rc != 0 { return rc_u8(rc) }
+        }
+    }
+    let rc = bnpm.sys.Native.run(root, "$main$args", path)
+    if rc != 0 { return rc_u8(rc) }
+    for s in p.scripts {
+        if s.name == "post$name" {
+            let r2 = bnpm.sys.Native.run(root, s.spec, path)
+            if r2 != 0 { return rc_u8(r2) }
+        }
+    }
+    0
+}
+
+priv fn cmd_exec(o: Opts) -> u8 needs { std.sys.Fs, bnpm.sys.Native } fails { CliError } {
+    if o.rest.is_empty() { fail CliError { what: "usage: bnpm exec <command> [args...]" } }
+    let root = project_root(o)?
+    let cmd = ""
+    for a in o.rest {
+        if !cmd.is_empty() { cmd.push(" ") }
+        cmd.push(shq(a))
+    }
+    rc_u8(bnpm.sys.Native.run(root, cmd, "$root/node_modules/.bin"))
+}
+
+/// Installs the package into its own cache folder (reused next time) and runs its binary.
+priv fn cmd_dlx(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, bnpm.sys.Native } fails { CliError } {
+    if o.rest.is_empty() { fail CliError { what: "usage: bnpm dlx <package>[@range] [args...]" } }
+    let (name, range) = split_add(o.rest[0])
+    let dir = "${store_root()}/dlx/${bnpm.install.escape_name(name)}@${range.replace("/", "_")}"
+    let _ = try { std.sys.Fs.make_dir_all(dir)? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot create $dir" } }
+    if bnpm.sys.Native.kind("$dir/package.json") != 2 {
+        let pj = "{\n  \"name\": \"bnpm-dlx\",\n  \"private\": true,\n  \"dependencies\": {\n    \"$name\": \"$range\"\n  }\n}\n"
+        let _ = try { std.sys.Fs.write_atomic("$dir/package.json", pj)? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot write $dir/package.json" } }
+    }
+    let io = Opts { cmd: "install", dir: dir.clone(), quiet: true, prefer_offline: o.prefer_offline }
+    if !up_to_date(io) { let _ = install(io)? }
+    // pick the binary: the only one, else the one named like the package
+    let pkg_json = read_text("$dir/node_modules/$name/package.json") ?? fail CliError { what: "$name did not install" }
+    let m = try { bnpm.meta.decode_manifest(std.json.Cursor.new(pkg_json), name)? } catch { std.json.Bad { .. } => fail CliError { what: "bad package.json in $name" } }
+    if m.bins.is_empty() { fail CliError { what: "$name has no binaries to run" } }
+    let short = if name.starts_with("@") { name[(name.find("/") ?? 0) + 1..].clone() } else { name.clone() }
+    let bin = m.bins[0].name.clone()
+    for b in m.bins {
+        if b.name == short { bin = b.name.clone() }
+    }
+    let cwd = try { std.sys.Fs.resolve(".")? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot resolve the working directory" } }
+    let cmd = shq("$dir/node_modules/.bin/$bin")
+    for i in 1..o.rest.len() { cmd.push(" ${shq(o.rest[i])}") }
+    rc_u8(bnpm.sys.Native.run(cwd, cmd, "$dir/node_modules/.bin"))
+}
+
+// ------------------------------------------------------------------ inspection
+
+priv fn cmd_list(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { CliError } {
+    let root = project_root(o)?
+    let p = load_project(root)?
+    let g = load_lock(root)?
+    let out = "${p.name} $root\n"
+    let roots = g.root_deps.clone()
+    roots.sort_by { a, b => a.name.cmp(b.name) }
+    let dev: Set<str> = []
+    for d in p.dev_deps { let _ = dev.insert(d.name.clone()) }
+    for d in roots {
+        let .Some(i) = g.find(d.spec) else { continue }
+        let tag = if dev.contains(d.name) { " (dev)" } else { "" }
+        out.push("${d.name} ${g.nodes[i].version}$tag\n")
+        if o.depth >= 1 {
+            for c in g.nodes[i].deps {
+                if g.find(c.spec) is .Some(j) { out.push("  ${c.name} ${g.nodes[j].version}\n") }
+            }
+        }
+    }
+    for d in p.deps { if is_local(d.spec) { out.push("${d.name} ${d.spec}\n") } }
+    std.sys.Stdio.write_out(out) ?? ()
+    0
+}
+
+priv fn cmd_why(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { CliError } {
+    if o.adds.is_empty() { fail CliError { what: "usage: bnpm why <package>" } }
+    let root = project_root(o)?
+    let g = load_lock(root)?
+    let target = o.adds[0].clone()
+    let out = ""
+    let shown: u64 = 0
+    // breadth-first from each direct dependency, so the shortest chains print first
+    let queue: Vec<(u64, str)> = []
+    let seen: Set<u64> = []
+    for d in g.root_deps {
+        if g.find(d.spec) is .Some(i) { queue.push((i, d.spec.clone())) }
+    }
+    let head: u64 = 0
+    while head < queue.len() && shown < 20 {
+        let (i, path) = queue[head].clone()
+        head += 1
+        if g.nodes[i].name == target {
+            out.push("$path\n")
+            shown += 1
+            continue
+        }
+        if !seen.insert(i) { continue }
+        for c in g.nodes[i].deps {
+            if g.find(c.spec) is .Some(j) { queue.push((j, "$path > ${c.spec}")) }
+        }
+    }
+    if shown == 0 {
+        std.sys.Stdio.write_out("$target is not installed in this project\n") ?? ()
+        return 1
+    }
+    std.sys.Stdio.write_out(out) ?? ()
+    0
+}
+
+priv fn cmd_outdated(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, bnpm.sys.Native } fails { CliError } {
+    let root = project_root(o)?
+    let p = load_project(root)?
+    let g = load_lock(root)?
+    let registry = std.sys.Env.var("BNPM_REGISTRY") ?? "https://registry.npmjs.org"
+    let _ = bnpm.sys.Native.net_start(16, std.sys.Env.var("NPM_TOKEN") ?? "")
+    let deps: Vec<(bnpm.meta.Dep, bool)> = []
+    for d in p.deps { if !is_local(d.spec) && !d.spec.starts_with("npm:") { deps.push((d.clone(), false)) } }
+    for d in p.dev_deps { if !is_local(d.spec) && !d.spec.starts_with("npm:") { deps.push((d.clone(), true)) } }
+    for i in 0..deps.len() {
+        let _ = bnpm.sys.Native.net_submit(i + 1, "$registry/${bnpm.install.escape_name(deps[i].0.name)}", 0)
+    }
+    let packs: Map<u64, bnpm.meta.Packument> = []
+    let got: u64 = 0
+    let out_ids: Vec<u64> = [0, 0, 0]
+    while got < deps.len() {
+        let w = bnpm.sys.Native.net_wait(1000, mut out_ids)
+        if w == 2 { break }
+        if w != 1 { continue }
+        got += 1
+        let body: Vec<u8> = Vec.filled(out_ids[2], 0u8)
+        let _ = bnpm.sys.Native.net_take(out_ids[0], mut body)
+        if out_ids[1] == 200 {
+            if (try { Option.Some(bnpm.meta.parse_packument(move body)?) } catch { bnpm.meta.BadMeta { .. } => Option<bnpm.meta.Packument>.None }) is .Some(pk) {
+                packs.insert(out_ids[0], pk)
+            }
+        }
+    }
+    let rows = ""
+    let any = false
+    for i in 0..deps.len() {
+        let (d, dev) = deps[i].clone()
+        let .Some(pk) = packs.get_view(i + 1) else { continue }
+        let current = ""
+        for r in g.root_deps {
+            if r.name == d.name {
+                if g.find(r.spec) is .Some(j) { current = g.nodes[j].version.clone() }
+            }
+        }
+        let wanted = if pk.pick(d.spec) is .Some(k) { pk.versions[k].text.clone() } else { "-" }
+        let latest = "-"
+        for t in pk.tags { if t.name == "latest" { latest = t.spec.clone() } }
+        if current != latest {
+            any = true
+            let tag = if dev { " (dev)" } else { "" }
+            rows.push("${d.name}$tag  current ${if current.is_empty() { "-" } else { current }}  wanted $wanted  latest $latest\n")
+        }
+    }
+    if !any {
+        std.sys.Stdio.write_out("All direct dependencies are at their latest version.\n") ?? ()
+        return 0
+    }
+    std.sys.Stdio.write_out(rows) ?? ()
+    1
+}
+
+// ------------------------------------------------------------------ setup and maintenance
+
+priv fn cmd_init(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Stdio, bnpm.sys.Native } fails { CliError } {
+    let root = project_root(o)?
+    if bnpm.sys.Native.kind("$root/package.json") != 0 { fail CliError { what: "package.json already exists" } }
+    let slash = root.len()
+    while slash > 0 && root.byte(slash - 1) != '/' { slash -= 1 }
+    let name = root[slash..].lower()
+    let pj = "{\n  \"name\": \"$name\",\n  \"version\": \"1.0.0\",\n  \"private\": true,\n  \"scripts\": {\n    \"test\": \"echo \\\"Error: no test specified\\\" && exit 1\"\n  },\n  \"dependencies\": {}\n}\n"
+    let _ = try { std.sys.Fs.write_atomic("$root/package.json", pj)? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot write package.json" } }
+    std.sys.Stdio.write_out("Created package.json for $name\n") ?? ()
+    0
+}
+
+priv fn cmd_store(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { CliError } {
+    let store = store_root()
+    let sub = if o.adds.is_empty() { "path" } else { o.adds[0].clone() }
+    if sub == "path" {
+        std.sys.Stdio.write_out("$store\n") ?? ()
+        return 0
+    }
+    if sub != "prune" { fail CliError { what: "usage: bnpm store path | prune" } }
+    // interrupted installs leave staging folders behind; finished entries are shared and kept
+    let removed: u64 = 0
+    let _ = try { std.sys.Fs.remove_tree("$store/tmp")? } catch { std.sys.IoError { .. } => () }
+    let ents = try { std.sys.Fs.list("$store/gvs")? } catch { std.sys.IoError { .. } => [] }
+    for e in ents {
+        if e.name.starts_with(".tmp-") {
+            let _ = try { std.sys.Fs.remove_tree("$store/gvs/${e.name}")? } catch { std.sys.IoError { .. } => () }
+            removed += 1
+        }
+    }
+    std.sys.Stdio.write_out("Removed $removed staging folders from $store\n") ?? ()
+    0
+}
+
+priv fn cmd_cache(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { CliError } {
+    let sub = if o.adds.is_empty() { "" } else { o.adds[0].clone() }
+    if sub != "clean" { fail CliError { what: "usage: bnpm cache clean" } }
+    let meta = "${store_root()}/meta"
+    let _ = try { std.sys.Fs.remove_tree(meta)? } catch { std.sys.IoError { .. } => () }
+    std.sys.Stdio.write_out("Removed cached registry metadata ($meta)\n") ?? ()
+    0
+}
+
+/// Commands that install packages and so need the worker pool.
+priv fn needs_pool(cmd: str) -> bool {
+    cmd == "install" || cmd == "add" || cmd == "remove" || cmd == "update" || cmd == "dlx"
+}
+
+priv fn dispatch_install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, bnpm.sys.Native } fails { CliError } {
+    let c = o.cmd
+    if c == "add" && o.adds.is_empty() { fail CliError { what: "usage: bnpm add <pkg>[@range] [-D]" } }
+    if c == "remove" {
+        if o.adds.is_empty() { fail CliError { what: "usage: bnpm remove <pkg>..." } }
+        return install(Opts { removes: o.adds.clone(), adds: [], ..o.clone() })?
+    }
+    if c == "update" { return install(Opts { update: true, ..o.clone() })? }
+    if c == "dlx" { return cmd_dlx(o)? }
+    install(o)?
+}
+
+priv fn dispatch(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, bnpm.sys.Native } fails { CliError } {
+    let c = o.cmd
+    if c == "run" { return cmd_run(o)? }
+    if c == "exec" { return cmd_exec(o)? }
+    if c == "list" { return cmd_list(o)? }
+    if c == "why" { return cmd_why(o)? }
+    if c == "outdated" { return cmd_outdated(o)? }
+    if c == "init" { return cmd_init(o)? }
+    if c == "store" { return cmd_store(o)? }
+    if c == "cache" { return cmd_cache(o)? }
+    if c == "version" {
+        std.sys.Stdio.write_out("bnpm 0.2.0 (blood)\n") ?? ()
+        return 0
+    }
+    if c == "help" {
+        std.sys.Stdio.write_out(HELP) ?? ()
+        return 0
+    }
+    // like pnpm and bun: an unknown command that names a script runs it
+    let root = project_root(o)?
+    if read_text("$root/package.json") is .Some(_) {
+        let p = load_project(root)?
+        for s in p.scripts {
+            if s.name == c {
+                let rest: Vec<str> = [c.clone()]
+                for a in o.adds { rest.push(a.clone()) }
+                return cmd_run(Opts { rest, ..o.clone() })?
+            }
+        }
+    }
+    fail CliError { what: "unknown command '$c' (bnpm help lists commands)" }
+}

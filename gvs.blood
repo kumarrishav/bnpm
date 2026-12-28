@@ -185,11 +185,25 @@ pub fn ensure(store: str, g: bnpm.install.Graph) -> GlobalLink needs { std.tasks
     }
     let _ = try { std.sys.Fs.make_dir_all("$store/gvs")? } catch { std.sys.IoError { .. } => fail bnpm.link.LinkError { what: "cannot create $store/gvs" } }
     let built: u64 = 0
-    let r1 = std.tasks.par_map_dynamic(first, 4) { i => build_entry(store, g, hashes, i, true) }
-    for r in move r1 {
-        let (b, err) = r
-        if !err.is_empty() { fail bnpm.link.LinkError { what: err } }
-        built += b
+    // Usually every entry exists already (warm installs, or the pipeline built them while
+    // unpacking): one lstat each, and no worker threads are started at all.
+    let missing: Vec<u64> = []
+    for i in first {
+        if bnpm.sys.Native.kind(entry_dir(store, g.nodes[i].key, hashes[i])) != 1 { missing.push(i) }
+    }
+    if missing.len() <= 8 {
+        for i in missing {
+            let (b, err) = build_entry(store, g, hashes, i, true)
+            if !err.is_empty() { fail bnpm.link.LinkError { what: err } }
+            built += b
+        }
+    } else {
+        let r1 = std.tasks.par_map_dynamic(missing, 4) { i => build_entry(store, g, hashes, i, true) }
+        for r in move r1 {
+            let (b, err) = r
+            if !err.is_empty() { fail bnpm.link.LinkError { what: err } }
+            built += b
+        }
     }
     for i in later {
         let (b, err) = build_entry(store, g, hashes, i, false)
