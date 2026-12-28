@@ -118,10 +118,9 @@ priv fn link_locals(root: str, locals: Vec<bnpm.meta.Dep>) needs { std.sys.Fs, b
         let target = local_target(root, d.spec)
         if bnpm.sys.Native.kind(target) != 1 { fail CliError { what: "${d.name}: ${d.spec} is not a directory" } }
         let link = "$root/node_modules/${d.name}"
-        if d.name.starts_with("@") {
-            let slash = d.name.find("/") ?? 0
-            let _ = bnpm.sys.Native.mkdir("$root/node_modules/${d.name[0..slash]}")
-        }
+        // a member with no registry dependencies has no node_modules yet
+        let parent = if d.name.starts_with("@") { "$root/node_modules/${d.name[0..(d.name.find("/") ?? 0)]}" } else { "$root/node_modules" }
+        let _ = try { std.sys.Fs.make_dir_all(parent)? } catch { std.sys.IoError { .. } => () }
         if bnpm.sys.Native.kind(link) != 0 {
             let _ = try { std.sys.Fs.remove_tree(link)? } catch { std.sys.IoError { .. } => () }
         }
@@ -232,6 +231,166 @@ priv fn load_lock(root: str) -> bnpm.install.Graph needs { std.sys.Fs } fails { 
 }
 
 priv fn rc_u8(rc: i32) -> u8 { if rc < 0 { 1 } else if rc > 255 { 255 } else { rc.to_u8() } }
+
+// ------------------------------------------------------------------ workspaces: -r / --filter
+
+/// Whether `name` matches a pattern with `*` wildcards.
+pub fn glob_match(pat: str, name: str) -> bool {
+    if !pat.contains("*") { return pat == name }
+    let parts = pat.split("*")
+    let at: u64 = 0
+    for k in 0..parts.len() {
+        let part = parts[k]
+        if part.is_empty() { continue }
+        if k == 0 {
+            if !name.starts_with(part) { return false }
+            at = part.len()
+            continue
+        }
+        let rest = name[at..].clone()
+        let .Some(p) = (try { Option.Some(rest.find(part)?) } catch { std.NotFound { .. } => Option<u64>.None }) else { return false }
+        at += p + part.len()
+    }
+    let last = parts[parts.len() - 1]
+    last.is_empty() || name.ends_with(last)
+}
+
+/// Members in dependency order (a member's workspace dependencies first).
+priv fn topo_members(ms: Vec<Member>) -> Vec<Member> {
+    let out: Vec<Member> = []
+    let done: Set<str> = []
+    let left = ms.len()
+    let guard: u64 = 0
+    while out.len() < ms.len() && guard <= ms.len() {
+        guard += 1
+        for m in ms {
+            if done.contains(m.path) { continue }
+            let ready = true
+            for d in ws_deps(ms, m) {
+                if !done.contains(d) && d != m.path { ready = false }
+            }
+            if ready || guard == ms.len() {
+                let _ = done.insert(m.path.clone())
+                out.push(m.clone())
+            }
+        }
+    }
+    let _ = left
+    out
+}
+
+/// Paths of the members `m` depends on.
+priv fn ws_deps(ms: Vec<Member>, m: Member) -> Vec<str> {
+    let out: Vec<str> = []
+    let all: Vec<bnpm.meta.Dep> = []
+    for d in m.project.deps { all.push(d.clone()) }
+    for d in m.project.dev_deps { all.push(d.clone()) }
+    for d in m.project.optional_deps { all.push(d.clone()) }
+    for d in all {
+        for x in ms {
+            if x.project.name == d.name && x.path != m.path { out.push(x.path.clone()) }
+        }
+    }
+    out
+}
+
+/// pnpm-style selectors: name or glob (`@scope/*`), path (`./packages/*`), `name...` (with its
+/// dependencies), `...name` (with its dependents), `!sel` (exclude).
+priv fn select_members(ms: Vec<Member>, filters: Vec<str>) -> Vec<Member> {
+    if filters.is_empty() { return ms.clone() }
+    let picked: Set<str> = []
+    let excluded: Set<str> = []
+    for f0 in filters {
+        let neg = f0.starts_with("!")
+        let f = if neg { f0[1..].clone() } else { f0.clone() }
+        let with_deps = f.ends_with("...")
+        let with_dependents = f.starts_with("...")
+        let core = f.clone()
+        if with_deps { core = core[0..core.len() - 3].clone() }
+        if with_dependents { core = core[3..].clone() }
+        let seeds: Vec<str> = []
+        for m in ms {
+            let by_path = core.starts_with("./") || core.starts_with("../") || core.starts_with("{")
+            let pat = core.replace("{", "").replace("}", "")
+            let hit = if by_path { glob_match(if pat.starts_with("./") { pat[2..].clone() } else { pat.clone() }, m.path) } else { glob_match(pat, m.project.name) }
+            if hit { seeds.push(m.path.clone()) }
+        }
+        let sel: Set<str> = []
+        for s in seeds { let _ = sel.insert(s.clone()) }
+        if with_deps {
+            // transitive workspace dependencies
+            let changed = true
+            while changed {
+                changed = false
+                for m in ms {
+                    if sel.contains(m.path) {
+                        for d in ws_deps(ms, m) { if sel.insert(d.clone()) { changed = true } }
+                    }
+                }
+            }
+        }
+        if with_dependents {
+            let changed = true
+            while changed {
+                changed = false
+                for m in ms {
+                    if sel.contains(m.path) { continue }
+                    for d in ws_deps(ms, m) {
+                        if sel.contains(d) && sel.insert(m.path.clone()) { changed = true }
+                    }
+                }
+            }
+        }
+        for m in ms {
+            if !sel.contains(m.path) { continue }
+            if neg { let _ = excluded.insert(m.path.clone()) } else { let _ = picked.insert(m.path.clone()) }
+        }
+    }
+    let only_negative = true
+    for f in filters { if !f.starts_with("!") { only_negative = false } }
+    let out: Vec<Member> = []
+    for m in ms {
+        if (only_negative || picked.contains(m.path)) && !excluded.contains(m.path) { out.push(m.clone()) }
+    }
+    out
+}
+
+/// `bnpm -r <cmd>` / `bnpm --filter <sel> <cmd>`: the command in each selected member, in
+/// dependency order. `run` skips members without the script (like pnpm).
+priv fn cmd_recursive(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, bnpm.sys.Native } fails { CliError } {
+    let root = project_root(o)?
+    let p = load_project(root)?
+    let ms = topo_members(select_members(members(root, p), o.filters))
+    if ms.is_empty() {
+        std.sys.Stdio.write_out("No workspace members selected.\n") ?? ()
+        return 0
+    }
+    let c = o.cmd
+    let script = if c == "run" { if o.rest.is_empty() { "" } else { o.rest[0].clone() } } else if c == "exec" { "" } else { c.clone() }
+    let ran: u64 = 0
+    for m in ms {
+        let dir = "$root/${m.path}"
+        if !script.is_empty() {
+            let has = false
+            for s in m.project.scripts { if s.name == script { has = true } }
+            if !has { continue }
+        }
+        if !o.quiet { std.sys.Stdio.write_out("\n> ${m.project.name} (${m.path}): ${if c == "exec" { "exec" } else { script }}\n") ?? () }
+        let sub = if c == "exec" { Opts { recursive: false, filters: [], dir, ..o.clone() } } else if c == "run" { Opts { recursive: false, filters: [], dir, ..o.clone() } } else {
+            let rest: Vec<str> = [c.clone()]
+            for a in o.adds { rest.push(a.clone()) }
+            Opts { cmd: "run", rest, recursive: false, filters: [], dir, ..o.clone() }
+        }
+        let rc = if c == "exec" { cmd_exec(sub)? } else { cmd_run(sub)? }
+        ran += 1
+        if rc != 0 {
+            std.sys.Stdio.write_err_bytes("bnpm: ${m.project.name} failed (exit $rc)\n") ?? ()
+            return rc
+        }
+    }
+    if ran == 0 && !script.is_empty() { std.sys.Stdio.write_out("No selected member has a \"$script\" script.\n") ?? () }
+    0
+}
 
 // ------------------------------------------------------------------ run / exec / dlx
 
@@ -493,6 +652,7 @@ priv fn dispatch_install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std
 
 priv fn dispatch(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, bnpm.sys.Native } fails { CliError } {
     let c = o.cmd
+    if o.recursive && c != "install" && c != "add" && c != "remove" && c != "update" { return cmd_recursive(o)? }
     if c == "run" { return cmd_run(o)? }
     if c == "exec" { return cmd_exec(o)? }
     if c == "list" { return cmd_list(o)? }

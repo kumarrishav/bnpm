@@ -20,6 +20,9 @@ priv struct Opts {
     latest: bool = false
     depth: u64 = 0
     quiet: bool = false
+    /// -r / --recursive: run in every workspace member (or those --filter selects).
+    recursive: bool = false
+    filters: Vec<str> = []
 }
 
 priv struct CliError { what: str }
@@ -56,6 +59,16 @@ priv fn parse_args(args: Vec<str>) -> Opts fails { CliError } {
             i += 1
         }
         else if a.starts_with("--depth=") { o.depth = std.num.parse_u64(a[8..].clone()) ?? 0 }
+        else if a == "-r" || a == "--recursive" { o.recursive = true }
+        else if (a == "--filter" || a == "-F") && i < args.len() {
+            o.filters.push(args[i].clone())
+            o.recursive = true
+            i += 1
+        }
+        else if a.starts_with("--filter=") {
+            o.filters.push(a[9..].clone())
+            o.recursive = true
+        }
         else if a.starts_with("-") { fail CliError { what: "unknown flag $a" } }
         else if first {
             o.cmd = if a == "i" { "install" } else if a == "rm" || a == "uninstall" || a == "un" { "remove" } else if a == "up" || a == "upgrade" { "update" } else if a == "ls" { "list" } else if a == "x" || a == "bnpx" { "dlx" } else { a.clone() }
