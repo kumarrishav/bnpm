@@ -47,11 +47,22 @@ pub struct Packument {
     pub lite: bool = false
     /// The registry's ETag for this document, for If-None-Match revalidation.
     pub etag: str = ""
+    /// One exact version's document (`/<name>/<version>`), fetched for an exact-version spec.
+    /// It says nothing about other versions or dist-tags, so it is never cached.
+    pub pinned: bool = false
 }
 
 /// A one-version packument from the registry's `/<name>/latest` document: a few KB instead of
 /// the full version list (often MBs). Resolving a range that `latest` satisfies gives the same
 /// answer as the full packument, since npm prefers `latest` whenever it satisfies.
+/// A packument holding only the version document fetched for an exact-version spec.
+pub fn pinned_packument(move body: Vec<u8>, name: str) -> Packument fails { BadMeta } {
+    let p = lite_packument(move body, name)?
+    p.tags = []
+    p.pinned = true
+    p
+}
+
 pub fn lite_packument(move body: Vec<u8>, name: str) -> Packument fails { BadMeta } {
     let ver = try { std.json.Cursor.new(body).str_or("version", "")? } catch { std.json.Bad { .. } => fail BadMeta { what: "malformed latest document for $name" } }
     let v = try { bnpm.semver.Version.parse_fast(ver)? } catch { bnpm.semver.BadSemver { .. } => fail BadMeta { what: "bad latest version for $name" } }

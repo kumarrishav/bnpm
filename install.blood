@@ -65,6 +65,8 @@ pub struct Config {
     pub lite_first: bool = true
     /// Registries and scopes from .npmrc.
     pub npmrc: bnpm.npmrc.NpmRc = bnpm.npmrc.NpmRc {}
+    /// Record a resolution timeline (BNPM_TRACE=1).
+    pub trace: bool = false
 }
 
 pub struct Stats {
@@ -77,11 +79,15 @@ pub struct Stats {
     pub unpack_ms: i64 = 0
     pub wait_ms: i64 = 0
     pub meta_ms: i64 = 0
+    /// BNPM_TRACE=1: per-event resolution timeline (ms since start).
+    pub trace: Vec<str> = []
+    pub tracing: bool = false
     /// Timeline, ms since the engine started.
     pub first_meta_at: i64 = 0
     pub resolved_at: i64 = 0
     pub lite_requests: u64 = 0
     pub lite_misses: u64 = 0
+    pub pinned_requests: u64 = 0
     pub revalidated: u64 = 0
     pub done_at: i64 = 0
 }
@@ -105,6 +111,8 @@ priv struct LibcCheck {
 priv struct MetaJob {
     /// The body is a `/<name>/latest` document, not a full packument.
     lite: bool = false
+    /// The body is a `/<name>/<version>` document for an exact-version spec.
+    pinned: bool = false
     /// The response's ETag, kept for revalidation.
     etag: str = ""
     name: str
@@ -240,6 +248,11 @@ priv struct Engine {
     tar_submitted: u64 = 0
     /// latest-document requests in flight, and names whose full packument is needed
     req_lite: Set<u64> = []
+    req_pinned: Set<u64> = []
+    /// name -> the exact version first asked for. Packages that depend on each other by exact
+    /// version (monorepo families like @typescript-eslint/*) then need a few-KB version
+    /// document instead of a multi-MB packument, on resolution's critical path.
+    exact: Map<str, str> = []
     need_full: Set<str> = []
     /// stale cached packuments being revalidated
     stale_packs: Map<str, bnpm.meta.Packument> = []
@@ -271,7 +284,7 @@ priv fn meta_work(j: MetaJob, cfg: Config, now_ms: i64) -> MetaResult needs { st
     if !j.body.is_empty() {
         return try {
             // parse only: the cache is written after resolution, off the critical path
-            let p = if j.lite { bnpm.meta.lite_packument(j.body.clone(), j.name)? } else { bnpm.meta.parse_packument(j.body)? }
+            let p = if j.pinned { bnpm.meta.pinned_packument(j.body.clone(), j.name)? } else if j.lite { bnpm.meta.lite_packument(j.body.clone(), j.name)? } else { bnpm.meta.parse_packument(j.body)? }
             p.etag = j.etag.clone()
             MetaResult { name: j.name.clone(), pack: .Some(p), from_cache: false, err: "" }
         } catch {
@@ -292,7 +305,26 @@ priv fn meta_work(j: MetaJob, cfg: Config, now_ms: i64) -> MetaResult needs { st
 /// that points into it. Runs after resolution, in parallel, while downloads finish.
 /// Requests metadata for `name`: the tiny `/<name>/latest` document first, unless a range
 /// already showed that the full version list is needed.
+/// A spec naming one exact version ("8.44.0"), not a range or tag.
+priv fn is_exact_version(spec: str) -> bool {
+    let t = spec.trim()
+    if t.is_empty() || !(t.byte(0) >= '0' && t.byte(0) <= '9') { return false }
+    for i in 0..t.len() {
+        let c = t.byte(i)
+        if c == ' ' || c == '|' || c == '<' || c == '>' || c == '^' || c == '~' || c == '*' || c == 'x' || c == 'X' { return false }
+    }
+    (try { let _ = bnpm.semver.Version.parse_fast(t)?; true } catch { bnpm.semver.BadSemver { .. } => false })
+}
+
 priv fn fetch_meta(mut e: Engine, name: str) needs { bnpm.sys.Native } {
+    if !e.need_full.contains(name) && e.exact.lookup(name) is .Some(ver) {
+        let id = submit(mut e, "${packument_url(e.cfg, name)}/$ver", 2)
+        e.req_meta.insert(id, name.clone())
+        let _ = e.req_lite.insert(id)
+        let _ = e.req_pinned.insert(id)
+        e.stats.pinned_requests += 1
+        return
+    }
     if e.cfg.lite_first && !e.need_full.contains(name) {
         let id = submit(mut e, "${packument_url(e.cfg, name)}/latest", 2)
         e.req_meta.insert(id, name.clone())
@@ -318,6 +350,7 @@ priv fn persist_meta(e: Engine) needs { std.tasks.Tasks, std.sys.Fs, bnpm.sys.Na
     let packs = e.packs.clone()
     let _ = std.tasks.par_map_dynamic(finals, 8) { i =>
         let p = packs[i]
+        if p.pinned { return 0u64 }
         let mp = meta_path(cfg, p.name)
         // a revalidated cache entry keeps its blob; only the index (timestamp) is rewritten
         let ok = p.blob.is_empty() || (try { std.sys.Fs.write_atomic("$mp.blob", p.blob)?; true } catch { std.sys.IoError { .. } => false })
@@ -570,6 +603,7 @@ priv fn process_want(mut e: Engine, w0: Want) needs { std.sys.Fs, bnpm.sys.Nativ
         }
     }
     let .Some(pi) = e.pack_index.lookup(w.name) else {
+        if !e.exact.contains(w.name) && is_exact_version(w.spec) { e.exact.insert(w.name.clone(), w.spec.trim().clone()) }
         let list = e.waiting.remove(w.name) ?? []
         list.push(w.clone())
         e.waiting.insert(w.name.clone(), move list)
@@ -681,6 +715,7 @@ priv fn on_meta(mut e: Engine, id: u64, status: i64, move body: Vec<u8>, etag: s
     let name = e.req_meta.remove(id) ?? return
     if e.stats.first_meta_at == 0 { e.stats.first_meta_at = bnpm.sys.Native.now_ms() - e.now_ms }
     let lite = e.req_lite.remove(id)
+    let pinned = e.req_pinned.remove(id)
     if status == 304 {
         if e.stale_packs.remove(name) is .Some(p) {
             // unchanged: reuse the cached copy and refresh its timestamp
@@ -692,7 +727,7 @@ priv fn on_meta(mut e: Engine, id: u64, status: i64, move body: Vec<u8>, etag: s
     }
     let _ = e.stale_packs.remove(name)
     if status == 200 && !body.is_empty() {
-        e.meta_jobs.push(MetaJob { name, body, lite, etag: etag.clone() })
+        e.meta_jobs.push(MetaJob { name, body, lite, pinned, etag: etag.clone() })
         return
     }
     if lite {
@@ -837,8 +872,10 @@ priv fn resolve(mut e: Engine, until_tarball: bool) needs { std.tasks.Tasks, std
         }
         if !e.meta_jobs.is_empty() {
             let tm = bnpm.sys.Native.now_ms()
+            let nj = e.meta_jobs.len()
             run_meta_jobs(mut e)
             e.stats.meta_ms += bnpm.sys.Native.now_ms() - tm
+            if e.stats.tracing { e.stats.trace.push("${tm - e.now_ms} parse $nj jobs took ${bnpm.sys.Native.now_ms() - tm}ms") }
             continue
         }
         if e.req_meta.is_empty() && e.req_libc.is_empty() {
@@ -864,6 +901,7 @@ priv fn drain(mut e: Engine, timeout_ms: i32) -> i32 needs { std.sys.Fs, bnpm.sy
     let body: Vec<u8> = Vec.filled(out[2], 0u8)
     let _ = bnpm.sys.Native.net_take(id, mut body)
     if e.req_meta.contains(id) {
+        if e.stats.tracing { e.stats.trace.push("${bnpm.sys.Native.now_ms() - e.now_ms} meta ${e.req_meta.lookup(id) ?? "?"} ${body.len()}B status $status") }
         on_meta(mut e, id, status, move body, etag)
     } else if e.req_libc.contains(id) {
         on_libc(mut e, id, status, body)
@@ -876,6 +914,7 @@ priv fn drain(mut e: Engine, timeout_ms: i32) -> i32 needs { std.sys.Fs, bnpm.sy
 pub fn run(cfg: Config, wants: Vec<bnpm.meta.Dep>, wants_optional: Vec<bnpm.meta.Dep>, members: Vec<MemberWant>, move lock: Graph) -> (Graph, Stats, Vec<str>) needs { std.tasks.Tasks, std.sys.Fs, bnpm.sys.Native } fails { InstallError } {
     let e = Engine { cfg: cfg.clone(), g: Graph {}, lock }
     e.now_ms = bnpm.sys.Native.now_ms()
+    e.stats.tracing = cfg.trace
     let _ = try { std.sys.Fs.make_dir_all("${cfg.store}/meta")? } catch { std.sys.IoError { .. } => () }
     let _ = try { std.sys.Fs.make_dir_all("${cfg.store}/tmp")? } catch { std.sys.IoError { .. } => () }
     let _ = try { std.sys.Fs.make_dir_all("${cfg.store}/gvs")? } catch { std.sys.IoError { .. } => () }

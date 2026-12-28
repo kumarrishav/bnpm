@@ -260,6 +260,7 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
     let cfg = bnpm.install.Config {
         root: root.clone(),
         npmrc: rc.clone(),
+        trace: std.sys.Env.var("BNPM_TRACE").is_some(),
         registry: default_registry,
         store: store_root(),
         prefer_offline: o.prefer_offline,
@@ -400,7 +401,8 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
     out.push("\n")
     if o.verbose {
         out.push("timing: prep ${t_resolve - t0}ms, resolve+fetch+unpack ${t_fetched - t_resolve}ms (network wait ${stats.wait_ms}ms, unpack ${stats.unpack_ms}ms, metadata parse ${stats.meta_ms}ms), link ${t_linked - t_fetched}ms\n")
-        out.push("timeline: first metadata at ${stats.first_meta_at}ms, resolved at ${stats.resolved_at}ms, all tarballs in at ${stats.done_at}ms; latest-first ${stats.lite_requests} requests, ${stats.lite_misses} needed the full packument; ${stats.revalidated} revalidated (304)\n")
+        for t in stats.trace { out.push("trace $t\n") }
+        out.push("timeline: first metadata at ${stats.first_meta_at}ms, resolved at ${stats.resolved_at}ms, all tarballs in at ${stats.done_at}ms; latest-first ${stats.lite_requests} requests, ${stats.lite_misses} needed the full packument; ${stats.pinned_requests} exact-version documents; ${stats.revalidated} revalidated (304)\n")
     }
     out.push("Done in ${now() - t0}ms\n")
     std.sys.Stdio.write_out(out) ?? ()
