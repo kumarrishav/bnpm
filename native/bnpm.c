@@ -70,6 +70,7 @@ static struct {
     uint64_t inflight;
     char user_agent[64];
     char auth[512];        // optional "Authorization: Bearer ..."
+    int http1;
 } G;
 
 static size_t on_body(char *data, size_t sz, size_t nm, void *ud) {
@@ -146,10 +147,16 @@ int32_t bn_net_start(int32_t max_conns, const uint8_t *auth, size_t auth_len) {
     G.share = curl_share_init();
     curl_share_setopt(G.share, CURLSHOPT_SHARE, CURL_LOCK_DATA_DNS);
     curl_share_setopt(G.share, CURLSHOPT_SHARE, CURL_LOCK_DATA_SSL_SESSION);
-    curl_multi_setopt(G.multi, CURLMOPT_PIPELINING, CURLPIPE_MULTIPLEX);
+    const char *ec = getenv("BNPM_NETWORK_CONNECTIONS");
+    const char *es = getenv("BNPM_STREAMS_PER_CONNECTION");
+    const char *eh = getenv("BNPM_HTTP1");
+    if (ec && atoi(ec) > 0) max_conns = atoi(ec);
+    long streams = (es && atoi(es) > 0) ? atol(es) : 16L;
+    G.http1 = eh && eh[0] == '1';
+    curl_multi_setopt(G.multi, CURLMOPT_PIPELINING, G.http1 ? CURLPIPE_NOTHING : CURLPIPE_MULTIPLEX);
     curl_multi_setopt(G.multi, CURLMOPT_MAX_TOTAL_CONNECTIONS, (long)max_conns);
     curl_multi_setopt(G.multi, CURLMOPT_MAX_HOST_CONNECTIONS, (long)max_conns);
-    curl_multi_setopt(G.multi, CURLMOPT_MAX_CONCURRENT_STREAMS, 128L);
+    curl_multi_setopt(G.multi, CURLMOPT_MAX_CONCURRENT_STREAMS, streams);
     snprintf(G.user_agent, sizeof G.user_agent, "bnpm/0.1 (blood)");
     G.auth[0] = 0;
     if (auth_len > 0 && auth_len < 400) {
@@ -178,7 +185,7 @@ int32_t bn_net_submit(uint64_t id, const uint8_t *url, size_t url_len, uint32_t 
     curl_easy_setopt(e, CURLOPT_PRIVATE, r);
     curl_easy_setopt(e, CURLOPT_WRITEFUNCTION, on_body);
     curl_easy_setopt(e, CURLOPT_WRITEDATA, r);
-    curl_easy_setopt(e, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_2TLS);
+    curl_easy_setopt(e, CURLOPT_HTTP_VERSION, G.http1 ? (long)CURL_HTTP_VERSION_1_1 : (long)CURL_HTTP_VERSION_2TLS);
     curl_easy_setopt(e, CURLOPT_PIPEWAIT, 1L);
     curl_easy_setopt(e, CURLOPT_SHARE, G.share);
     curl_easy_setopt(e, CURLOPT_USERAGENT, G.user_agent);
@@ -326,6 +333,9 @@ int32_t bn_hardlink(const uint8_t *from, size_t fn, const uint8_t *to, size_t tn
 
 // Creates a new file (O_EXCL, never follows symlinks) with the given mode.
 int32_t bn_write_file(const uint8_t *path, size_t pn, const uint8_t *data, size_t n, uint32_t mode) {
+    static int dry = -1;
+    if (dry < 0) dry = getenv("BNPM_EXP_DRYWRITE") != NULL;
+    if (dry) return 0;
     char p[PATH_MAX];
     if (cpath(p, path, pn)) return EINVAL;
     int fd = open(p, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, (mode_t)(mode & 0777));
@@ -436,4 +446,70 @@ int64_t bn_readlink(const uint8_t *path, size_t pn, uint8_t *out, size_t on) {
     ssize_t r = readlink(p, (char *)out, on);
     if (r < 0) return -errno;
     return (int64_t)r;
+}
+
+// Writes one package's files in a single call. Blood has already parsed and validated every
+// tar entry (no absolute paths, no `..`, no links); this only performs the syscalls, relative
+// to `base` so the kernel never re-walks the long store prefix.
+// index: per entry 6 u64s: kind (0 file, 1 dir), mode, path_off, path_len, data_off, data_len
+// (offsets into blob). Returns 0, or errno in the low 32 bits and the entry number above.
+int64_t bn_write_tree(const uint8_t *base, size_t bn, const uint8_t *blob, size_t blen,
+                      const uint64_t *idx, size_t ilen) {
+    char b[PATH_MAX], rel[PATH_MAX];
+    if (cpath(b, base, bn)) return EINVAL;
+    if (mkdir(b, 0755) != 0 && errno != EEXIST) return errno;
+    int bfd = open(b, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (bfd < 0) return errno;
+    for (size_t e = 0; e + 6 <= ilen; e += 6) {
+        uint64_t kind = idx[e], mode = idx[e + 1], po = idx[e + 2], pl = idx[e + 3], dof = idx[e + 4], dl = idx[e + 5];
+        if (po + pl > blen || dof + dl > blen || pl == 0 || pl >= PATH_MAX) { close(bfd); return ((int64_t)(e / 6) << 32) | EINVAL; }
+        memcpy(rel, blob + po, pl);
+        rel[pl] = 0;
+        if (rel[0] == '/' || memchr(rel, 0, pl)) { close(bfd); return ((int64_t)(e / 6) << 32) | EINVAL; }
+        if (kind == 1) {
+            if (mkdirat(bfd, rel, 0755) != 0 && errno != EEXIST) { int er = errno; close(bfd); return ((int64_t)(e / 6) << 32) | er; }
+            continue;
+        }
+        int fd = openat(bfd, rel, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, (mode_t)(mode & 0777));
+        if (fd < 0) { int er = errno; close(bfd); return ((int64_t)(e / 6) << 32) | er; }
+        const uint8_t *d = blob + dof;
+        size_t left = dl;
+        while (left > 0) {
+            ssize_t w = write(fd, d, left);
+            if (w < 0) { if (errno == EINTR) continue; int er = errno; close(fd); close(bfd); return ((int64_t)(e / 6) << 32) | er; }
+            d += w;
+            left -= (size_t)w;
+        }
+        close(fd);
+    }
+    close(bfd);
+    return 0;
+}
+
+// Waits up to timeout_ms for the completion of one specific request. Same out layout and
+// return codes as bn_net_wait (1 = written, 0 = timeout). Safe to call from many threads.
+int32_t bn_net_wait_id(uint64_t id, int32_t timeout_ms, uint64_t *out, size_t out_len) {
+    if (out_len < 3) return -1;
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    ts.tv_sec += timeout_ms / 1000;
+    ts.tv_nsec += (long)(timeout_ms % 1000) * 1000000L;
+    if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
+    pthread_mutex_lock(&G.mu);
+    for (;;) {
+        Done *prev = NULL, *d = G.done_head;
+        while (d && d->id != id) { prev = d; d = d->next; }
+        if (d) {
+            if (prev) prev->next = d->next; else G.done_head = d->next;
+            if (G.done_tail == d) G.done_tail = prev;
+            d->next = G.taken;
+            G.taken = d;
+            pthread_mutex_unlock(&G.mu);
+            out[0] = d->id;
+            out[1] = (uint64_t)d->status;
+            out[2] = (uint64_t)d->len;
+            return 1;
+        }
+        if (pthread_cond_timedwait(&G.cv, &G.mu, &ts) == ETIMEDOUT) { pthread_mutex_unlock(&G.mu); return 0; }
+    }
 }

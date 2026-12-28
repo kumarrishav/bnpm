@@ -60,7 +60,25 @@ pub fn pkg_dir(root: str, key: str) -> str {
 
 /// Cheapest "is it in the store" check: one lstat.
 pub fn has(root: str, key: str) -> bool needs { bnpm.sys.Native } {
-    bnpm.sys.Native.kind(pkg_dir(root, key)) == 1
+    let p = pkg_dir(root, key)
+    let k = bnpm.sys.Native.kind(p)
+    if k == 1 { return true }
+    if k != 3 { return false }
+    // moved into a global-store entry: the index is a symlink to it
+    let buf: Vec<u8> = Vec.filled(4096, 0u8)
+    let n = bnpm.sys.Native.readlink(p, mut buf)
+    if n <= 0 { return false }
+    let target = std.text.from_utf8_slice(buf[0..n.to_u64()]) ?? return false
+    bnpm.sys.Native.kind(target) == 1
+}
+
+priv fn push6(mut v: Vec<u64>, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) {
+    v.push(a)
+    v.push(b)
+    v.push(c)
+    v.push(d)
+    v.push(e)
+    v.push(f)
 }
 
 priv const MAX_UNPACKED: u64 = 1_073_741_824
@@ -112,45 +130,70 @@ pub fn add_tarball(root: str, key: str, integ: Integrity, tgz: [u8], bins: Vec<s
     } catch {
         _ => fail StoreError { what: "bad gzip" }
     }
-    let made: Set<str> = []
-    ensure_dir(tmp, mut made)?
     let r = tar.Reader.with_options(tar.Options.standard())
     r.push(tar_bytes)
     r.finish()
-    let cur_path = ""
-    let cur_mode: u32 = 420
+    // One buffer and index for the whole package; the native writer only does syscalls.
+    let blob = std.bytes.Bytes.with_capacity(tgz.len() * 4 + 4096)
+    let index: Vec<u64> = []
+    let dirs: Set<str> = []
     let cur_file = false
-    let data = std.bytes.Bytes.new()
     let total: u64 = 0
     try {
         loop {
             match r.next()? {
                 .Entry { header } => {
-                    cur_path = strip_top(header.path)
-                    cur_mode = header.mode
-                    cur_file = header.kind == .Regular && !cur_path.is_empty()
-                    data.clear()
-                    if header.kind == .Directory && !cur_path.is_empty() {
-                        ensure_dir("$tmp/$cur_path", mut made)?
+                    let rel = strip_top(header.path)
+                    cur_file = header.kind == .Regular && !rel.is_empty()
+                    if (header.kind == .Directory || cur_file) && !rel.is_empty() {
+                        // parents first, each once
+                        let i: u64 = 0
+                        while i < rel.len() {
+                            if rel.byte(i) == '/' {
+                                let d = rel[0..i].clone()
+                                if dirs.insert(d.clone()) {
+                                    let po = blob.len()
+                                    blob.push_str(d)
+                                    push6(mut index, 1, 493, po, blob.len() - po, 0, 0)
+                                }
+                            }
+                            i += 1
+                        }
+                    }
+                    if header.kind == .Directory && !rel.is_empty() && dirs.insert(rel.clone()) {
+                        let po = blob.len()
+                        blob.push_str(rel)
+                        push6(mut index, 1, 493, po, blob.len() - po, 0, 0)
+                    }
+                    if cur_file {
+                        let po = blob.len()
+                        blob.push_str(rel)
+                        let m: u64 = if (header.mode & 73) != 0 { 493 } else { 420 }
+                        push6(mut index, 0, m, po, blob.len() - po, blob.len(), 0)
                     }
                 }
                 .Data { at, len } => {
-                    if cur_file { data.push_bytes(r.buffer()[at..at + len]) }
-                }
-                .EntryEnd => {
                     if cur_file {
-                        total += data.len()
-                        write_entry(tmp, cur_path, data, cur_mode, mut made)?
+                        blob.push_bytes(r.buffer()[at..at + len])
+                        let last = index.len() - 1
+                        index[last] = index[last] + len
+                        total += len
                     }
-                    cur_file = false
                 }
+                .EntryEnd => { cur_file = false }
                 .End | .NeedMore => break
             }
         }
     } catch {
-        StoreError { what } => fail StoreError { what }
         e => fail StoreError { what: "unsafe or bad tar: $e" }
     }
+    let rc = bnpm.sys.Native.write_tree(tmp, blob, index)
+    if rc == 2 {
+        let _ = try { std.sys.Fs.make_dir_all("$root/tmp")? } catch { std.sys.IoError { .. } => () }
+        rc = bnpm.sys.Native.write_tree(tmp, blob, index)
+    }
+    if rc != 0 { fail StoreError { what: "write $tmp (errno ${rc & 4294967295}, entry ${rc >> 32})" } }
+    let made: Set<str> = []
     for b in bins {
         let p = std.path.normalize("$tmp/$b")
         if p.starts_with("$tmp/") { let _ = bnpm.sys.Native.chmod(p, 493) }

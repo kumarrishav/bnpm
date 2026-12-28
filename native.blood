@@ -6,6 +6,7 @@ pub shareable extern service Native {
     fn net_submit(id: u64, url: [u8], kind: u32) -> i32 = "bn_net_submit";
     fn net_wait(timeout_ms: i32, mut out: [u64]) -> i32 = "bn_net_wait";
     fn net_take(id: u64, mut dst: [u8]) -> i32 = "bn_net_take";
+    fn net_wait_id(id: u64, timeout_ms: i32, mut out: [u64]) -> i32 = "bn_net_wait_id";
     fn sha512(data: [u8], mut out: [u8]) -> i32 = "bn_sha512";
     fn sha1(data: [u8], mut out: [u8]) -> i32 = "bn_sha1";
     fn clone_tree(src: [u8], dst: [u8]) -> i32 = "bn_clone";
@@ -19,4 +20,5 @@ pub shareable extern service Native {
     fn run(cwd: [u8], cmd: [u8], path_prefix: [u8]) -> i32 = "bn_run";
     fn unlink(path: [u8]) -> i32 = "bn_unlink";
     fn readlink(path: [u8], mut out: [u8]) -> i64 = "bn_readlink";
+    fn write_tree(base: [u8], blob: [u8], index: [u64]) -> i64 = "bn_write_tree";
 }

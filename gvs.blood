@@ -1,0 +1,193 @@
+/// Global virtual store: each package's linked directory (its files plus symlinks to its
+/// resolved dependencies) lives once under `<store>/gvs/<name@ver>-<closure>`, where
+/// `<closure>` hashes the package and its whole resolved dependency closure. Projects only
+/// symlink to it, so a warm install is one lstat per package plus the root links.
+///
+/// Dependency cycles are handled per strongly connected component: every member of a cycle
+/// shares the component's hash, which covers all members and all edges leaving it, so two
+/// different dependency contexts can never map to one directory.
+namespace bnpm.gvs
+
+priv struct Tarjan {
+    index: Vec<u64>
+    low: Vec<u64>
+    on_stack: Vec<bool>
+    stack: Vec<u64>
+    counter: u64 = 1
+    comp: Vec<u64>
+    comps: Vec<Vec<u64>> = []
+}
+
+priv fn edges(g: bnpm.install.Graph, i: u64) -> Vec<(str, u64)> {
+    let out: Vec<(str, u64)> = []
+    for d in g.nodes[i].deps {
+        if g.find(d.spec) is .Some(j) { out.push((d.name.clone(), j)) }
+    }
+    out
+}
+
+priv fn strongconnect(g: bnpm.install.Graph, v: u64, mut t: Tarjan) {
+    t.index[v] = t.counter
+    t.low[v] = t.counter
+    t.counter += 1
+    t.stack.push(v)
+    t.on_stack[v] = true
+    for e in edges(g, v) {
+        let (_, w) = e
+        if t.index[w] == 0 {
+            strongconnect(g, w, mut t)
+            if t.low[w] < t.low[v] { t.low[v] = t.low[w] }
+        } else if t.on_stack[w] && t.index[w] < t.low[v] {
+            t.low[v] = t.index[w]
+        }
+    }
+    if t.low[v] == t.index[v] {
+        let members: Vec<u64> = []
+        let c = t.comps.len()
+        loop {
+            let w = t.stack.pop() ?? break
+            t.on_stack[w] = false
+            t.comp[w] = c
+            members.push(w)
+            if w == v { break }
+        }
+        t.comps.push(members)
+    }
+}
+
+priv fn digest(text: str) -> str needs { bnpm.sys.Native } {
+    let out: Vec<u8> = Vec.filled(64, 0u8)
+    let _ = bnpm.sys.Native.sha512(text, mut out)
+    std.enc.hex_str(out[0..12])
+}
+
+/// One closure hash per node. Tarjan emits components dependencies-first, so every edge
+/// leaving a component points at a node whose hash is already known.
+pub fn closure_hashes(g: bnpm.install.Graph) -> Vec<str> needs { bnpm.sys.Native } {
+    let n = g.nodes.len()
+    let t = Tarjan { index: Vec.filled(n, 0u64), low: Vec.filled(n, 0u64), on_stack: Vec.filled(n, false), stack: [], comp: Vec.filled(n, 0u64) }
+    for v in 0..n {
+        if t.index[v] == 0 { strongconnect(g, v, mut t) }
+    }
+    let hashes: Vec<str> = Vec.filled(n, "")
+    for c in 0..t.comps.len() {
+        let members = t.comps[c].clone()
+        let keys: Vec<str> = []
+        for m in members { keys.push(g.nodes[m].key.clone()) }
+        keys.sort()
+        let text = std.text.join(keys, "|")
+        let lines: Vec<str> = []
+        for m in members {
+            for e in edges(g, m) {
+                let (alias, w) = e
+                let target = if t.comp[w] == c { g.nodes[w].key.clone() } else { hashes[w].clone() }
+                lines.push("${g.nodes[m].key}>$alias=$target")
+            }
+        }
+        lines.sort()
+        text.push("#")
+        text.push(std.text.join(lines, ";"))
+        let comp_hash = digest(text)
+        for m in members {
+            hashes[m] = if members.len() == 1 { comp_hash.clone() } else { digest("${g.nodes[m].key}@$comp_hash") }
+        }
+    }
+    hashes
+}
+
+pub fn entry_dir(store: str, key: str, hash: str) -> str {
+    "$store/gvs/${bnpm.install.key_dir(key)}-$hash"
+}
+
+priv fn scope_of(name: str) -> Option<str> {
+    if !name.starts_with("@") { return .None }
+    let slash = name.find("/") ?? return .None
+    .Some(name[0..slash].clone())
+}
+
+priv fn mk_scope(dir: str, name: str) needs { bnpm.sys.Native } {
+    if scope_of(name) is .Some(sc) { let _ = bnpm.sys.Native.mkdir("$dir/$sc") }
+}
+
+priv fn read_link(path: str) -> str needs { bnpm.sys.Native } {
+    let buf: Vec<u8> = Vec.filled(4096, 0u8)
+    let n = bnpm.sys.Native.readlink(path, mut buf)
+    if n <= 0 { return "" }
+    std.text.from_utf8_slice(buf[0..n.to_u64()]) ?? ""
+}
+
+/// Builds one entry if missing. `owner` nodes may move the freshly unpacked store directory
+/// into place; everyone else clones from wherever the content already lives.
+priv fn build_entry(store: str, g: bnpm.install.Graph, hashes: Vec<str>, i: u64, owner: bool) -> (u64, str) needs { std.sys.Fs, bnpm.sys.Native } {
+    let n = g.nodes[i]
+    let final_dir = entry_dir(store, n.key, hashes[i])
+    if bnpm.sys.Native.kind(final_dir) == 1 { return (0, "") }
+    let integ = try { bnpm.store.Integrity.parse(n.integrity)? } catch { bnpm.store.StoreError { what } => return (0, "${n.key}: $what") }
+    let pkg = bnpm.store.pkg_dir(store, integ.key())
+    let tmp = "$store/gvs/.tmp-${bnpm.install.key_dir(n.key)}-${hashes[i]}"
+    let _ = try { std.sys.Fs.remove_tree(tmp)? } catch { std.sys.IoError { .. } => () }
+    let nm = "$tmp/node_modules"
+    let ok = try { std.sys.Fs.make_dir_all(nm)?; true } catch { std.sys.IoError { .. } => false }
+    if !ok { return (0, "mkdir $nm") }
+    mk_scope(nm, n.name)
+    let dest = "$nm/${n.name}"
+    let kind = bnpm.sys.Native.kind(pkg)
+    let moved = false
+    if kind == 1 && owner {
+        moved = try { std.sys.Fs.rename(pkg, dest)?; true } catch { std.sys.IoError { .. } => false }
+    }
+    if !moved {
+        let src = if kind == 3 { read_link(pkg) } else { pkg.clone() }
+        let rc = bnpm.sys.Native.clone_tree(src, dest)
+        if rc != 0 { return (0, "clone ${n.key} failed (errno $rc)") }
+    }
+    for d in n.deps {
+        if d.name == n.name { continue }
+        let .Some(j) = g.find(d.spec) else { continue }
+        mk_scope(nm, d.name)
+        let up = if scope_of(d.name).is_some() { "../../../" } else { "../../" }
+        let target = "$up${bnpm.install.key_dir(g.nodes[j].key)}-${hashes[j]}/node_modules/${g.nodes[j].name}"
+        let _ = bnpm.sys.Native.symlink(target, "$nm/${d.name}")
+    }
+    let published = try { std.sys.Fs.rename(tmp, final_dir)?; true } catch { std.sys.IoError { .. } => false }
+    if !published {
+        // another install published the same closure first
+        let _ = try { std.sys.Fs.remove_tree(tmp)? } catch { std.sys.IoError { .. } => () }
+    }
+    if moved {
+        // the content now lives in the entry: point the store index at it
+        let _ = bnpm.sys.Native.symlink("$final_dir/node_modules/${n.name}", pkg)
+    }
+    (1, "")
+}
+
+pub struct GlobalLink {
+    pub built: u64 = 0
+    pub hashes: Vec<str> = []
+}
+
+/// Makes sure every node has its global entry. Entries are independent, so they build in
+/// parallel; only the first node per store digest may move the unpacked directory.
+pub fn ensure(store: str, g: bnpm.install.Graph) -> GlobalLink needs { std.tasks.Tasks, std.sys.Fs, bnpm.sys.Native } fails { bnpm.link.LinkError } {
+    let hashes = closure_hashes(g)
+    let owners: Set<str> = []
+    let first: Vec<u64> = []
+    let later: Vec<u64> = []
+    for i in 0..g.nodes.len() {
+        if owners.insert(g.nodes[i].integrity.clone()) { first.push(i) } else { later.push(i) }
+    }
+    let _ = try { std.sys.Fs.make_dir_all("$store/gvs")? } catch { std.sys.IoError { .. } => fail bnpm.link.LinkError { what: "cannot create $store/gvs" } }
+    let built: u64 = 0
+    let r1 = std.tasks.par_map_dynamic(first, 4) { i => build_entry(store, g, hashes, i, true) }
+    for r in move r1 {
+        let (b, err) = r
+        if !err.is_empty() { fail bnpm.link.LinkError { what: err } }
+        built += b
+    }
+    for i in later {
+        let (b, err) = build_entry(store, g, hashes, i, false)
+        if !err.is_empty() { fail bnpm.link.LinkError { what: err } }
+        built += b
+    }
+    GlobalLink { built, hashes }
+}

@@ -8,6 +8,7 @@ priv struct Opts {
     ignore_scripts: bool = false
     no_optional: bool = false
     verbose: bool = false
+    local_store: bool = false
     adds: Vec<str> = []
     add_dev: bool = false
 }
@@ -24,6 +25,7 @@ priv fn parse_args(args: Vec<str>) -> Opts fails { CliError } {
         else if a == "--ignore-scripts" { o.ignore_scripts = true }
         else if a == "--no-optional" { o.no_optional = true }
         else if a == "-v" || a == "--verbose" { o.verbose = true }
+        else if a == "--no-global-store" { o.local_store = true }
         else if a == "-D" || a == "--save-dev" || a == "--dev" { o.add_dev = true }
         else if a.starts_with("-") { fail CliError { what: "unknown flag $a" } }
         else if first {
@@ -99,18 +101,21 @@ priv fn add_to_manifest(text: str, section: str, name: str, spec: str) -> str {
     "${text[0..open + 1]}$trimmed$sep\n    $entry\n  ${text[close..]}"
 }
 
-priv fn run_scripts(root: str, g: bnpm.install.Graph, p: bnpm.lock.Project, o: Opts) -> u64 needs { std.sys.Fs, std.sys.Stdio, bnpm.sys.Native } fails { CliError } {
+priv fn run_scripts(root: str, g: bnpm.install.Graph, dirs: Vec<str>, p: bnpm.lock.Project, o: Opts) -> u64 needs { std.sys.Fs, std.sys.Stdio, bnpm.sys.Native } fails { CliError } {
     if o.ignore_scripts { return 0 }
     let ran: u64 = 0
     let ignored: Vec<str> = []
     let path_root = "$root/node_modules/.bin"
-    for n in g.nodes {
+    for ni in 0..g.nodes.len() {
+        let n = g.nodes[ni]
         if !n.has_install_script { continue }
         if !p.trusted.contains(n.name) {
             if !ignored.contains(n.name) { ignored.push(n.name.clone()) }
             continue
         }
-        let dir = bnpm.link.pkg_path(root, n)
+        let dir = dirs[ni].clone()
+        // a shared global-store entry runs its scripts once
+        if bnpm.sys.Native.kind("$dir/.bnpm-built") == 2 { continue }
         let text = read_text("$dir/package.json") ?? ""
         let pj = try { bnpm.lock.read_project(text)? } catch { bnpm.lock.LockError { .. } => continue }
         for stage in ["preinstall", "install", "postinstall"] {
@@ -122,6 +127,7 @@ priv fn run_scripts(root: str, g: bnpm.install.Graph, p: bnpm.lock.Project, o: O
                 }
             }
         }
+        let _ = bnpm.sys.Native.write_file("$dir/.bnpm-built", "", 420)
     }
     for stage in ["preinstall", "install", "postinstall", "prepare"] {
         for s in p.scripts {
@@ -200,9 +206,18 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
     if !o.adds.is_empty() {
         let _ = try { std.sys.Fs.write_atomic(pj_path, pj_text)? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot write package.json" } }
     }
-    let ls = try { bnpm.link.link(root, cfg.store, g)? } catch { bnpm.link.LinkError { what } => fail CliError { what } }
+    // Packages that run trusted lifecycle scripts mutate their own directory, so a project
+    // with any of them stays project-local instead of writing into shared store entries.
+    let runs_scripts = false
+    if !o.ignore_scripts {
+        for n in g.nodes {
+            if n.has_install_script && project.trusted.contains(n.name) { runs_scripts = true }
+        }
+    }
+    let global = !o.local_store && !runs_scripts && (std.sys.Env.var("BNPM_GLOBAL_STORE") ?? "1") != "0"
+    let ls = try { bnpm.link.link(root, cfg.store, g, global)? } catch { bnpm.link.LinkError { what } => fail CliError { what } }
     let t_linked = now()
-    let scripts = run_scripts(root, g, project, o)?
+    let scripts = run_scripts(root, g, ls.dirs, project, o)?
     let _ = try { std.sys.Fs.write_atomic(state_path, new_lock)? } catch { std.sys.IoError { .. } => () }
     for w in warnings { std.sys.Stdio.eprintln("warn: $w") }
     let out = "Packages: ${g.nodes.len()} (${stats.tarballs} downloaded, ${stats.reused} from store)\n"
@@ -211,7 +226,7 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
     if scripts > 0 { out.push(", ${scripts} scripts") }
     out.push("\n")
     if o.verbose {
-        out.push("timing: prep ${t_resolve - t0}ms, resolve+fetch+unpack ${t_fetched - t_resolve}ms, link ${t_linked - t_fetched}ms\n")
+        out.push("timing: prep ${t_resolve - t0}ms, resolve+fetch+unpack ${t_fetched - t_resolve}ms (network wait ${stats.wait_ms}ms, unpack ${stats.unpack_ms}ms, metadata parse ${stats.meta_ms}ms), link ${t_linked - t_fetched}ms\n")
     }
     out.push("Done in ${now() - t0}ms\n")
     std.sys.Stdio.write_out(out) ?? ()
