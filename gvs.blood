@@ -116,6 +116,11 @@ priv fn read_link(path: str) -> str needs { bnpm.sys.Native } {
     std.text.from_utf8_slice(buf[0..n.to_u64()]) ?? ""
 }
 
+/// Builds node `i`'s entry if missing (the install pipeline calls this as packages unpack).
+pub fn build_one(store: str, g: bnpm.install.Graph, hashes: Vec<str>, i: u64, owner: bool) -> (u64, str) needs { std.sys.Fs, bnpm.sys.Native } {
+    build_entry(store, g, hashes, i, owner)
+}
+
 /// Builds one entry if missing. `owner` nodes may move the freshly unpacked store directory
 /// into place; everyone else clones from wherever the content already lives.
 priv fn build_entry(store: str, g: bnpm.install.Graph, hashes: Vec<str>, i: u64, owner: bool) -> (u64, str) needs { std.sys.Fs, bnpm.sys.Native } {
@@ -125,10 +130,12 @@ priv fn build_entry(store: str, g: bnpm.install.Graph, hashes: Vec<str>, i: u64,
     let integ = try { bnpm.store.Integrity.parse(n.integrity)? } catch { bnpm.store.StoreError { what } => return (0, "${n.key}: $what") }
     let pkg = bnpm.store.pkg_dir(store, integ.key())
     let tmp = "$store/gvs/.tmp-${bnpm.install.key_dir(n.key)}-${hashes[i]}"
-    let _ = try { std.sys.Fs.remove_tree(tmp)? } catch { std.sys.IoError { .. } => () }
+    if bnpm.sys.Native.kind(tmp) != 0 {
+        // left over from an interrupted install
+        let _ = try { std.sys.Fs.remove_tree(tmp)? } catch { std.sys.IoError { .. } => () }
+    }
     let nm = "$tmp/node_modules"
-    let ok = try { std.sys.Fs.make_dir_all(nm)?; true } catch { std.sys.IoError { .. } => false }
-    if !ok { return (0, "mkdir $nm") }
+    if bnpm.sys.Native.mkdir(tmp) != 0 || bnpm.sys.Native.mkdir(nm) != 0 { return (0, "mkdir $nm") }
     mk_scope(nm, n.name)
     let dest = "$nm/${n.name}"
     let kind = bnpm.sys.Native.kind(pkg)

@@ -184,6 +184,8 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
         include_dev,
         include_optional: !o.no_optional,
         verbose: o.verbose,
+        global: !o.local_store && (std.sys.Env.var("BNPM_GLOBAL_STORE") ?? "1") != "0",
+        trusted: if o.ignore_scripts { [] } else { project.trusted.clone() },
     }
     let auth = std.sys.Env.var("NPM_TOKEN") ?? ""
     if bnpm.sys.Native.net_start(32, auth) != 0 { fail CliError { what: "cannot start the HTTP engine" } }

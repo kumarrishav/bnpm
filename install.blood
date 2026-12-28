@@ -26,6 +26,10 @@ pub struct Config {
     pub include_dev: bool = true
     pub include_optional: bool = true
     pub verbose: bool = false
+    /// Build global-store entries as packages finish unpacking.
+    pub global: bool = false
+    /// Packages allowed to run lifecycle scripts; any of them in the graph keeps the project local.
+    pub trusted: Vec<str> = []
 }
 
 pub struct Stats {
@@ -474,9 +478,10 @@ priv fn run_jobs(mut e: Engine) needs { std.tasks.Tasks, std.sys.Fs, bnpm.sys.Na
 }
 
 priv struct Item {
-    /// Request id to wait for, or 0 when the body is already here.
+    /// Request id, or 0 when the body is already here.
     id: u64
     node: u64
+    has_node: bool = true
     job: TarJob
 }
 
@@ -495,44 +500,89 @@ priv fn job_for(e: Engine, i: u64, move body: Vec<u8>) -> Option<TarJob> {
     .Some(TarJob { key: e.g.nodes[i].key.clone(), store_key: integ.key(), integrity: e.g.nodes[i].integrity.clone(), body, bins })
 }
 
-priv fn work_item(it: Item, store: str) -> Outcome needs { std.sys.Fs, bnpm.sys.Native } {
-    let body: Vec<u8> = []
-    let downloaded: u64 = 0
-    if it.id != 0 {
-        let out: Vec<u64> = [0, 0, 0]
-        while bnpm.sys.Native.net_wait_id(it.id, 1000, mut out) != 1 {}
-        body = Vec.filled(out[2], 0u8)
-        let _ = bnpm.sys.Native.net_take(it.id, mut body)
-        let status = out[1].to_i64()
-        if status != 200 { return Outcome { node: it.node, status, downloaded: 0, unpacked: 0, err: "" } }
-        downloaded = body.len()
-    }
-    let data = if it.id != 0 { body } else { it.job.body.clone() }
-    try {
+/// Everything a pipeline worker needs, shared read-only across workers.
+priv struct Shared {
+    store: str
+    /// request id -> item index
+    by_id: Map<u64, u64>
+    items: Vec<Item>
+    /// Global-store build plan (empty when entries are built at link time instead).
+    hashes: Vec<str> = []
+    owner: Vec<bool> = []
+}
+
+priv fn unpack(it: Item, data: [u8], sh: Shared, g: Graph) -> (u64, str) needs { std.sys.Fs, bnpm.sys.Native } {
+    let n = try {
         let integ = bnpm.store.Integrity.parse(it.job.integrity)?
-        let n = bnpm.store.add_tarball(store, it.job.store_key, integ, data, it.job.bins)?
-        Outcome { node: it.node, status: 200, downloaded, unpacked: n, err: "" }
+        bnpm.store.add_tarball(sh.store, it.job.store_key, integ, data, it.job.bins)?
     } catch {
-        bnpm.store.StoreError { what } => Outcome { node: it.node, status: 200, downloaded, unpacked: 0, err: "${it.job.key}: $what" }
+        bnpm.store.StoreError { what } => return (0, "${it.job.key}: $what")
     }
+    if !sh.hashes.is_empty() && it.has_node {
+        // publish this package's global entry now, overlapping the remaining downloads
+        let (_, err) = bnpm.gvs.build_one(sh.store, g, sh.hashes, it.node, sh.owner[it.node])
+        if !err.is_empty() { return (n, err) }
+    }
+    (n, "")
+}
+
+/// Slot k handles the next completion to arrive (any request), so a slow download never idles
+/// a worker while finished ones wait. Ready jobs (already downloaded) take the first slots.
+priv fn work_slot(k: u64, sh: Shared, g: Graph, ready: u64) -> Outcome needs { std.sys.Fs, bnpm.sys.Native } {
+    if k < ready {
+        let it = sh.items[k]
+        let (n, err) = unpack(it, it.job.body, sh, g)
+        return Outcome { node: it.node, status: 200, downloaded: 0, unpacked: n, err }
+    }
+    let out: Vec<u64> = [0, 0, 0]
+    while bnpm.sys.Native.net_wait(1000, mut out) != 1 {}
+    let body: Vec<u8> = Vec.filled(out[2], 0u8)
+    let _ = bnpm.sys.Native.net_take(out[0], mut body)
+    let status = out[1].to_i64()
+    let .Some(ix) = sh.by_id.lookup(out[0]) else { return Outcome { node: 0, status: 0, downloaded: 0, unpacked: 0, err: "unexpected response ${out[0]}" } }
+    let it = sh.items[ix]
+    if status != 200 { return Outcome { node: it.node, status, downloaded: 0, unpacked: 0, err: "" } }
+    let (n, err) = unpack(it, body, sh, g)
+    Outcome { node: it.node, status: 200, downloaded: body.len(), unpacked: n, err }
+}
+
+priv fn build_plan(e: Engine) -> (Vec<str>, Vec<bool>) needs { bnpm.sys.Native } {
+    if !e.cfg.global { return ([], []) }
+    for n in e.g.nodes {
+        if n.has_install_script && e.cfg.trusted.contains(n.name) { return ([], []) }
+    }
+    let hashes = bnpm.gvs.closure_hashes(e.g)
+    let owner: Vec<bool> = []
+    let seen: Set<str> = []
+    for n in e.g.nodes { owner.push(seen.insert(n.integrity.clone())) }
+    (hashes, owner)
 }
 
 priv fn pipeline(mut e: Engine) needs { std.tasks.Tasks, std.sys.Fs, bnpm.sys.Native } {
+    let (hashes, owner) = build_plan(e)
     loop {
         let items: Vec<Item> = []
         let ready = std.mem.take(mut e.jobs)
-        for j in move ready { items.push(Item { id: 0, node: 0, job: j }) }
-        let pending: Vec<(u64, u64)> = []
+        for j in move ready {
+            let found = e.g.find(j.key)
+            items.push(Item { id: 0, node: found ?? 0, has_node: found.is_some(), job: j })
+        }
+        let n_ready = items.len()
+        let by_id: Map<u64, u64> = []
         let reqs = std.mem.take(mut e.req_tar)
-        for kv in reqs.into_entries() { pending.push(kv) }
-        pending.sort_by { a, b => a.0.cmp(b.0) }
-        for p in pending {
-            let (id, i) = p
-            if job_for(e, i, []) is .Some(j) { items.push(Item { id, node: i, job: j }) }
+        for kv in reqs.into_entries() {
+            let (id, i) = kv
+            if job_for(e, i, []) is .Some(j) {
+                by_id.insert(id, items.len())
+                items.push(Item { id, node: i, job: j })
+            }
         }
         if items.is_empty() { return }
-        let store = e.cfg.store.clone()
-        let results = std.tasks.par_map_dynamic(items, 1) { it => work_item(it, store) }
+        let slots: Vec<u64> = []
+        for k in 0..items.len() { slots.push(k) }
+        let sh = Shared { store: e.cfg.store.clone(), by_id, items, hashes: hashes.clone(), owner: owner.clone() }
+        let g = e.g.clone()
+        let results = std.tasks.par_map_dynamic(slots, 1) { k => work_slot(k, sh, g, n_ready) }
         for r in move results {
             e.stats.unpacked_bytes += r.unpacked
             if r.downloaded > 0 {
@@ -540,7 +590,7 @@ priv fn pipeline(mut e: Engine) needs { std.tasks.Tasks, std.sys.Fs, bnpm.sys.Na
                 e.stats.tarball_bytes += r.downloaded
             }
             if !r.err.is_empty() { e.errors.push(r.err) }
-            if r.status != 200 {
+            if r.status != 200 && r.status != 0 {
                 let key = e.g.nodes[r.node].key.clone()
                 let tries = (e.attempts.lookup(key) ?? 0) + 1
                 e.attempts.insert(key.clone(), tries)
@@ -578,6 +628,8 @@ pub fn run(cfg: Config, wants: Vec<bnpm.meta.Dep>, wants_optional: Vec<bnpm.meta
     e.now_ms = bnpm.sys.Native.now_ms()
     let _ = try { std.sys.Fs.make_dir_all("${cfg.store}/meta")? } catch { std.sys.IoError { .. } => () }
     let _ = try { std.sys.Fs.make_dir_all("${cfg.store}/tmp")? } catch { std.sys.IoError { .. } => () }
+    let _ = try { std.sys.Fs.make_dir_all("${cfg.store}/gvs")? } catch { std.sys.IoError { .. } => () }
+    let _ = try { std.sys.Fs.make_dir_all("${cfg.store}/pkgs")? } catch { std.sys.IoError { .. } => () }
     for d in wants {
         let (real, spec) = split_alias(d.name, d.spec)
         e.work.push(Want { parent: "", alias: d.name.clone(), name: real, spec, optional: false })
