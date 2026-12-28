@@ -106,15 +106,68 @@ priv fn gdir(store: str, g: bnpm.install.Graph, hashes: Vec<str>, i: u64) -> str
 }
 
 /// Global-store layout: no per-project copies; project links point into `<store>/gvs`.
-priv fn link_global(root: str, store: str, g: bnpm.install.Graph) -> LinkStats needs { std.tasks.Tasks, std.sys.Fs, bnpm.sys.Native } fails { LinkError } {
+/// Nodes named in `names` plus every node that depends on one of them, transitively.
+priv fn local_closure(g: bnpm.install.Graph, names: Vec<str>) -> Set<u64> {
+    let out: Set<u64> = []
+    if names.is_empty() { return out }
+    for i in 0..g.nodes.len() {
+        if names.contains(g.nodes[i].name) && !g.nodes[i].skip { let _ = out.insert(i) }
+    }
+    let changed = true
+    while changed {
+        changed = false
+        for i in 0..g.nodes.len() {
+            if out.contains(i) || g.nodes[i].skip { continue }
+            for d in g.nodes[i].deps {
+                if g.find(d.spec) is .Some(j) {
+                    if out.contains(j) && out.insert(i) { changed = true }
+                }
+            }
+        }
+    }
+    out
+}
+
+priv fn link_global(root: str, store: str, g: bnpm.install.Graph, local_names: Vec<str>) -> LinkStats needs { std.tasks.Tasks, std.sys.Fs, bnpm.sys.Native } fails { LinkError } {
     let st = LinkStats {}
     let gl = bnpm.gvs.ensure(store, g)?
     st.cloned = gl.built
-    for i in 0..g.nodes.len() { st.dirs.push(gdir(store, g, gl.hashes, i)) }
     let nm = "$root/node_modules"
     let vdir = "$nm/.bnpm"
     let made: Set<str> = []
     let _ = try { std.sys.Fs.make_dir_all("$vdir/node_modules")? } catch { std.sys.IoError { .. } => fail LinkError { what: "cannot create $vdir" } }
+    // Packages that must live inside the project (Next.js's Turbopack only resolves `next`
+    // under the project root, as Bun also does) get a hard-linked copy in .bnpm, with their
+    // dependencies symlinked to local copies or straight into the global store.
+    let local = local_closure(g, local_names)
+    let live: Set<str> = []
+    let ldir: Vec<str> = []
+    for i in 0..g.nodes.len() {
+        let p = if local.contains(i) { "$vdir/${bnpm.install.key_dir(g.nodes[i].key)}/node_modules/${g.nodes[i].name}" } else { gdir(store, g, gl.hashes, i) }
+        ldir.push(p)
+        if local.contains(i) { let _ = live.insert(bnpm.install.key_dir(g.nodes[i].key)) }
+    }
+    for i in 0..g.nodes.len() {
+        if !local.contains(i) { continue }
+        let n = g.nodes[i]
+        let base = "$vdir/${bnpm.install.key_dir(n.key)}/node_modules"
+        if bnpm.sys.Native.kind(ldir[i]) == 0 {
+            let _ = try { std.sys.Fs.make_dir_all(base)? } catch { std.sys.IoError { .. } => fail LinkError { what: "cannot create $base" } }
+            ensure_scope_dir(base, n.name, mut made)
+            let rc = bnpm.sys.Native.clone_tree(real_target(gdir(store, g, gl.hashes, i)), ldir[i])
+            if rc != 0 && rc != 17 { fail LinkError { what: "copy ${n.key} failed (errno $rc)" } }
+            st.cloned += 1
+        }
+        for d in n.deps {
+            if d.name == n.name { continue }
+            let .Some(j) = g.find(d.spec) else { continue }
+            if g.nodes[j].skip { continue }
+            ensure_scope_dir(base, d.name, mut made)
+            let target = if local.contains(j) { "${ups(d.name, 2)}${bnpm.install.key_dir(g.nodes[j].key)}/node_modules/${g.nodes[j].name}" } else { ldir[j] }
+            if put_link(target, "$base/${d.name}") { st.symlinks += 1 }
+        }
+    }
+    for i in 0..g.nodes.len() { st.dirs.push(ldir[i].clone()) }
     // hidden hoist (first resolved copy of each name; the root's when direct)
     let hoisted: Set<str> = []
     let order: Vec<u64> = []
@@ -126,7 +179,7 @@ priv fn link_global(root: str, store: str, g: bnpm.install.Graph) -> LinkStats n
         if g.nodes[i].skip { continue }
         if !hoisted.insert(g.nodes[i].name.clone()) { continue }
         ensure_scope_dir("$vdir/node_modules", g.nodes[i].name, mut made)
-        if put_link(gdir(store, g, gl.hashes, i), "$vdir/node_modules/${g.nodes[i].name}") { st.symlinks += 1 }
+        if put_link(ldir[i], "$vdir/node_modules/${g.nodes[i].name}") { st.symlinks += 1 }
     }
     let roots: Set<str> = []
     let _ = bnpm.sys.Native.mkdir("$nm/.bin")
@@ -135,12 +188,12 @@ priv fn link_global(root: str, store: str, g: bnpm.install.Graph) -> LinkStats n
         if g.nodes[i].skip { continue }
         let _ = roots.insert(scope_of(d.name) ?? d.name.clone())
         ensure_scope_dir(nm, d.name, mut made)
-        if put_link(gdir(store, g, gl.hashes, i), "$nm/${d.name}") { st.symlinks += 1 }
+        if put_link(ldir[i], "$nm/${d.name}") { st.symlinks += 1 }
         for b in g.nodes[i].bins {
             if b.name.contains("/") || b.name.starts_with(".") || !safe_rel(std.path.normalize(b.spec)) { continue }
             let rel = std.path.normalize(b.spec)
             if put_link("../${d.name}/$rel", "$nm/.bin/${b.name}") { st.bins += 1 }
-            let _ = bnpm.sys.Native.chmod("${gdir(store, g, gl.hashes, i)}/$rel", 493)
+            let _ = bnpm.sys.Native.chmod("${ldir[i]}/$rel", 493)
         }
     }
     let top = try { std.sys.Fs.list(nm)? } catch { std.sys.IoError { .. } => [] }
@@ -151,14 +204,14 @@ priv fn link_global(root: str, store: str, g: bnpm.install.Graph) -> LinkStats n
     // a project switching from the local layout drops its old copies
     let virt = try { std.sys.Fs.list(vdir)? } catch { std.sys.IoError { .. } => [] }
     for ent in virt {
-        if ent.name == "node_modules" || ent.name.starts_with(".") { continue }
+        if ent.name == "node_modules" || ent.name.starts_with(".") || live.contains(ent.name) { continue }
         let _ = try { std.sys.Fs.remove_tree("$vdir/${ent.name}")? } catch { std.sys.IoError { .. } => () }
     }
     st
 }
 
-pub fn link(root: str, store: str, g: bnpm.install.Graph, global: bool) -> LinkStats needs { std.tasks.Tasks, std.sys.Fs, bnpm.sys.Native } fails { LinkError } {
-    if global { return link_global(root, store, g)? }
+pub fn link(root: str, store: str, g: bnpm.install.Graph, global: bool, local_names: Vec<str>) -> LinkStats needs { std.tasks.Tasks, std.sys.Fs, bnpm.sys.Native } fails { LinkError } {
+    if global { return link_global(root, store, g, local_names)? }
     let st = LinkStats {}
     for n in g.nodes { st.dirs.push(pkg_path(root, n)) }
     let nm = "$root/node_modules"
