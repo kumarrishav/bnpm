@@ -2,7 +2,7 @@ namespace bnpm.meta
 
 test "perf: parse large packuments" {
     provide { std.sys.Host, bnpm.sys.Native } {
-        let dir = "/private/tmp/claude-501/-Users-kumarrishav/82c7f6e0-82c8-4845-8289-e7b0f007dec9/scratchpad/packs"
+        let dir = std.sys.Env.var("BNPM_PERF_PACKUMENTS") ?? return
         let names: Vec<str> = ["next.json", "typescript.json", "_types_node.json", "react-dom.json", "vite.json", "_babel_core.json"]
         let bodies: Vec<Vec<u8>> = []
         let total: u64 = 0

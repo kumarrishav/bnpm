@@ -92,6 +92,7 @@ priv const BIG_CAP: u64 = 1_073_741_824
 /// reused buffer (bounding per-worker memory); larger ones stream through zlib.
 priv const SCRATCH_CAP: u64 = 16_777_216
 
+/// Largest unpacked size accepted for one package (decompression-bomb guard).
 priv const MAX_UNPACKED: u64 = 1_073_741_824
 
 /// Strips the tarball's top-level folder (`package/`); "" means the entry is that folder.
@@ -246,6 +247,8 @@ pub fn add_tarball(root: str, key: str, integ: Integrity, tgz: [u8], bins: Vec<s
                             break
                         }
                         total += len
+                        // decompression-bomb guard: refuse a package unpacking past the cap
+                        if total > MAX_UNPACKED { fail StoreError { what: "unpacks to more than 1 GiB; refusing" } }
                     }
                 }
                 .EntryEnd => {

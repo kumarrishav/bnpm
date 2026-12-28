@@ -234,7 +234,7 @@ pub fn script_env(dir: str, event: str, command: str) -> str needs { std.sys.Fs,
         let n = bnpm.sys.Native.readlink("/proc/self/exe", mut buf)
         if n > 0 { exe = std.text.from_utf8_slice(buf[0..n.to_u64()]) ?? exe }
     }
-    let ua = "bnpm/0.2.0 npm/? node/? ${bnpm.install.host_os()} ${bnpm.install.host_cpu()} workspaces/false"
+    let ua = "bnpm/0.3.0 npm/? node/? ${bnpm.install.host_os()} ${bnpm.install.host_cpu()} workspaces/false"
     "export npm_lifecycle_event=${shq(event)} npm_package_name=${shq(name)} npm_package_version=${shq(version)} npm_config_user_agent=${shq(ua)} npm_execpath=${shq(exe)} npm_command=${shq(command)}; "
 }
 
@@ -993,7 +993,7 @@ priv fn dispatch(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, 
     if c == "store" { return cmd_store(o)? }
     if c == "cache" { return cmd_cache(o)? }
     if c == "version" {
-        std.sys.Stdio.write_out("bnpm 0.2.0 (blood)\n") ?? ()
+        std.sys.Stdio.write_out("bnpm 0.3.0 (blood)\n") ?? ()
         return 0
     }
     if c == "help" {

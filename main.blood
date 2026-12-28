@@ -140,7 +140,7 @@ priv fn read_text(path: str) -> Option<str> needs { std.sys.Fs } {
 priv fn memo_key(specs: Vec<str>, p: bnpm.lock.Project, include_dev: bool) -> str needs { std.sys.Env, bnpm.sys.Native } {
     let text = std.text.join(specs, "\n")
     text.push("\ndev=${include_dev}\nregistry=${std.sys.Env.var("BNPM_REGISTRY") ?? "https://registry.npmjs.org"}")
-    text.push("\nplatform=${bnpm.install.host_os()}/${bnpm.install.host_cpu()}/${bnpm.install.host_libc()}\nbnpm=0.2.0")
+    text.push("\nplatform=${bnpm.install.host_os()}/${bnpm.install.host_cpu()}/${bnpm.install.host_libc()}\nbnpm=0.3.0")
     for ov in p.overrides { text.push("\noverride ${ov.name} ${ov.spec}") }
     let out: Vec<u8> = Vec.filled(64, 0u8)
     let _ = bnpm.sys.Native.sha512(text, mut out)

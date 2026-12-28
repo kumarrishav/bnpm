@@ -3,7 +3,7 @@ namespace bnpm.store
 /// Offline CPU benchmark of the unpack path (verify + inflate + tar + write) over real tarballs.
 test "perf: unpack the mid project's tarballs" {
     provide { std.sys.Host, bnpm.sys.Native } {
-        let dir = "/private/tmp/claude-501/-Users-kumarrishav/82c7f6e0-82c8-4845-8289-e7b0f007dec9/scratchpad/inflate/tgz"
+        let dir = std.sys.Env.var("BNPM_PERF_TARBALLS") ?? return
         let ents = std.sys.Fs.list(dir) ?? []
         let bodies: Vec<Vec<u8>> = []
         for e in ents { bodies.push(std.sys.Fs.read("$dir/${e.name}") ?? []) }
@@ -26,7 +26,7 @@ test "perf: unpack the mid project's tarballs" {
 
 test "perf: stages (inflate only, inflate+tar parse)" {
     provide { std.sys.Host, bnpm.sys.Native } {
-        let dir = "/private/tmp/claude-501/-Users-kumarrishav/82c7f6e0-82c8-4845-8289-e7b0f007dec9/scratchpad/inflate/tgz"
+        let dir = std.sys.Env.var("BNPM_PERF_TARBALLS") ?? return
         let ents = std.sys.Fs.list(dir) ?? []
         let bodies: Vec<Vec<u8>> = []
         for e in ents { bodies.push(std.sys.Fs.read("$dir/${e.name}") ?? []) }

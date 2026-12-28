@@ -1,0 +1,58 @@
+# Security model
+
+bnpm treats the registry, tarballs and package metadata as untrusted input.
+
+## Transport and identity
+
+- Every request is HTTPS with peer and host verification. Plain HTTP is refused. The one
+  exception is `publish` to `localhost`, for local registries.
+- Registry tokens from `.npmrc` (`//host/path/:_authToken`) and `NPM_TOKEN` are sent only to
+  URLs under that registry's prefix. Never to tarball hosts, git archive hosts or anywhere a
+  redirect leads (curl does not forward custom `Authorization` headers to other hosts).
+- Scoped registries (`@scope:registry=`) route every request for that scope, so a private
+  scope cannot be served by the public registry.
+
+## Integrity
+
+- Each tarball's SHA-512 (or, for very old packages, SHA-1) from the registry metadata is
+  verified **before** anything is unpacked. A mismatch fails the install.
+- Git and tarball-URL dependencies have the integrity of the exact bytes downloaded recorded
+  in the lockfile. Later installs verify against it, so a moved branch or a swapped file is
+  detected.
+- The lockfile records the integrity of every package, so `bnpm ci` installs exactly what
+  was locked.
+
+## Extraction
+
+Tarballs are read by Blood's validating tar reader in its strict mode:
+
+- Entries with `..`, absolute paths, or paths that would escape the package are refused.
+- Symlink and hard-link entries are never created.
+- Files are written through directory handles (`openat`) inside a fresh temporary folder,
+  which is published to the store with an atomic rename. A half-written package is never
+  visible.
+- Unpacked size is capped (1 GiB per package).
+
+## Lifecycle scripts
+
+- Dependency `preinstall`, `install` and `postinstall` scripts run only for packages listed
+  in `trustedDependencies` or `pnpm.onlyBuiltDependencies`. bnpm names the ones it skipped.
+- A project that runs trusted scripts, or applies patches, uses the project-local layout,
+  so a script or patch can never modify a package shared with other projects in the global
+  store.
+- `--ignore-scripts` disables all scripts, the project's own included.
+- Values passed to scripts (package name, version, paths) are shell-quoted.
+
+## Supply-chain controls
+
+- `--minimum-release-age <minutes>` (or `minimumReleaseAge` in `pnpm-workspace.yaml`)
+  never picks a version younger than the cutoff. That gives the registry time to catch a
+  malicious release before your install sees it.
+- `bnpm audit` checks every locked version against the registry's advisory database.
+- `bnpm pack` never includes `.npmrc`, and `bnpm publish` refuses `"private": true`
+  packages.
+
+## Reporting
+
+Please report vulnerabilities privately through GitHub's security advisories on this
+repository rather than in a public issue.
