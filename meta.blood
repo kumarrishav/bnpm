@@ -32,6 +32,33 @@ pub struct VersionAt {
     /// The version's raw JSON object is `blob[start..start + len]`.
     pub start: u64
     pub len: u64
+    /// Publish time (ms since the epoch) when the packument carried `time`, else 0.
+    pub time_ms: i64 = 0
+}
+
+priv fn iso_num(t: str, a: u64, b: u64) -> i64 { (std.num.parse_u64(t[a..b].clone()) ?? 0).to_i64() }
+
+/// Milliseconds since the epoch for an ISO-8601 UTC timestamp (`2024-01-15T10:30:00.123Z`),
+/// or 0 when it doesn't parse.
+pub fn iso_ms(t: str) -> i64 {
+    if t.len() < 19 { return 0 }
+    let y = iso_num(t, 0, 4)
+    let mo = iso_num(t, 5, 7)
+    let d = iso_num(t, 8, 10)
+    let h = iso_num(t, 11, 13)
+    let mi = iso_num(t, 14, 16)
+    let s = iso_num(t, 17, 19)
+    let ms: i64 = if t.len() >= 23 && t.byte(19) == '.' { iso_num(t, 20, 23) } else { 0 }
+    if y == 0 || mo == 0 || d == 0 { return 0 }
+    // days from civil (Howard Hinnant)
+    let yy = if mo <= 2 { y - 1 } else { y }
+    let era = (if yy >= 0 { yy } else { yy - 399 }) / 400
+    let yoe = yy - era * 400
+    let mp = if mo > 2 { mo - 3 } else { mo + 9 }
+    let doy = (153 * mp + 2) / 5 + d - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    let days = era * 146097 + doe - 719468
+    ((days * 24 + h) * 60 + mi) * 60_000 + s * 1000 + ms
 }
 
 pub struct Packument {
@@ -47,6 +74,8 @@ pub struct Packument {
     pub lite: bool = false
     /// The registry's ETag for this document, for If-None-Match revalidation.
     pub etag: str = ""
+    /// Minimum release age: versions published after this instant (ms) are not picked.
+    pub cutoff_ms: i64 = 0
     /// One exact version's document (`/<name>/<version>`), fetched for an exact-version spec.
     /// It says nothing about other versions or dist-tags, so it is cached under its own
     /// `name@version` key, never as the package's packument.
@@ -185,6 +214,7 @@ pub fn parse_packument(body: [u8]) -> Packument fails { BadMeta } {
     let tags: Vec<Dep> = []
     let versions: Vec<VersionAt> = []
     let blob = std.bytes.Bytes.with_capacity(body.len())
+    let times: Vec<Dep> = []
     let src = body
     let root = std.json.skip_ws(src, 0)
     try {
@@ -193,6 +223,8 @@ pub fn parse_packument(body: [u8]) -> Packument fails { BadMeta } {
                 name = std.json.Cursor.new(src[vs..ve]).as_str()?
             } else if std.json.key_eq(key, "dist-tags") {
                 str_map(std.json.Cursor.new(src[vs..ve]), mut tags)?
+            } else if std.json.key_eq(key, "time") && src[vs] == '{' {
+                str_map(std.json.Cursor.new(src[vs..ve]), mut times)?
             } else if std.json.key_eq(key, "versions") && src[vs] == '{' {
                 let _ = scan_object(src, vs) { vkey, s, e =>
                     let text = std.json.key_str(vkey)?
@@ -209,6 +241,13 @@ pub fn parse_packument(body: [u8]) -> Packument fails { BadMeta } {
     } catch {
         std.json.Bad { .. } => fail BadMeta { what: "malformed packument JSON" },
         _ => ?
+    }
+    if !times.is_empty() {
+        let tm: Map<str, str> = []
+        for t in times { tm.insert(t.name.clone(), t.spec.clone()) }
+        for k in 0..versions.len() {
+            if tm.lookup(versions[k].text) is .Some(iso) { versions[k].time_ms = iso_ms(iso) }
+        }
     }
     Packument { name, blob: std.bytes.Bytes.into_vec(move blob), tags, versions }
 }
@@ -312,6 +351,11 @@ pub fn decode_manifest(c: std.json.Cursor, fallback_name: str) -> Manifest fails
 }
 
 /// Picks the highest version satisfying `spec` (a range or a dist-tag).
+/// Minimum release age: a version with no known publish time is not trusted either.
+priv fn old_enough(p: Packument, i: u64) -> bool {
+    p.cutoff_ms == 0 || (p.versions[i].time_ms > 0 && p.versions[i].time_ms <= p.cutoff_ms)
+}
+
 pub fn Packument.pick(p: Packument, spec: str) -> Option<u64> {
     let s = spec.trim()
     if !bnpm.semver.looks_like_range(s) {
@@ -329,14 +373,14 @@ pub fn Packument.pick(p: Packument, spec: str) -> Option<u64> {
     for t in p.tags {
         if t.name == "latest" {
             for i in 0..p.versions.len() {
-                if p.versions[i].text == t.spec && r.test(p.versions[i].v) { return .Some(i) }
+                if p.versions[i].text == t.spec && r.test(p.versions[i].v) && old_enough(p, i) { return .Some(i) }
             }
         }
     }
     let best: Option<u64> = .None
     for i in 0..p.versions.len() {
         let v = p.versions[i].v
-        if r.test(v) {
+        if r.test(v) && old_enough(p, i) {
             let better = if best is .Some(b) { v.cmp(p.versions[b].v) == .Greater } else { true }
             if better { best = .Some(i) }
         }

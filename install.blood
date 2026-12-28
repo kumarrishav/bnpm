@@ -109,6 +109,9 @@ pub struct Config {
     /// Request `/<name>/latest` alongside each full packument and resolve from it when it
     /// satisfies the range; the full document finishes in the background for the cache.
     pub parallel_latest: bool = true
+    /// Minimum release age in ms (0: off). Versions younger than this are never picked;
+    /// metadata then comes from full packuments, which carry publish times.
+    pub min_age_ms: i64 = 0
 }
 
 pub struct Stats {
@@ -340,6 +343,7 @@ priv fn meta_work(j: MetaJob, cfg: Config, now_ms: i64) -> MetaResult needs { st
         return try {
             // parse only: the cache is written after resolution, off the critical path
             let p = if j.pinned { bnpm.meta.pinned_packument(j.body.clone(), j.name)? } else if j.lite { bnpm.meta.lite_packument(j.body.clone(), j.name)? } else { bnpm.meta.parse_packument(j.body)? }
+            if cfg.min_age_ms > 0 { p.cutoff_ms = now_ms - cfg.min_age_ms }
             p.etag = j.etag.clone()
             MetaResult { name: j.name.clone(), pack: .Some(p), from_cache: false, err: "" }
         } catch {
@@ -347,6 +351,8 @@ priv fn meta_work(j: MetaJob, cfg: Config, now_ms: i64) -> MetaResult needs { st
         }
     }
     let miss = MetaResult { name: j.name.clone(), pack: .None, from_cache: true, err: "" }
+    // the metadata cache keeps no publish times
+    if cfg.min_age_ms > 0 { return miss }
     let mp = meta_path(cfg, j.name)
     let pinned = false
     let bytes = try { std.sys.Fs.read(mp)? } catch { std.sys.IoError { .. } => {
@@ -469,6 +475,12 @@ priv fn on_remote_body(mut e: Engine, url: str, body: [u8]) needs { std.sys.Fs, 
 }
 
 priv fn fetch_meta(mut e: Engine, name: str) needs { bnpm.sys.Native } {
+    if e.cfg.min_age_ms > 0 {
+        if e.full_pending.contains(name) { return }
+        let id = submit(mut e, packument_url(e.cfg, name), 4)
+        e.req_meta.insert(id, name.clone())
+        return
+    }
     if !e.need_full.contains(name) && e.exact.lookup(name) is .Some(ver) {
         let id = submit(mut e, "${packument_url(e.cfg, name)}/$ver", 2)
         e.req_meta.insert(id, name.clone())
@@ -501,7 +513,7 @@ priv fn fetch_meta(mut e: Engine, name: str) needs { bnpm.sys.Native } {
 }
 
 priv fn persist_meta(e: Engine) needs { std.tasks.Tasks, std.sys.Fs, bnpm.sys.Native } {
-    if e.fresh_packs.is_empty() { return }
+    if e.fresh_packs.is_empty() || e.cfg.min_age_ms > 0 { return }
     // only each name's final packument: a full one supersedes a latest-only one
     let fresh: Set<u64> = []
     for i in e.fresh_packs { let _ = fresh.insert(i) }

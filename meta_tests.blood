@@ -105,3 +105,10 @@ test "version documents: install scripts detected from scripts and gypfile" {
         assert !c.has_install_script
     }
 }
+
+test "ISO timestamps convert to epoch milliseconds" {
+    assert iso_ms("1970-01-01T00:00:00.000Z") == 0
+    assert iso_ms("2024-01-15T10:30:00.123Z") == 1705314600123
+    assert iso_ms("2000-02-29T00:00:00Z") == 951782400000
+    assert iso_ms("garbage") == 0
+}

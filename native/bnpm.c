@@ -456,6 +456,10 @@ static int32_t submit_job(uint64_t id, const uint8_t *url, size_t url_len, uint3
     curl_easy_setopt(e, CURLOPT_BUFFERSIZE, 524288L);
     struct curl_slist *h = NULL;
     if (kind == 2) curl_easy_setopt(e, CURLOPT_ACCEPT_ENCODING, ""); // full version document
+    if (kind == 4) { // full packument with publish times (minimum release age)
+        curl_easy_setopt(e, CURLOPT_ACCEPT_ENCODING, "");
+        h = curl_slist_append(h, "Accept: application/json");
+    }
     if (kind == 0) {
         curl_easy_setopt(e, CURLOPT_ACCEPT_ENCODING, "");
         h = curl_slist_append(h, "Accept: application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8, */*");
