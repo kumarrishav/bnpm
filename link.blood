@@ -59,6 +59,15 @@ priv fn real_target(p: str) -> str needs { bnpm.sys.Native } {
     std.text.from_utf8_slice(buf[0..n.to_u64()]) ?? p.clone()
 }
 
+/// Removes a .bnpm entry: a link (into the global store) is unlinked, never followed.
+priv fn drop_entry(p: str) needs { std.sys.Fs, bnpm.sys.Native } {
+    if bnpm.sys.Native.kind(p) == 3 {
+        let _ = bnpm.sys.Native.unlink(p)
+        return
+    }
+    let _ = try { std.sys.Fs.remove_tree(p)? } catch { std.sys.IoError { .. } => () }
+}
+
 priv fn safe_rel(p: str) -> bool {
     !p.is_empty() && !p.starts_with("/") && !p.contains("..") && !p.contains("\\")
 }
@@ -163,7 +172,14 @@ priv fn link_global(root: str, store: str, g: bnpm.install.Graph, local_names: V
             let .Some(j) = g.find(d.spec) else { continue }
             if g.nodes[j].skip { continue }
             ensure_scope_dir(base, d.name, mut made)
-            let target = if local.contains(j) { "${ups(d.name, 2)}${bnpm.install.key_dir(g.nodes[j].key)}/node_modules/${g.nodes[j].name}" } else { ldir[j] }
+            // Always a path inside the project (Turbopack does not follow a link straight out
+            // of it): a store package is reached through its own .bnpm entry, itself a link
+            // into the global store, as Bun lays it out.
+            let jd = bnpm.install.key_dir(g.nodes[j].key)
+            if !local.contains(j) && live.insert(jd.clone()) {
+                let _ = put_link(bnpm.gvs.entry_dir(store, g.nodes[j].key, gl.hashes[j]), "$vdir/$jd")
+            }
+            let target = "${ups(d.name, 2)}$jd/node_modules/${g.nodes[j].name}"
             if put_link(target, "$base/${d.name}") { st.symlinks += 1 }
         }
     }
@@ -199,13 +215,13 @@ priv fn link_global(root: str, store: str, g: bnpm.install.Graph, local_names: V
     let top = try { std.sys.Fs.list(nm)? } catch { std.sys.IoError { .. } => [] }
     for ent in top {
         if ent.name.starts_with(".") || roots.contains(ent.name) { continue }
-        let _ = try { std.sys.Fs.remove_tree("$nm/${ent.name}")? } catch { std.sys.IoError { .. } => () }
+        drop_entry("$nm/${ent.name}")
     }
     // a project switching from the local layout drops its old copies
     let virt = try { std.sys.Fs.list(vdir)? } catch { std.sys.IoError { .. } => [] }
     for ent in virt {
         if ent.name == "node_modules" || ent.name.starts_with(".") || live.contains(ent.name) { continue }
-        let _ = try { std.sys.Fs.remove_tree("$vdir/${ent.name}")? } catch { std.sys.IoError { .. } => () }
+        drop_entry("$vdir/${ent.name}")
     }
     st
 }
@@ -267,12 +283,12 @@ pub fn link(root: str, store: str, g: bnpm.install.Graph, global: bool, local_na
     let top = try { std.sys.Fs.list(nm)? } catch { std.sys.IoError { .. } => [] }
     for ent in top {
         if ent.name.starts_with(".") || roots.contains(ent.name) { continue }
-        let _ = try { std.sys.Fs.remove_tree("$nm/${ent.name}")? } catch { std.sys.IoError { .. } => () }
+        drop_entry("$nm/${ent.name}")
     }
     let virt = try { std.sys.Fs.list(vdir)? } catch { std.sys.IoError { .. } => [] }
     for ent in virt {
         if ent.name == "node_modules" || ent.name.starts_with(".") || live.contains(ent.name) { continue }
-        let _ = try { std.sys.Fs.remove_tree("$vdir/${ent.name}")? } catch { std.sys.IoError { .. } => () }
+        drop_entry("$vdir/${ent.name}")
     }
     st
 }
@@ -373,7 +389,7 @@ pub fn link_hoisted(root: str, store: str, g: bnpm.install.Graph) -> LinkStats n
     let ents = try { std.sys.Fs.list(nm)? } catch { std.sys.IoError { .. } => [] }
     for ent in ents {
         if ent.name.starts_with(".bnpm-") { continue }
-        let _ = try { std.sys.Fs.remove_tree("$nm/${ent.name}")? } catch { std.sys.IoError { .. } => () }
+        drop_entry("$nm/${ent.name}")
     }
     let _ = try { std.sys.Fs.make_dir_all("$nm/.bin")? } catch { std.sys.IoError { .. } => fail LinkError { what: "cannot create $nm" } }
     // materialize level by level (parents before what nests inside them), in parallel

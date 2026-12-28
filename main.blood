@@ -469,14 +469,15 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
             if n.has_install_script && project.trusted.contains(n.name) { runs_scripts = true }
         }
     }
-    // Next.js's Turbopack only resolves `next` inside the project directory, so in Next.js
-    // projects `next` (and whatever depends on it) gets a local copy while everything else
-    // stays in the global store, as Bun does. BNPM_GLOBAL_STORE=0 forces the local layout.
+    // Next.js's Turbopack bundles only modules whose real path is inside the project (next
+    // build in Next 16, next dev --turbopack in 15): a global store, even with next itself
+    // copied locally, fails there (Bun's global store does too). Next.js projects get the
+    // project-local layout; BNPM_GLOBAL_STORE=1 forces the global store.
     let uses_next = false
     for n in g.nodes { if n.name == "next" { uses_next = true } }
     let gvs_env = std.sys.Env.var("BNPM_GLOBAL_STORE") ?? ""
-    let global = !o.local_store && !runs_scripts && gvs_env != "0"
-    let local_names: Vec<str> = if uses_next && gvs_env != "1" { ["next"] } else { [] }
+    let global = !o.local_store && !runs_scripts && gvs_env != "0" && (!uses_next || gvs_env == "1")
+    let local_names: Vec<str> = []
     let ls = if hoisted_layout(root, o, cfg.npmrc) {
         try { bnpm.link.link_hoisted(root, cfg.store, g)? } catch { bnpm.link.LinkError { what } => fail CliError { what } }
     } else {
