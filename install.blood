@@ -1175,8 +1175,6 @@ priv fn extract_worker(store: str, plan: Plan) -> Vec<Outcome> needs { std.sys.F
         let payload: Vec<u8> = Vec.filled(meta[3], 0u8)
         let _ = bnpm.sys.Native.net_payload(id, mut payload)
         let blen = meta[2]
-        let digest: Vec<u8> = Vec.filled(64, 0u8)
-        let has_digest = bnpm.sys.Native.net_digest(id, mut digest) == 0
         bnpm.store.ensure_len(mut body_buf, blen)
         let _ = bnpm.sys.Native.net_take(id, mut body_buf)
         let body = body_buf[0..blen]
@@ -1198,7 +1196,7 @@ priv fn extract_worker(store: str, plan: Plan) -> Vec<Outcome> needs { std.sys.F
         }
         let n = try {
             let integ = bnpm.store.Integrity.parse(j.integrity)?
-            bnpm.store.add_tarball_hashed(store, j.store_key, integ, body, digest[0..if has_digest { 64u64 } else { 0u64 }], j.bins, mut scratch)?
+            bnpm.store.add_tarball(store, j.store_key, integ, body, j.bins, mut scratch)?
         } catch {
             bnpm.store.StoreError { what } => {
                 outs.push(Outcome { node: j.node, status: 200, downloaded: body.len(), unpacked: 0, err: "${j.key}: $what" })
