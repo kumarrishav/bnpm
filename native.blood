@@ -39,6 +39,7 @@ pub shareable extern service Native {
     fn http_take(mut out: [u8]) -> i32 = "bn_http_take";
     fn big_inflate(input: [u8], want: u64) -> i64 = "bn_big_inflate";
     fn big_read(at: u64, mut out: [u8]) -> i64 = "bn_big_read";
+    fn big_release() = "bn_big_release";
     fn net_add_auth(prefix: [u8], token: [u8]) -> i32 = "bn_net_add_auth";
     fn gz_open() -> u64 = "bn_gz_open";
     fn gz_close(h: u64) = "bn_gz_close";

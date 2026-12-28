@@ -197,6 +197,8 @@ pub fn add_tarball(root: str, key: str, integ: Integrity, tgz: [u8], bins: Vec<s
         use_big = bnpm.sys.Native.big_inflate(tgz, isize) == isize.to_i64()
         use_whole = use_big
     }
+    // always hand a giant buffer (and its turn) back, on every exit path
+    defer { if isize > SCRATCH_CAP && isize <= BIG_CAP { bnpm.sys.Native.big_release() } }
     let r = tar.Reader.with_options(tar.Options.standard())
     let dirs: Set<str> = []
     let total: u64 = 0
