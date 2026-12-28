@@ -77,8 +77,13 @@ priv fn link_one(vdir: str, store: str, g: bnpm.install.Graph, i: u64) -> (u64, 
         // a package already published into the global store leaves a symlink behind: copy
         // from the real directory so node_modules never points outside the project
         let src = if bnpm.sys.Native.kind(src0) == 3 { real_target(src0) } else { src0 }
-        let ok = try { std.sys.Fs.make_dir_all(base)?; true } catch { std.sys.IoError { .. } => false }
-        if !ok { return (0, 0, "mkdir $base") }
+        // `vdir` exists already: two single mkdirs, not a walk up every ancestor per package
+        let m1 = bnpm.sys.Native.mkdir("$vdir/${bnpm.install.key_dir(n.key)}")
+        let m2 = if m1 == 0 || m1 == 17 { bnpm.sys.Native.mkdir(base) } else { m1 }
+        if m2 != 0 && m2 != 17 {
+            let ok = try { std.sys.Fs.make_dir_all(base)?; true } catch { std.sys.IoError { .. } => false }
+            if !ok { return (0, 0, "mkdir $base") }
+        }
         ensure_scope_dir(base, n.name, mut made)
         let rc = bnpm.sys.Native.clone_tree(src, dest)
         if rc != 0 && rc != 17 { return (0, 0, "clone ${n.key} failed (errno $rc)") }
