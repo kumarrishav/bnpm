@@ -855,7 +855,9 @@ priv fn cmd_outdated(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Std
     let p = load_project(root)?
     let g = load_lock(root)?
     let registry = std.sys.Env.var("BNPM_REGISTRY") ?? "https://registry.npmjs.org"
-    let _ = bnpm.sys.Native.net_start(16, std.sys.Env.var("NPM_TOKEN") ?? "")
+    let tok = std.sys.Env.var("NPM_TOKEN") ?? ""
+    if !tok.is_empty() { let _ = bnpm.sys.Native.net_add_auth("$registry/", tok) }
+    let _ = bnpm.sys.Native.net_start(16, "")
     let deps: Vec<(bnpm.meta.Dep, bool)> = []
     for d in p.deps { if !is_local(d.spec) && !d.spec.starts_with("npm:") { deps.push((d.clone(), false)) } }
     for d in p.dev_deps { if !is_local(d.spec) && !d.spec.starts_with("npm:") { deps.push((d.clone(), true)) } }

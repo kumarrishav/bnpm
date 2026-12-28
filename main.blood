@@ -147,6 +147,24 @@ priv fn memo_key(specs: Vec<str>, p: bnpm.lock.Project, include_dev: bool) -> st
     std.enc.hex_str(out[0..16])
 }
 
+/// The layout asked for by --linker, the project's .npmrc or pnpm-workspace.yaml (what the
+/// up-to-date check can see without the environment).
+priv fn requested_layout(root: str, o: Opts) -> str needs { std.sys.Fs } {
+    if !o.linker.is_empty() { return if o.linker == "hoisted" { "hoisted" } else { "isolated" } }
+    if read_text("$root/.npmrc") is .Some(t) {
+        for line in t.split("\n") {
+            let x = line.trim()
+            if x.starts_with("node-linker") && x.contains("hoisted") { return "hoisted" }
+        }
+    }
+    if read_text("$root/pnpm-workspace.yaml") is .Some(y) {
+        for line in y.split("\n") {
+            if line.trim().starts_with("nodeLinker:") && line.contains("hoisted") { return "hoisted" }
+        }
+    }
+    "isolated"
+}
+
 /// Flat npm-style node_modules: --linker hoisted (bun), node-linker=hoisted in .npmrc or
 /// nodeLinker: hoisted in pnpm-workspace.yaml (pnpm), or BNPM_LINKER=hoisted.
 priv fn hoisted_layout(root: str, o: Opts, rc: bnpm.npmrc.NpmRc) -> bool needs { std.sys.Fs, std.sys.Env } {
@@ -451,8 +469,11 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
         lock_fresh: fresh,
         lite_first: (std.sys.Env.var("BNPM_LITE_METADATA") ?? "0") == "1",
     }
+    // NPM_TOKEN authenticates to the default registry only, never to other hosts (tarball
+    // URLs, git archives), the same scoping .npmrc tokens get.
     let auth = std.sys.Env.var("NPM_TOKEN") ?? ""
-    if bnpm.sys.Native.net_start(64, auth) != 0 { fail CliError { what: "cannot start the HTTP engine" } }
+    if !auth.is_empty() { let _ = bnpm.sys.Native.net_add_auth("${cfg.registry}/", auth) }
+    if bnpm.sys.Native.net_start(64, "") != 0 { fail CliError { what: "cannot start the HTTP engine" } }
     // link:/file: dependencies are symlinked to their folder, not resolved from the registry
     let locals: Vec<bnpm.meta.Dep> = []
     let wants: Vec<bnpm.meta.Dep> = []
@@ -508,7 +529,8 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
     locals = root_locals
     // Fast path: node_modules already matches this exact lockfile.
     let state_path = "$root/node_modules/.bnpm/.state"
-    if fresh && (read_text(state_path) ?? "") == lock_text && locals.is_empty() && member_locals.is_empty() {
+    let same_layout = (read_text("$root/node_modules/.bnpm/.layout") ?? "isolated") == requested_layout(root, o)
+    if fresh && same_layout && (read_text(state_path) ?? "") == lock_text && locals.is_empty() && member_locals.is_empty() {
         if !o.quiet { std.sys.Stdio.write_out("Already up to date (${now() - t0}ms)\n") ?? () }
         return 0
     }
@@ -561,7 +583,12 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
     // patched packages are rewritten in place, so they never live in the shared store
     let global = !o.local_store && !runs_scripts && project.patches.is_empty() && gvs_env != "0" && (!uses_next || gvs_env == "1")
     let local_names: Vec<str> = []
-    let ls = if hoisted_layout(root, o, cfg.npmrc) {
+    let hoisted = hoisted_layout(root, o, cfg.npmrc)
+    // leaving a hoisted layout: its real package folders would block the isolated links
+    if !hoisted && (read_text("$root/node_modules/.bnpm/.layout") ?? "") == "hoisted" {
+        let _ = try { std.sys.Fs.remove_tree("$root/node_modules")? } catch { std.sys.IoError { .. } => () }
+    }
+    let ls = if hoisted {
         try { bnpm.link.link_hoisted(root, cfg.store, g)? } catch { bnpm.link.LinkError { what } => fail CliError { what } }
     } else {
         try { bnpm.link.link(root, cfg.store, g, global, local_names)? } catch { bnpm.link.LinkError { what } => fail CliError { what } }
@@ -572,6 +599,7 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
         let (path, d) = ml
         link_locals("$root/$path", [d.clone()])?
     }
+    let _ = bnpm.sys.Native.write_file("$root/node_modules/.bnpm/.layout", if hoisted { "hoisted" } else { "isolated" }, 420)
     apply_patches(root, cfg.store, g, ls.dirs, project)?
     let t_linked = now()
     let scripts = run_scripts(root, g, ls.dirs, project, o)?
@@ -608,6 +636,9 @@ priv fn up_to_date(o: Opts) -> bool needs { std.sys.Fs, std.sys.Stdio, bnpm.sys.
     let lockfile = try { bnpm.lock.read(lock_text)? } catch { bnpm.lock.LockError { .. } => return false }
     let ms = members(root, project)
     if lockfile.specs != workspace_specs(project, ms, !o.prod) { return false }
+    // a different node_modules layout was asked for than the one on disk
+    let layout = read_text("$root/node_modules/.bnpm/.layout") ?? "isolated"
+    if layout != requested_layout(root, o) { return false }
     if !ms.is_empty() { return false }
     for d in project.deps { if is_local(d.spec) || d.spec.starts_with("workspace:") { return false } }
     if !o.quiet { std.sys.Stdio.write_out("Already up to date (${now() - t0}ms)\n") ?? () }
