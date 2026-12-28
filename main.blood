@@ -113,6 +113,8 @@ priv fn parse_args(args: Vec<str>) -> Opts fails { CliError } {
             o.adds.push(a)
         }
     }
+    // like npm, pnpm and bun: no command shows the help instead of installing
+    if first { o.cmd = "help" }
     if o.cmd == "ci" {
         o.cmd = "install"
         o.frozen = true
@@ -559,10 +561,11 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
         let _ = try { std.sys.Fs.make_dir_all("${store_root()}/memo")? } catch { std.sys.IoError { .. } => () }
         let _ = try { std.sys.Fs.write_atomic(memo_path, "${now()}\n$new_lock")? } catch { std.sys.IoError { .. } => () }
     }
-    if new_lock != lock_text {
+    // --frozen-lockfile / ci never rewrite the lockfile (it already matched package.json)
+    if new_lock != lock_text && !o.frozen {
         let _ = try { std.sys.Fs.write_atomic(lock_path, new_lock)? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot write bnpm-lock.json" } }
     }
-    if pj_text != original_pj {
+    if pj_text != original_pj && !o.frozen {
         let _ = try { std.sys.Fs.write_atomic(pj_path, pj_text)? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot write package.json" } }
     }
     // Packages that run trusted lifecycle scripts mutate their own directory, so a project
@@ -603,7 +606,7 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
     apply_patches(root, cfg.store, g, ls.dirs, project)?
     let t_linked = now()
     let scripts = run_scripts(root, g, ls.dirs, project, o)?
-    let _ = try { std.sys.Fs.write_atomic(state_path, new_lock)? } catch { std.sys.IoError { .. } => () }
+    let _ = try { std.sys.Fs.write_atomic(state_path, if o.frozen { lock_text.clone() } else { new_lock.clone() })? } catch { std.sys.IoError { .. } => () }
     for w in warnings { std.sys.Stdio.eprintln("warn: $w") }
     if o.quiet { return 0 }
     let active: u64 = 0

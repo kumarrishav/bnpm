@@ -27,6 +27,9 @@ pub struct Node {
     pub size: u64 = 0
     /// For a tarball-URL or git dependency: the normalized tarball URL it came from.
     pub source: str = ""
+    /// Aliases of this package's optionalDependencies: those edges don't make a dependency
+    /// required.
+    pub opt_names: Vec<str> = []
 }
 
 /// The tarball URL for a tarball-URL or git-host spec, or "" when the spec is something else.
@@ -212,6 +215,8 @@ pub struct Graph {
     pub root_deps: Vec<bnpm.meta.Dep> = []
     /// workspace members (empty outside a workspace)
     pub importers: Vec<Importer> = []
+    /// Nodes know which of their edges are optional (lockfile v2, or a fresh resolution).
+    pub opt_info: bool = true
 }
 
 pub fn Graph.find(g: Graph, key: str) -> Option<u64> { g.index.lookup(key) }
@@ -309,6 +314,8 @@ priv struct Engine {
     remote_req: Map<u64, str> = []
     remote_wait: Map<str, Vec<Want>> = []
     remote_keys: Map<str, str> = []
+    /// Root (and member, as "path\talias") dependencies that are optional.
+    root_optional: Set<str> = []
     /// Full-packument requests resolution does not wait for (their `/latest` is in flight too).
     req_bg: Set<u64> = []
     /// Names whose full packument is in flight in the background.
@@ -492,7 +499,7 @@ priv fn on_remote_body(mut e: Engine, url: str, body: [u8]) needs { std.sys.Fs, 
     let key = "$name@$version+${std.enc.hex_str(digest)[0..12]}"
     e.remote_keys.insert(url.clone(), key.clone())
     if e.g.find(key).is_none() {
-        let n = Node { key: key.clone(), name: name.clone(), version, tarball: url.clone(), integrity: integ.to_sri(), peers: m.peer_deps.clone(), peer_optional: m.peer_optional.clone(), bins: m.bins.clone(), has_install_script: m.has_install_script, source: url.clone() }
+        let n = Node { key: key.clone(), name: name.clone(), version, tarball: url.clone(), integrity: integ.to_sri(), peers: m.peer_deps.clone(), peer_optional: m.peer_optional.clone(), bins: m.bins.clone(), has_install_script: m.has_install_script, source: url.clone(), opt_names: dep_names(m.optional_deps) }
         let i = e.g.add(move n)
         want_tarball(mut e, i)
         for d in m.deps {
@@ -960,6 +967,7 @@ priv fn process_want(mut e: Engine, w0: Want) needs { std.sys.Fs, bnpm.sys.Nativ
         cpu: m.cpu.clone(),
         libc,
         size: m.size,
+        opt_names: dep_names(m.optional_deps),
     }
     let i = e.g.add(move n)
     attach(mut e, w.parent, w.alias, key)
@@ -974,6 +982,43 @@ priv fn process_want(mut e: Engine, w0: Want) needs { std.sys.Fs, bnpm.sys.Nativ
             e.work.push(Want { parent: key.clone(), alias: d.name.clone(), name: real, spec, optional: true })
         }
     }
+}
+
+priv fn dep_names(ds: Vec<bnpm.meta.Dep>) -> Vec<str> {
+    let out: Vec<str> = []
+    for d in ds { out.push(d.name.clone()) }
+    out
+}
+
+/// npm's rule, independent of resolution order: a package is optional only when every path
+/// to it from a required root dependency goes through an optional edge (optionalDependencies
+/// or an optional peer).
+priv fn fix_optional(mut e: Engine) {
+    if !e.g.opt_info || (!e.lock.nodes.is_empty() && !e.lock.opt_info) { return }
+    let required: Set<u64> = []
+    let queue: Vec<u64> = []
+    for d in e.g.root_deps {
+        if e.root_optional.contains(d.name) { continue }
+        if e.g.find(d.spec) is .Some(i) { if required.insert(i) { queue.push(i) } }
+    }
+    for im in e.g.importers {
+        for d in im.deps {
+            if e.root_optional.contains("${im.path}\t${d.name}") { continue }
+            if e.g.find(d.spec) is .Some(i) { if required.insert(i) { queue.push(i) } }
+        }
+    }
+    let at: u64 = 0
+    while at < queue.len() {
+        let i = queue[at]
+        at += 1
+        let n = e.g.nodes[i]
+        for d in n.deps {
+            if n.opt_names.contains(d.name) || n.peer_optional.contains(d.name) { continue }
+            if e.g.find(d.spec) is .Some(j) { if required.insert(j) { queue.push(j) } }
+        }
+    }
+    // another platform's binary stays optional: a lockfile must never make other machines need it
+    for i in 0..e.g.nodes.len() { e.g.nodes[i].optional = !required.contains(i) || e.g.nodes[i].skip }
 }
 
 /// Peers resolve to the root's copy, else any resolved copy that satisfies, else get installed.
@@ -992,10 +1037,18 @@ priv fn resolve_peers(mut e: Engine) -> bool {
             }
             if chosen.is_none() {
                 let r = try { Option.Some(bnpm.semver.Range.parse(spec)?) } catch { bnpm.semver.BadSemver { .. } => Option<bnpm.semver.Range>.None }
+                // the highest satisfying version already in the graph: graph order follows
+                // network arrival, so "first found" would make the lockfile vary between runs
+                let best_v: Option<bnpm.semver.Version> = .None
                 for n in e.g.nodes {
-                    if n.name == real && chosen.is_none() {
-                        let ok = if r is .Some(rr) { try { rr.test(bnpm.semver.Version.parse(n.version)?) } catch { bnpm.semver.BadSemver { .. } => false } } else { true }
-                        if ok { chosen = .Some(n.key.clone()) }
+                    if n.name != real || n.skip { continue }
+                    let v = try { Option.Some(bnpm.semver.Version.parse(n.version)?) } catch { bnpm.semver.BadSemver { .. } => Option<bnpm.semver.Version>.None }
+                    let .Some(vv) = v else { continue }
+                    let ok = if r is .Some(rr) { rr.test(vv) } else { true }
+                    let better = if best_v is .Some(bv) { vv.cmp(bv) == .Greater } else { true }
+                    if ok && better {
+                        chosen = .Some(n.key.clone())
+                        best_v = .Some(vv)
                     }
                 }
             }
@@ -1236,10 +1289,12 @@ pub fn run(cfg: Config, wants: Vec<bnpm.meta.Dep>, wants_optional: Vec<bnpm.meta
         e.work.push(Want { parent: "", alias: d.name.clone(), name: real, spec, optional: false })
     }
     for d in wants_optional {
+        let _ = e.root_optional.insert(d.name.clone())
         let (real, spec) = split_alias(d.name, d.spec)
         e.work.push(Want { parent: "", alias: d.name.clone(), name: real, spec, optional: true })
     }
     for m in members {
+        if m.optional { let _ = e.root_optional.insert("${m.path}\t${m.dep.name}") }
         let (real, spec) = split_alias(m.dep.name, m.dep.spec)
         e.work.push(Want { parent: "$IMPORTER${m.path}", alias: m.dep.name.clone(), name: real, spec, optional: m.optional })
     }
@@ -1251,6 +1306,7 @@ pub fn run(cfg: Config, wants: Vec<bnpm.meta.Dep>, wants_optional: Vec<bnpm.meta
         // A fresh lockfile resolves in milliseconds without the network; resolve first so the
         // workers can publish global-store entries as each package lands.
         resolve(mut e, false)
+        fix_optional(mut e)
         e.stats.resolved_at = bnpm.sys.Native.now_ms() - e.now_ms
         bnpm.sys.Native.net_seal()
         let plan = build_plan(e)
@@ -1267,7 +1323,8 @@ pub fn run(cfg: Config, wants: Vec<bnpm.meta.Dep>, wants_optional: Vec<bnpm.meta
         // the store never starts them.
         resolve(mut e, true)
         if e.tar_submitted == 0 {
-            e.stats.resolved_at = bnpm.sys.Native.now_ms() - e.now_ms
+            fix_optional(mut e)
+        e.stats.resolved_at = bnpm.sys.Native.now_ms() - e.now_ms
             bnpm.sys.Native.net_seal()
             finish_background(mut e)
             persist_meta(e)
@@ -1275,7 +1332,8 @@ pub fn run(cfg: Config, wants: Vec<bnpm.meta.Dep>, wants_optional: Vec<bnpm.meta
             results = scope {
                 let t = fork { std.tasks.par_map_dynamic(half, 1) { k => extract_worker(store, none) } }
                 resolve(mut e, false)
-                e.stats.resolved_at = bnpm.sys.Native.now_ms() - e.now_ms
+                fix_optional(mut e)
+        e.stats.resolved_at = bnpm.sys.Native.now_ms() - e.now_ms
                 bnpm.sys.Native.net_seal()
                 finish_background(mut e)
                 persist_meta(e)

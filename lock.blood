@@ -170,7 +170,7 @@ priv fn put_list(mut out: str, key: str, items: Vec<str>) {
 }
 
 pub fn write(g: bnpm.install.Graph, specs: Vec<str>) -> str {
-    let out = "{\n  \"lockfileVersion\": 1,\n  \"specs\": ["
+    let out = "{\n  \"lockfileVersion\": 2,\n  \"specs\": ["
     for i in 0..specs.len() {
         if i > 0 { out.push(",") }
         out.push("\n    ")
@@ -225,6 +225,7 @@ pub fn write(g: bnpm.install.Graph, specs: Vec<str>) -> str {
         put_list(mut out, "os", n.os)
         put_list(mut out, "cpu", n.cpu)
         put_list(mut out, "libc", n.libc)
+        put_list(mut out, "optionalNames", n.opt_names)
         if n.has_install_script { out.push(",\n      \"hasInstallScript\": true") }
         out.push("\n    }")
     }
@@ -242,7 +243,9 @@ pub fn read(text: str) -> Lockfile fails { LockError } {
         let lf = Lockfile {}
         let it = std.json.Cursor.new(text)
         while it.next_field()? is .Some(f) {
-            if f.key_eq("specs") {
+            if f.key_eq("lockfileVersion") {
+                lf.graph.opt_info = f.value.as_u64()? >= 2
+            } else if f.key_eq("specs") {
                 str_list(f.value, mut lf.specs)?
             } else if f.key_eq("importers") {
                 str_map(f.value, mut lf.graph.root_deps)?
@@ -274,6 +277,7 @@ pub fn read(text: str) -> Lockfile fails { LockError } {
                     if v.opt_field("os")? is .Some(x) { str_list(x, mut n.os)? }
                     if v.opt_field("cpu")? is .Some(x) { str_list(x, mut n.cpu)? }
                     if v.opt_field("libc")? is .Some(x) { str_list(x, mut n.libc)? }
+                    if v.opt_field("optionalNames")? is .Some(x) { str_list(x, mut n.opt_names)? }
                     let _ = lf.graph.add(move n)
                 }
             }
