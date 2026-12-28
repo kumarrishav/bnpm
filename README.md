@@ -83,27 +83,27 @@ layouts, minimum release age, trusted scripts) is in [docs/configuration.md](doc
 
 ## Benchmarks
 
-These were measured on AWS EC2 m7i-flex.large (2 vCPU, Ubuntu 24.04) with ten freshly
-scaffolded projects, with bnpm 0.3.0. In 0.3.0 the global store was the default layout,
-except for Next.js projects; it is now opt-in, so pass `--global-store` to reproduce these
-numbers. The tools were run in turns, with medians over 3–5 rounds. Times are
-in milliseconds.
+These were measured with bnpm 0.3.1 on AWS EC2 m7i-flex.large (2 vCPU, Ubuntu 24.04),
+using ten freshly scaffolded projects. The tools ran in turns, and each time is the median of
+3–5 rounds, in milliseconds.
 
-bnpm was fastest in **34 of 50** cells. Each cell shows bnpm against the fastest of Bun, pnpm, Aube and npm, with the winner in bold.
+Against the other tools' default modes, bnpm's default layout was fastest in **22 of 50**
+cells and within 100 ms in 15 more. With `--global-store`, bnpm was fastest in **36 of 50**
+against every tool's fastest mode. Each cell below shows bnpm's default layout against the
+fastest other tool in any mode, with the winner in bold.
 
 | Project | Packages | Cold | Cold + lockfile | Warm | Warm + lockfile | No-op |
 |---|---|---|---|---|---|---|
-| Vite React | 173 | **718** vs 779 (Bun) | 350 vs **293** (Bun global store) | **13** vs 40 (Bun global store) | **12** vs 13 (Bun global store) | **4** vs 7 (Bun) |
-| Next.js 15 | 331 | **1,938** vs 2,093 (Bun global store) | 1,923 vs **1,673** (Bun) | 139 vs **117** (Bun global store) | 138 vs **75** (Bun global store) | **5** vs 6 (Aube) |
-| NestJS | 636 | 1,816 vs **1,705** (Bun) | 1,216 vs **1,158** (Bun) | **28** vs 71 (Bun global store) | **27** vs 37 (Bun global store) | **5** vs 12 (Bun) |
-| Astro | 188 | 805 vs **738** (Bun) | 615 vs **548** (Bun) | **14** vs 31 (Bun global store) | **13** vs 21 (Bun global store) | **4** vs 7 (Bun) |
-| SvelteKit | 52 | 1,105 vs **987** (Bun) | 906 vs **873** (Bun) | **646** vs 660 (Bun) | **638** vs 649 (Bun) | **4** vs 9 (Aube) |
-| Angular | 503 | **1,668** vs 1,737 (Bun) | **883** vs 1,217 (Bun) | **26** vs 166 (Bun global store) | **26** vs 120 (Aube) | **6** vs 11 (Bun) |
-| Vue | 336 | **1,165** vs 1,193 (Bun) | 687 vs **621** (Bun) | **19** vs 46 (Bun global store) | 18 vs **18** (Bun global store) | **4** vs 8 (Bun) |
-| React Router | 185 | 734 vs **697** (Bun) | 414 vs **356** (Bun) | **12** vs 35 (Bun global store) | **12** vs 13 (Bun global store) | **4** vs 7 (Bun) |
-| Docusaurus | 1176 | **2,703** vs 2,806 (Bun) | 1,973 vs **1,849** (Bun) | **47** vs 129 (Bun global store) | **47** vs 76 (Bun global store) | **8** vs 17 (pnpm) |
-| Expo | 444 | **1,744** vs 1,910 (Bun) | 1,646 vs **1,642** (Bun) | **21** vs 126 (Bun global store) | **22** vs 115 (pnpm global store) | **5** vs 6 (Aube) |
-
+| Vite React | 173 | **806** vs 882 (Bun) | 317 vs **289** (Bun) | 45 vs **39** (Bun global store) | 45 vs **12** (Bun global store) | **4** vs 6 (Bun) |
+| Next.js 15 | 331 | **1,920** vs 2,771 (Bun) | **1,630** vs 2,948 (Bun) | 131 vs **117** (Bun global store) | 131 vs **74** (Bun global store) | **5** vs 6 (Aube) |
+| NestJS | 636 | 1,998 vs **1,498** (Bun) | 1,338 vs **1,088** (Bun) | 220 vs **71** (Bun global store) | 210 vs **37** (Bun global store) | **5** vs 12 (Bun) |
+| Astro | 188 | 895 vs **760** (Bun) | 700 vs **571** (Bun) | 76 vs **29** (Bun global store) | 75 vs **20** (Bun global store) | **4** vs 6 (Bun global store) |
+| SvelteKit | 52 | 1,054 vs **972** (Bun global store) | 879 vs **828** (Bun) | **623** vs 626 (Bun) | 626 vs **611** (Bun) | **3** vs 8 (Aube) |
+| Angular | 503 | 1,861 vs **1,729** (Bun) | 1,295 vs **1,094** (Bun) | 246 vs **155** (Bun global store) | 235 vs **117** (Aube) | **6** vs 11 (Bun) |
+| Vue | 336 | **1,079** vs 1,174 (Bun) | 819 vs **680** (Bun) | 79 vs **46** (Bun global store) | 79 vs **18** (Bun global store) | **5** vs 8 (Bun) |
+| React Router | 185 | 833 vs **785** (Bun) | 447 vs **365** (Bun) | 50 vs **34** (Bun global store) | 49 vs **14** (Bun global store) | **4** vs 7 (Bun) |
+| Docusaurus | 1176 | 4,342 vs **2,966** (Bun) | 2,937 vs **1,849** (Bun) | 279 vs **144** (Bun global store) | 287 vs **78** (Bun global store) | **8** vs 17 (pnpm global store) |
+| Expo | 444 | 2,173 vs **2,126** (Bun) | 1,807 vs **1,698** (Bun) | 308 vs **124** (Bun global store) | 211 vs **100** (Bun global store) | **5** vs 6 (Aube) |
 
 The full tables, with CPU, memory and disk use and the method, are in
 [docs/benchmarks.md](docs/benchmarks.md). The interactive report is
