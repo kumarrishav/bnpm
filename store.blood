@@ -136,7 +136,7 @@ pub fn add_tarball(root: str, key: str, integ: Integrity, tgz: [u8], bins: Vec<s
     r.push(tar_bytes)
     r.finish()
     // One buffer and index for the whole package; the native writer only does syscalls.
-    let blob = std.bytes.Bytes.with_capacity(tgz.len() * 4 + 4096)
+    let blob = std.bytes.Bytes.with_capacity(tar_bytes.len() + 65536)
     let index: Vec<u64> = []
     let dirs: Set<str> = []
     let cur_file = false
