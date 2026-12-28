@@ -250,3 +250,127 @@ pub fn link_members(root: str, g: bnpm.install.Graph, dirs: Vec<str>) -> u64 nee
 pub fn pkg_path(root: str, n: bnpm.install.Node) -> str {
     "$root/node_modules/.bnpm/${bnpm.install.key_dir(n.key)}/node_modules/${n.name}"
 }
+
+/// One package copy in a hoisted layout: where it goes (relative to the project) and which
+/// graph node it is.
+priv struct Placement {
+    slot: str
+    node: u64
+    depth: u64
+}
+
+priv fn slot_in(anc: str, alias: str) -> str {
+    if anc.is_empty() { "node_modules/$alias" } else { "$anc/node_modules/$alias" }
+}
+
+/// Hoisted (npm-style, flat) node_modules, for `node-linker=hoisted` / `--linker hoisted`.
+/// Placement follows Node's resolution walk: a dependency already reachable at the right
+/// version is reused; one that would collide with a different version is nested directly
+/// under its dependent (affecting nothing else); otherwise it goes to the top level.
+pub fn link_hoisted(root: str, store: str, g: bnpm.install.Graph) -> LinkStats needs { std.tasks.Tasks, std.sys.Fs, bnpm.sys.Native } fails { LinkError } {
+    let st = LinkStats {}
+    for _ in g.nodes { st.dirs.push("") }
+    let placed: Map<str, u64> = []
+    let places: Vec<Placement> = []
+    // queue of (node, ancestor chain of package dirs, from the project root down to it)
+    let qn: Vec<u64> = []
+    let qc: Vec<Vec<str>> = []
+    for d in g.root_deps {
+        let .Some(i) = g.find(d.spec) else { continue }
+        if g.nodes[i].skip { continue }
+        let slot = slot_in("", d.name)
+        if placed.contains(slot) { continue }
+        placed.insert(slot.clone(), i)
+        places.push(Placement { slot: slot.clone(), node: i, depth: 1 })
+        qn.push(i)
+        qc.push(["", slot])
+    }
+    let at: u64 = 0
+    while at < qn.len() {
+        let ni = qn[at]
+        let chain = qc[at].clone()
+        at += 1
+        let loc = chain[chain.len() - 1].clone()
+        for d in g.nodes[ni].deps {
+            let .Some(ci) = g.find(d.spec) else { continue }
+            if g.nodes[ci].skip { continue }
+            // nearest copy on the way up decides
+            let found = false
+            let conflict = false
+            let k = chain.len()
+            while k > 0 && !found && !conflict {
+                k -= 1
+                if placed.lookup(slot_in(chain[k], d.name)) is .Some(other) {
+                    if other == ci { found = true } else { conflict = true }
+                }
+            }
+            if found { continue }
+            let slot = if conflict { slot_in(loc, d.name) } else { slot_in("", d.name) }
+            if placed.contains(slot) { continue }
+            placed.insert(slot.clone(), ci)
+            places.push(Placement { slot: slot.clone(), node: ci, depth: if conflict { chain.len() } else { 1 } })
+            let next: Vec<str> = if conflict { chain.clone() } else { [""] }
+            next.push(slot)
+            qn.push(ci)
+            qc.push(next)
+        }
+    }
+    // start from a clean tree: hoisted layouts are rebuilt each install, as npm does
+    let nm = "$root/node_modules"
+    let ents = try { std.sys.Fs.list(nm)? } catch { std.sys.IoError { .. } => [] }
+    for ent in ents {
+        if ent.name.starts_with(".bnpm-") { continue }
+        let _ = try { std.sys.Fs.remove_tree("$nm/${ent.name}")? } catch { std.sys.IoError { .. } => () }
+    }
+    let _ = try { std.sys.Fs.make_dir_all("$nm/.bin")? } catch { std.sys.IoError { .. } => fail LinkError { what: "cannot create $nm" } }
+    // materialize level by level (parents before what nests inside them), in parallel
+    let maxd: u64 = 0
+    for p in places { if p.depth > maxd { maxd = p.depth } }
+    for depth in 1..maxd + 1 {
+        let idx: Vec<u64> = []
+        for k in 0..places.len() { if places[k].depth == depth { idx.push(k) } }
+        let results = std.tasks.par_map_dynamic(idx, 4) { k =>
+            let p = places[k]
+            let n = g.nodes[p.node]
+            let err = try {
+                let integ = bnpm.store.Integrity.parse(n.integrity)?
+                let src0 = bnpm.store.pkg_dir(store, integ.key())
+                let src = if bnpm.sys.Native.kind(src0) == 3 { real_target(src0) } else { src0 }
+                let dest = "$root/${p.slot}"
+                let parent = dest[0..dest.len() - n.name.len() - 1].clone()
+                let _ = try { std.sys.Fs.make_dir_all(parent)? } catch { std.sys.IoError { .. } => () }
+                let rc = bnpm.sys.Native.clone_tree(src, dest)
+                if rc != 0 && rc != 17 { "copy ${n.key} failed (errno $rc)" } else { "" }
+            } catch {
+                bnpm.store.StoreError { what } => "${n.key}: $what"
+            }
+            err
+        }
+        for e in results {
+            if !e.is_empty() { fail LinkError { what: e.clone() } }
+        }
+    }
+    // the install state file lives in node_modules/.bnpm
+    let _ = bnpm.sys.Native.mkdir("$nm/.bnpm")
+    for p in places {
+        st.cloned += 1
+        if st.dirs[p.node].is_empty() { st.dirs[p.node] = "$root/${p.slot}" }
+    }
+    // bins of top-level packages (root dependencies first)
+    let order: Vec<u64> = []
+    for d in g.root_deps { if g.find(d.spec) is .Some(i) { order.push(i) } }
+    for p in places { if p.depth == 1 { order.push(p.node) } }
+    let seen: Set<str> = []
+    for i in order {
+        let n = g.nodes[i]
+        let top = "node_modules/${n.name}"
+        if placed.lookup(top) != .Some(i) { continue }
+        for b in n.bins {
+            if b.name.contains("/") || b.name.starts_with(".") || !safe_rel(std.path.normalize(b.spec)) || !seen.insert(b.name.clone()) { continue }
+            let rel = std.path.normalize(b.spec)
+            if put_link("../${n.name}/$rel", "$nm/.bin/${b.name}") { st.bins += 1 }
+            let _ = bnpm.sys.Native.chmod("$nm/${n.name}/$rel", 493)
+        }
+    }
+    st
+}
