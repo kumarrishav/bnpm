@@ -1363,3 +1363,15 @@ void bn_big_release(void) {
 // Index just past the JSON value starting at `at` (a non-space byte), or -1 when the input
 // ends first. Bracket matching that skips string contents; values are not validated here
 // (bnpm decodes every value it uses with Blood's strict JSON parser).
+
+// Hard-link count of a file (lstat), or -1. Used by `store prune`: a store file still
+// linked into some project has a count above 1.
+int64_t bn_nlink(const uint8_t *p, size_t n) {
+    char path[PATH_MAX];
+    if (n >= sizeof path) return -1;
+    memcpy(path, p, n);
+    path[n] = 0;
+    struct stat st;
+    if (lstat(path, &st) != 0) return -1;
+    return (int64_t)st.st_nlink;
+}
