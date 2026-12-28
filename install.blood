@@ -919,7 +919,7 @@ priv fn process_want(mut e: Engine, w0: Want) needs { std.sys.Fs, bnpm.sys.Nativ
         }
         return
     }
-    let .Some(vi) = e.packs[pi].pick(w.spec) else {
+    let .Some(vi) = e.packs[pi].pick_npm(w.spec) else {
         if !w.optional { e.errors.push("no version of ${w.name} matches '${w.spec}'") }
         return
     }

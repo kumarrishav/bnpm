@@ -253,6 +253,69 @@ pub fn parse_packument(body: [u8]) -> Packument fails { BadMeta } {
 }
 
 /// Decodes the version picked at index `i`.
+/// Whether version `i` carries a top-level `deprecated` message (read exactly, with the
+/// strict JSON cursor, so a dependency named "deprecated" does not count).
+pub fn Packument.deprecated(p: Packument, i: u64) -> bool needs { bnpm.sys.Native } {
+    let v = p.versions[i]
+    let raw: Vec<u8> = []
+    if p.blob.is_empty() {
+        raw = Vec.filled(v.len, 0u8)
+        if bnpm.sys.Native.read_at(p.blob_path, v.start, mut raw) != v.len.to_i64() { return false }
+    }
+    let bytes: [u8] = if p.blob.is_empty() { raw } else { p.blob[v.start..v.start + v.len] }
+    try {
+        let it = std.json.Cursor.new(bytes)
+        if it.kind()? != .Object { return false }
+        while it.next_field()? is .Some(f) {
+            if f.key_eq("deprecated") {
+                let k = f.value.kind()?
+                // npm treats any non-empty message (and `true`) as deprecated
+                if k == .Str { return !f.value.as_str()?.is_empty() }
+                if k == .Bool { return f.value.as_bool()? }
+                return false
+            }
+        }
+        false
+    } catch {
+        std.json.Bad { .. } => false
+    }
+}
+
+/// npm's choice for a range (npm-pick-manifest): the `latest` tag when it satisfies the range
+/// and is not deprecated; else the highest satisfying non-deprecated version; else the
+/// highest satisfying one. Tags and exact versions go through `pick`.
+pub fn Packument.pick_npm(p: Packument, spec: str) -> Option<u64> needs { bnpm.sys.Native } {
+    let s = spec.trim()
+    if !bnpm.semver.looks_like_range(s) || p.versions.len() <= 1 { return p.pick(spec) }
+    let r = try { bnpm.semver.Range.parse(s)? } catch { bnpm.semver.BadSemver { .. } => return .None }
+    for t in p.tags {
+        if t.name == "latest" {
+            for i in 0..p.versions.len() {
+                if p.versions[i].text == t.spec && r.test(p.versions[i].v) && old_enough(p, i) && !p.deprecated(i) { return .Some(i) }
+            }
+        }
+    }
+    let cands: Vec<u64> = []
+    for i in 0..p.versions.len() {
+        if r.test(p.versions[i].v) && old_enough(p, i) { cands.push(i) }
+    }
+    if cands.is_empty() { return .None }
+    // highest first, one at a time: usually the first or second candidate is the answer
+    let first: Option<u64> = .None
+    let left = cands.clone()
+    while !left.is_empty() {
+        let bi: u64 = 0
+        for k in 1..left.len() {
+            if p.versions[left[k]].v.cmp(p.versions[left[bi]].v) == .Greater { bi = k }
+        }
+        let i = left[bi]
+        if first.is_none() { first = .Some(i) }
+        if !p.deprecated(i) { return .Some(i) }
+        let _ = left.swap_remove(bi) ?? 0
+    }
+    first
+}
+
 pub fn Packument.manifest(p: Packument, i: u64) -> Manifest needs { bnpm.sys.Native } fails { BadMeta } {
     let v = p.versions[i]
     let raw: Vec<u8> = []

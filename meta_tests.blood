@@ -112,3 +112,20 @@ test "ISO timestamps convert to epoch milliseconds" {
     assert iso_ms("2000-02-29T00:00:00Z") == 951782400000
     assert iso_ms("garbage") == 0
 }
+
+priv const DEP_DOC: str = r#"{"name":"m","dist-tags":{"latest":"3.6.0"},"versions":{"3.5.3":{"name":"m","version":"3.5.3","dependencies":{"deprecated":"^1"},"dist":{"tarball":"t","integrity":"sha512-a"}},"3.6.0":{"name":"m","version":"3.6.0","deprecated":"this will be v4","dist":{"tarball":"t","integrity":"sha512-b"}},"4.0.0":{"name":"m","version":"4.0.0","deprecated":"old","dist":{"tarball":"t","integrity":"sha512-c"}}}}"#
+
+test "pick like npm: skip deprecated versions when another satisfies" {
+    provide { bnpm.sys.Native } {
+        let p = try { parse_packument(std.bytes.of_str(DEP_DOC))? } catch { BadMeta { .. } => { assert false; return } }
+        // latest (3.6.0) is deprecated, so ^3.4 takes 3.5.3 (a dependency named "deprecated" does not count)
+        let i = p.pick_npm("^3.4.0") ?? 99
+        assert p.versions[i].text == "3.5.3"
+        // only deprecated versions satisfy: take the highest anyway
+        let j = p.pick_npm("^4") ?? 99
+        assert p.versions[j].text == "4.0.0"
+        // exact versions are exact
+        let k = p.pick_npm("3.6.0") ?? 99
+        assert p.versions[k].text == "3.6.0"
+    }
+}
