@@ -1,0 +1,439 @@
+// bnpm native layer: the only C in bnpm. Everything that decides anything
+// (resolution, semver, integrity policy, tar safety, layout, lockfile) is Blood.
+//
+// 1. HTTP engine: libcurl multi (HTTP/2 multiplexing, gzip, TLS from the OS
+//    stack) on one background thread. Blood submits (id, url) and waits for
+//    completions; bodies are copied out once.
+// 2. SHA-512 / SHA-1 (CommonCrypto on macOS, OpenSSL libcrypto on Linux).
+// 3. Filesystem fast paths: clonefile (APFS copy-on-write directory clone),
+//    symlink, write-file-with-mode, hard link.
+#define _GNU_SOURCE
+#include <curl/curl.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/time.h>
+#include <time.h>
+#include <unistd.h>
+
+#ifdef __APPLE__
+#include <CommonCrypto/CommonDigest.h>
+#include <copyfile.h>
+#include <sys/clonefile.h>
+#else
+#include <openssl/sha.h>
+#endif
+
+// ---------------------------------------------------------------- utilities
+
+static int cpath(char *dst, const uint8_t *p, size_t n) {
+    if (n == 0 || n >= PATH_MAX) return -1;
+    memcpy(dst, p, n);
+    dst[n] = 0;
+    if (memchr(dst, 0, n)) return -1;
+    return 0;
+}
+
+// ---------------------------------------------------------------- HTTP engine
+
+typedef struct Req {
+    uint64_t id;
+    CURL *easy;
+    char *buf;
+    size_t len, cap;
+    struct Req *next;
+} Req;
+
+typedef struct Done {
+    uint64_t id;
+    int64_t status; // HTTP status, or -(curl error code)
+    char *buf;
+    size_t len;
+    struct Done *next;
+} Done;
+
+static struct {
+    int started;
+    CURLM *multi;
+    CURLSH *share;
+    pthread_t thread;
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    Req *pending;          // submitted, not yet added to multi
+    Done *done_head, *done_tail;
+    Done *taken;           // completions handed to Blood, awaiting take
+    uint64_t inflight;
+    char user_agent[64];
+    char auth[512];        // optional "Authorization: Bearer ..."
+} G;
+
+static size_t on_body(char *data, size_t sz, size_t nm, void *ud) {
+    Req *r = (Req *)ud;
+    size_t n = sz * nm;
+    if (r->len + n > r->cap) {
+        size_t c = r->cap ? r->cap * 2 : 65536;
+        while (c < r->len + n) c *= 2;
+        char *b = realloc(r->buf, c);
+        if (!b) return 0;
+        r->buf = b;
+        r->cap = c;
+    }
+    memcpy(r->buf + r->len, data, n);
+    r->len += n;
+    return n;
+}
+
+static void push_done(Req *r, int64_t status) {
+    Done *d = calloc(1, sizeof(Done));
+    d->id = r->id;
+    d->status = status;
+    d->buf = r->buf;
+    d->len = r->len;
+    r->buf = NULL;
+    pthread_mutex_lock(&G.mu);
+    if (G.done_tail) G.done_tail->next = d; else G.done_head = d;
+    G.done_tail = d;
+    G.inflight--;
+    pthread_cond_broadcast(&G.cv);
+    pthread_mutex_unlock(&G.mu);
+}
+
+static void *engine(void *arg) {
+    (void)arg;
+    for (;;) {
+        pthread_mutex_lock(&G.mu);
+        Req *p = G.pending;
+        G.pending = NULL;
+        pthread_mutex_unlock(&G.mu);
+        while (p) {
+            Req *n = p->next;
+            curl_multi_add_handle(G.multi, p->easy);
+            p = n;
+        }
+        int running = 0;
+        curl_multi_perform(G.multi, &running);
+        CURLMsg *m;
+        int q;
+        while ((m = curl_multi_info_read(G.multi, &q))) {
+            if (m->msg != CURLMSG_DONE) continue;
+            Req *r = NULL;
+            curl_easy_getinfo(m->easy_handle, CURLINFO_PRIVATE, (char **)&r);
+            long code = 0;
+            curl_easy_getinfo(m->easy_handle, CURLINFO_RESPONSE_CODE, &code);
+            int64_t st = m->data.result == CURLE_OK ? (int64_t)code : -(int64_t)m->data.result;
+            curl_multi_remove_handle(G.multi, m->easy_handle);
+            curl_easy_cleanup(m->easy_handle);
+            push_done(r, st);
+            free(r);
+        }
+        curl_multi_poll(G.multi, NULL, 0, 200, NULL);
+    }
+    return NULL;
+}
+
+// max_conns: total connections; with HTTP/2 a handful carries hundreds of streams.
+int32_t bn_net_start(int32_t max_conns, const uint8_t *auth, size_t auth_len) {
+    if (G.started) return 0;
+    if (curl_global_init(CURL_GLOBAL_DEFAULT) != 0) return -1;
+    pthread_mutex_init(&G.mu, NULL);
+    pthread_cond_init(&G.cv, NULL);
+    G.multi = curl_multi_init();
+    G.share = curl_share_init();
+    curl_share_setopt(G.share, CURLSHOPT_SHARE, CURL_LOCK_DATA_DNS);
+    curl_share_setopt(G.share, CURLSHOPT_SHARE, CURL_LOCK_DATA_SSL_SESSION);
+    curl_multi_setopt(G.multi, CURLMOPT_PIPELINING, CURLPIPE_MULTIPLEX);
+    curl_multi_setopt(G.multi, CURLMOPT_MAX_TOTAL_CONNECTIONS, (long)max_conns);
+    curl_multi_setopt(G.multi, CURLMOPT_MAX_HOST_CONNECTIONS, (long)max_conns);
+    curl_multi_setopt(G.multi, CURLMOPT_MAX_CONCURRENT_STREAMS, 128L);
+    snprintf(G.user_agent, sizeof G.user_agent, "bnpm/0.1 (blood)");
+    G.auth[0] = 0;
+    if (auth_len > 0 && auth_len < 400) {
+        memcpy(G.auth, "Authorization: Bearer ", 22);
+        memcpy(G.auth + 22, auth, auth_len);
+        G.auth[22 + auth_len] = 0;
+    }
+    if (pthread_create(&G.thread, NULL, engine, NULL) != 0) return -2;
+    pthread_detach(G.thread);
+    G.started = 1;
+    return 0;
+}
+
+// kind 0 = packument (abbreviated metadata, gzip), 1 = tarball.
+int32_t bn_net_submit(uint64_t id, const uint8_t *url, size_t url_len, uint32_t kind) {
+    if (!G.started || url_len == 0 || url_len > 4096) return -1;
+    char u[4097];
+    memcpy(u, url, url_len);
+    u[url_len] = 0;
+    if (strncmp(u, "https://", 8) != 0) return -3; // https only
+    Req *r = calloc(1, sizeof(Req));
+    r->id = id;
+    CURL *e = curl_easy_init();
+    r->easy = e;
+    curl_easy_setopt(e, CURLOPT_URL, u);
+    curl_easy_setopt(e, CURLOPT_PRIVATE, r);
+    curl_easy_setopt(e, CURLOPT_WRITEFUNCTION, on_body);
+    curl_easy_setopt(e, CURLOPT_WRITEDATA, r);
+    curl_easy_setopt(e, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_2TLS);
+    curl_easy_setopt(e, CURLOPT_PIPEWAIT, 1L);
+    curl_easy_setopt(e, CURLOPT_SHARE, G.share);
+    curl_easy_setopt(e, CURLOPT_USERAGENT, G.user_agent);
+    curl_easy_setopt(e, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(e, CURLOPT_MAXREDIRS, 5L);
+    curl_easy_setopt(e, CURLOPT_REDIR_PROTOCOLS_STR, "https");
+    curl_easy_setopt(e, CURLOPT_PROTOCOLS_STR, "https");
+    curl_easy_setopt(e, CURLOPT_SSL_VERIFYPEER, 1L);
+    curl_easy_setopt(e, CURLOPT_SSL_VERIFYHOST, 2L);
+    curl_easy_setopt(e, CURLOPT_CONNECTTIMEOUT_MS, 15000L);
+    curl_easy_setopt(e, CURLOPT_LOW_SPEED_LIMIT, 1L);
+    curl_easy_setopt(e, CURLOPT_LOW_SPEED_TIME, 30L);
+    curl_easy_setopt(e, CURLOPT_TCP_NODELAY, 1L);
+    struct curl_slist *h = NULL;
+    if (kind == 0) {
+        curl_easy_setopt(e, CURLOPT_ACCEPT_ENCODING, "");
+        h = curl_slist_append(h, "Accept: application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8, */*");
+    }
+    if (G.auth[0]) h = curl_slist_append(h, G.auth);
+    if (h) curl_easy_setopt(e, CURLOPT_HTTPHEADER, h); // slist leaked per request: tiny, bounded by request count
+    pthread_mutex_lock(&G.mu);
+    r->next = G.pending;
+    G.pending = r;
+    G.inflight++;
+    pthread_mutex_unlock(&G.mu);
+    curl_multi_wakeup(G.multi);
+    return 0;
+}
+
+// Waits up to timeout_ms for one completion. out[0]=id out[1]=status(i64 bits) out[2]=body len.
+// Returns 1 when a completion was written, 0 on timeout, 2 when nothing is in flight.
+int32_t bn_net_wait(int32_t timeout_ms, uint64_t *out, size_t out_len) {
+    if (out_len < 3) return -1;
+    pthread_mutex_lock(&G.mu);
+    if (!G.done_head && G.inflight == 0) { pthread_mutex_unlock(&G.mu); return 2; }
+    if (!G.done_head && timeout_ms > 0) {
+        struct timespec ts;
+        clock_gettime(CLOCK_REALTIME, &ts);
+        ts.tv_sec += timeout_ms / 1000;
+        ts.tv_nsec += (long)(timeout_ms % 1000) * 1000000L;
+        if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
+        while (!G.done_head) {
+            if (pthread_cond_timedwait(&G.cv, &G.mu, &ts) == ETIMEDOUT) break;
+        }
+    }
+    Done *d = G.done_head;
+    if (!d) { pthread_mutex_unlock(&G.mu); return 0; }
+    G.done_head = d->next;
+    if (!G.done_head) G.done_tail = NULL;
+    d->next = G.taken;
+    G.taken = d;
+    pthread_mutex_unlock(&G.mu);
+    out[0] = d->id;
+    out[1] = (uint64_t)d->status;
+    out[2] = (uint64_t)d->len;
+    return 1;
+}
+
+// Copies the body of completion `id` into dst (must be exactly len bytes) and frees it.
+int32_t bn_net_take(uint64_t id, uint8_t *dst, size_t dst_len) {
+    pthread_mutex_lock(&G.mu);
+    Done **pp = &G.taken;
+    while (*pp && (*pp)->id != id) pp = &(*pp)->next;
+    Done *d = *pp;
+    if (d) *pp = d->next;
+    pthread_mutex_unlock(&G.mu);
+    if (!d) return -1;
+    int32_t rc = 0;
+    if (dst_len != d->len) rc = -2;
+    else if (d->len) memcpy(dst, d->buf, d->len);
+    free(d->buf);
+    free(d);
+    return rc;
+}
+
+// ---------------------------------------------------------------- hashing
+
+int32_t bn_sha512(const uint8_t *p, size_t n, uint8_t *out, size_t out_len) {
+    if (out_len != 64) return -1;
+#ifdef __APPLE__
+    CC_SHA512_CTX c;
+    CC_SHA512_Init(&c);
+    while (n > 0) {
+        CC_LONG k = n > 0x40000000 ? 0x40000000 : (CC_LONG)n;
+        CC_SHA512_Update(&c, p, k);
+        p += k;
+        n -= k;
+    }
+    CC_SHA512_Final(out, &c);
+#else
+    SHA512(p, n, out);
+#endif
+    return 0;
+}
+
+int32_t bn_sha1(const uint8_t *p, size_t n, uint8_t *out, size_t out_len) {
+    if (out_len != 20) return -1;
+#ifdef __APPLE__
+    CC_SHA1_CTX c;
+    CC_SHA1_Init(&c);
+    while (n > 0) {
+        CC_LONG k = n > 0x40000000 ? 0x40000000 : (CC_LONG)n;
+        CC_SHA1_Update(&c, p, k);
+        p += k;
+        n -= k;
+    }
+    CC_SHA1_Final(out, &c);
+#else
+    SHA1(p, n, out);
+#endif
+    return 0;
+}
+
+// ---------------------------------------------------------------- filesystem
+
+// Copy-on-write clone of a file or whole directory tree (APFS). Falls back to a
+// recursive copy (still clone-per-file where possible). Returns 0 or errno.
+int32_t bn_clone(const uint8_t *src, size_t sn, const uint8_t *dst, size_t dn) {
+    char s[PATH_MAX], d[PATH_MAX];
+    if (cpath(s, src, sn) || cpath(d, dst, dn)) return EINVAL;
+#ifdef __APPLE__
+    if (clonefile(s, d, CLONE_NOFOLLOW | CLONE_NOOWNERCOPY) == 0) return 0;
+    int e = errno;
+    if (e == EEXIST) return e;
+    if (copyfile(s, d, NULL, COPYFILE_ALL | COPYFILE_RECURSIVE | COPYFILE_CLONE | COPYFILE_NOFOLLOW) == 0) return 0;
+    return errno ? errno : e;
+#else
+    return ENOTSUP;
+#endif
+}
+
+int32_t bn_symlink(const uint8_t *target, size_t tn, const uint8_t *link, size_t ln) {
+    char t[PATH_MAX], l[PATH_MAX];
+    if (cpath(t, target, tn) || cpath(l, link, ln)) return EINVAL;
+    if (symlink(t, l) == 0) return 0;
+    return errno;
+}
+
+int32_t bn_hardlink(const uint8_t *from, size_t fn, const uint8_t *to, size_t tn) {
+    char f[PATH_MAX], t[PATH_MAX];
+    if (cpath(f, from, fn) || cpath(t, to, tn)) return EINVAL;
+    if (link(f, t) == 0) return 0;
+    return errno;
+}
+
+// Creates a new file (O_EXCL, never follows symlinks) with the given mode.
+int32_t bn_write_file(const uint8_t *path, size_t pn, const uint8_t *data, size_t n, uint32_t mode) {
+    char p[PATH_MAX];
+    if (cpath(p, path, pn)) return EINVAL;
+    int fd = open(p, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, (mode_t)(mode & 0777));
+    if (fd < 0) return errno;
+    while (n > 0) {
+        ssize_t w = write(fd, data, n);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            int e = errno;
+            close(fd);
+            return e;
+        }
+        data += w;
+        n -= (size_t)w;
+    }
+    close(fd);
+    return 0;
+}
+
+int32_t bn_chmod(const uint8_t *path, size_t pn, uint32_t mode) {
+    char p[PATH_MAX];
+    if (cpath(p, path, pn)) return EINVAL;
+    if (chmod(p, (mode_t)(mode & 07777)) == 0) return 0;
+    return errno;
+}
+
+int32_t bn_mkdir(const uint8_t *path, size_t pn) {
+    char p[PATH_MAX];
+    if (cpath(p, path, pn)) return EINVAL;
+    if (mkdir(p, 0755) == 0) return 0;
+    return errno;
+}
+
+// 0 = missing, 1 = dir, 2 = file, 3 = symlink, 4 = other (lstat).
+int32_t bn_kind(const uint8_t *path, size_t pn) {
+    char p[PATH_MAX];
+    struct stat st;
+    if (cpath(p, path, pn)) return -1;
+    if (lstat(p, &st) != 0) return 0;
+    if (S_ISDIR(st.st_mode)) return 1;
+    if (S_ISREG(st.st_mode)) return 2;
+    if (S_ISLNK(st.st_mode)) return 3;
+    return 4;
+}
+
+int64_t bn_now_ms(void) {
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    return (int64_t)tv.tv_sec * 1000 + tv.tv_usec / 1000;
+}
+
+// ---------------------------------------------------------------- scripts
+
+#include <spawn.h>
+#include <sys/wait.h>
+extern char **environ;
+
+// Runs `/bin/sh -c cmd` in cwd with PATH=path_prefix:$PATH. Returns the exit status,
+// or -errno when it cannot start.
+int32_t bn_run(const uint8_t *cwd, size_t cn, const uint8_t *cmd, size_t mn, const uint8_t *pre, size_t pn) {
+    char c[PATH_MAX];
+    if (cpath(c, cwd, cn)) return -EINVAL;
+    char *script = malloc(mn + 1);
+    memcpy(script, cmd, mn);
+    script[mn] = 0;
+    const char *old = getenv("PATH");
+    size_t plen = pn + 1 + (old ? strlen(old) : 0) + 6;
+    char *path = malloc(plen);
+    snprintf(path, plen, "PATH=%.*s:%s", (int)pn, (const char *)pre, old ? old : "");
+    size_t n = 0;
+    while (environ[n]) n++;
+    char **env = calloc(n + 2, sizeof(char *));
+    size_t k = 0;
+    for (size_t i = 0; i < n; i++) if (strncmp(environ[i], "PATH=", 5) != 0) env[k++] = environ[i];
+    env[k++] = path;
+    env[k] = NULL;
+    posix_spawn_file_actions_t fa;
+    posix_spawn_file_actions_init(&fa);
+#ifdef __APPLE__
+    posix_spawn_file_actions_addchdir_np(&fa, c);
+#else
+    posix_spawn_file_actions_addchdir_np(&fa, c);
+#endif
+    char *argv[] = {"/bin/sh", "-c", script, NULL};
+    pid_t pid;
+    int rc = posix_spawn(&pid, "/bin/sh", &fa, NULL, argv, env);
+    posix_spawn_file_actions_destroy(&fa);
+    free(env);
+    if (rc != 0) { free(script); free(path); return -rc; }
+    int st = 0;
+    while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+    free(script);
+    free(path);
+    return WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
+}
+
+int32_t bn_unlink(const uint8_t *path, size_t pn) {
+    char p[PATH_MAX];
+    if (cpath(p, path, pn)) return EINVAL;
+    if (unlink(p) == 0) return 0;
+    return errno;
+}
+
+// Reads a symlink's target into out; returns the length, or -errno.
+int64_t bn_readlink(const uint8_t *path, size_t pn, uint8_t *out, size_t on) {
+    char p[PATH_MAX];
+    if (cpath(p, path, pn)) return -EINVAL;
+    ssize_t r = readlink(p, (char *)out, on);
+    if (r < 0) return -errno;
+    return (int64_t)r;
+}

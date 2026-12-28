@@ -1,0 +1,206 @@
+/// Registry metadata: lazily scanned packuments and per-version manifests.
+namespace bnpm.meta
+
+pub struct Dep {
+    /// The name the dependent imports (an alias for `npm:` specs).
+    pub name: str
+    pub spec: str
+}
+
+/// One published version, decoded only when resolution picks it.
+pub struct Manifest {
+    pub name: str
+    pub version: str
+    pub deps: Vec<Dep> = []
+    pub optional_deps: Vec<Dep> = []
+    pub peer_deps: Vec<Dep> = []
+    pub peer_optional: Vec<str> = []
+    pub tarball: str = ""
+    pub integrity: str = ""
+    pub bins: Vec<Dep> = []
+    pub os: Vec<str> = []
+    pub cpu: Vec<str> = []
+    pub has_install_script: bool = false
+}
+
+pub struct VersionAt {
+    pub v: bnpm.semver.Version
+    pub text: str
+    /// The version's raw JSON object.
+    pub raw: Vec<u8>
+}
+
+pub struct Packument {
+    pub name: str
+    pub tags: Vec<Dep> = []
+    pub versions: Vec<VersionAt> = []
+}
+
+pub struct BadMeta { pub what: str }
+
+priv fn str_map(c: std.json.Cursor, mut out: Vec<Dep>) fails { std.json.Bad } {
+    if c.kind()? != .Object { return }
+    let it = c
+    while it.next_field()? is .Some(f) {
+        if f.value.kind()? == .Str {
+            out.push(Dep { name: std.json.key_str(f.key_raw)?, spec: f.value.as_str()? })
+        }
+    }
+}
+
+priv fn str_list(c: std.json.Cursor, mut out: Vec<str>) fails { std.json.Bad } {
+    if c.kind()? == .Str {
+        out.push(c.as_str()?)
+        return
+    }
+    if c.kind()? != .Array { return }
+    let it = c
+    while it.next_elem()? is .Some(e) {
+        if e.kind()? == .Str { out.push(e.as_str()?) }
+    }
+}
+
+/// Scans a packument: name, dist-tags and the offset of every version object.
+pub fn parse_packument(move body: Vec<u8>) -> Packument fails { BadMeta } {
+    let p = try {
+        let name = ""
+        let tags: Vec<Dep> = []
+        let versions: Vec<VersionAt> = []
+        let root = std.json.Cursor.new(body)
+        if root.kind()? != .Object { fail BadMeta { what: "packument is not an object" } }
+        let it = root
+        while it.next_field()? is .Some(f) {
+            if f.key_eq("name") {
+                name = f.value.as_str()?
+            } else if f.key_eq("dist-tags") {
+                str_map(f.value, mut tags)?
+            } else if f.key_eq("versions") {
+                let vs = f.value
+                if vs.kind()? == .Object {
+                    while vs.next_field()? is .Some(vf) {
+                        let text = std.json.key_str(vf.key_raw)?
+                        let parsed: Option<bnpm.semver.Version> = try { Option.Some(bnpm.semver.Version.parse(text)?) } catch { bnpm.semver.BadSemver { .. } => Option<bnpm.semver.Version>.None }
+                        if parsed is .Some(v) {
+                            versions.push(VersionAt { v, text, raw: vf.value.raw()?.to_vec() })
+                        }
+                    }
+                }
+            }
+        }
+        (name, tags, versions)
+    } catch {
+        std.json.Bad { .. } => fail BadMeta { what: "malformed packument JSON" },
+        _ => ?
+    }
+    let (name, tags, versions) = p
+    Packument { name, tags, versions }
+}
+
+/// Decodes the version picked at index `i`.
+pub fn Packument.manifest(p: Packument, i: u64) -> Manifest fails { BadMeta } {
+    try {
+        decode_manifest(std.json.Cursor.new(p.versions[i].raw), p.name)?
+    } catch {
+        std.json.Bad { .. } => fail BadMeta { what: "malformed version in ${p.name}" }
+    }
+}
+
+/// Decodes a version manifest object (registry version doc or a package.json).
+pub fn decode_manifest(c: std.json.Cursor, fallback_name: str) -> Manifest fails { std.json.Bad } {
+    let m = Manifest { name: fallback_name.clone(), version: "" }
+    let bin_cursor: Option<std.json.Cursor> = .None
+    let peer_meta: Option<std.json.Cursor> = .None
+    let it = c
+    while it.next_field()? is .Some(f) {
+        let v = f.value
+        if f.key_eq("name") && v.kind()? == .Str {
+            m.name = v.as_str()?
+        } else if f.key_eq("version") && v.kind()? == .Str {
+            m.version = v.as_str()?
+        } else if f.key_eq("dependencies") {
+            str_map(v, mut m.deps)?
+        } else if f.key_eq("optionalDependencies") {
+            str_map(v, mut m.optional_deps)?
+        } else if f.key_eq("peerDependencies") {
+            str_map(v, mut m.peer_deps)?
+        } else if f.key_eq("peerDependenciesMeta") {
+            peer_meta = .Some(v)
+        } else if f.key_eq("dist") && v.kind()? == .Object {
+            m.tarball = v.str_or("tarball", "")?
+            m.integrity = v.str_or("integrity", "")?
+            if m.integrity.is_empty() {
+                let sha = v.str_or("shasum", "")?
+                if !sha.is_empty() { m.integrity = "sha1hex-$sha" }
+            }
+        } else if f.key_eq("bin") {
+            bin_cursor = .Some(v)
+        } else if f.key_eq("os") {
+            str_list(v, mut m.os)?
+        } else if f.key_eq("cpu") {
+            str_list(v, mut m.cpu)?
+        } else if f.key_eq("hasInstallScript") && v.kind()? == .Bool {
+            m.has_install_script = v.as_bool()?
+        }
+    }
+    if peer_meta is .Some(pm) {
+        if pm.kind()? == .Object {
+            let pit = pm
+            while pit.next_field()? is .Some(pf) {
+                if pf.value.kind()? == .Object && pf.value.bool_or("optional", false)? {
+                    m.peer_optional.push(std.json.key_str(pf.key_raw)?)
+                }
+            }
+        }
+    }
+    if bin_cursor is .Some(b) {
+        if b.kind()? == .Str {
+            let short = m.name.clone()
+            if short.starts_with("@") {
+                let slash = short.find("/") ?? 0
+                short = short[slash + 1..].clone()
+            }
+            m.bins.push(Dep { name: short, spec: b.as_str()? })
+        } else {
+            str_map(b, mut m.bins)?
+        }
+    }
+    // npm publishes optional deps in `dependencies` too; keep each name in one list.
+    if !m.optional_deps.is_empty() {
+        let opt = m.optional_deps.clone()
+        m.deps.retain { d => !opt.any({ o => o.name == d.name }) }
+    }
+    m
+}
+
+/// Picks the highest version satisfying `spec` (a range or a dist-tag).
+pub fn Packument.pick(p: Packument, spec: str) -> Option<u64> {
+    let s = spec.trim()
+    if !bnpm.semver.looks_like_range(s) {
+        for t in p.tags {
+            if t.name == s {
+                for i in 0..p.versions.len() {
+                    if p.versions[i].text == t.spec { return .Some(i) }
+                }
+            }
+        }
+        return .None
+    }
+    let r = try { bnpm.semver.Range.parse(s)? } catch { bnpm.semver.BadSemver { .. } => return .None }
+    // npm prefers the `latest` tag when it satisfies the range.
+    for t in p.tags {
+        if t.name == "latest" {
+            for i in 0..p.versions.len() {
+                if p.versions[i].text == t.spec && r.test(p.versions[i].v) { return .Some(i) }
+            }
+        }
+    }
+    let best: Option<u64> = .None
+    for i in 0..p.versions.len() {
+        let v = p.versions[i].v
+        if r.test(v) {
+            let better = if best is .Some(b) { v.cmp(p.versions[b].v) == .Greater } else { true }
+            if better { best = .Some(i) }
+        }
+    }
+    best
+}

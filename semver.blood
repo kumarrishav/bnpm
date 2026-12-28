@@ -1,0 +1,319 @@
+/// npm-dialect SemVer (node-semver semantics): versions, ranges with `||`, hyphen ranges,
+/// x-ranges, `~`, `^`, and the prerelease opt-in rule.
+namespace bnpm.semver
+
+pub struct Version {
+    pub major: u64
+    pub minor: u64
+    pub patch: u64
+    /// Dot-separated prerelease identifiers without the leading `-` ("" when none).
+    pub pre: str = ""
+}
+
+@derive(Copy, Eq)
+pub enum Op {
+    Lt
+    Le
+    Gt
+    Ge
+    Eq
+}
+
+pub struct Comparator {
+    pub op: Op
+    pub v: Version
+}
+
+/// OR of sets; each set is an AND of comparators. An empty set matches any release.
+pub struct Range {
+    pub sets: Vec<Vec<Comparator>>
+}
+
+pub struct BadSemver { pub text: str }
+
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+priv fn parse_num(s: str) -> u64 fails { BadSemver } {
+    if s.is_empty() || s.len() > 16 { fail BadSemver { text: s.clone() } }
+    for i in 0..s.len() {
+        if !is_digit(s.byte(i)) { fail BadSemver { text: s.clone() } }
+    }
+    std.num.parse_u64(s) ?? fail BadSemver { text: s.clone() }
+}
+
+/// Parses `1.2.3`, `v1.2.3`, `=1.2.3`, `1.2.3-beta.1+build` (build is dropped).
+pub fn Version.parse(text: str) -> Version fails { BadSemver } {
+    let s = text.trim()
+    let start: u64 = 0
+    while start < s.len() && (s.byte(start) == 'v' || s.byte(start) == '=' || s.byte(start) == ' ') { start += 1 }
+    let body = s[start..].clone()
+    let core_end = body.len()
+    let pre = ""
+    // build metadata
+    let plus = body.find("+") ?? body.len()
+    let main = body[0..plus].clone()
+    let dash = main.find("-") ?? main.len()
+    if dash < main.len() {
+        pre = main[dash + 1..].clone()
+        if pre.is_empty() { fail BadSemver { text: text.clone() } }
+    }
+    let core = main[0..dash].clone()
+    let nums = core.split(".")
+    if nums.len() != 3 || core_end == 0 { fail BadSemver { text: text.clone() } }
+    Version { major: parse_num(nums[0])?, minor: parse_num(nums[1])?, patch: parse_num(nums[2])?, pre }
+}
+
+pub fn Version.to_str(v: Version) -> str {
+    if v.pre.is_empty() { "${v.major}.${v.minor}.${v.patch}" } else { "${v.major}.${v.minor}.${v.patch}-${v.pre}" }
+}
+
+priv fn all_digits(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0..s.len() {
+        if !is_digit(s.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn cmp_ident(a: str, b: str) -> Ordering {
+    let an = all_digits(a)
+    let bn = all_digits(b)
+    if an && bn {
+        if a.len() != b.len() { return a.len().cmp(b.len()) }
+        return a.cmp(b)
+    }
+    if an { return .Less }
+    if bn { return .Greater }
+    a.cmp(b)
+}
+
+priv fn cmp_pre(a: str, b: str) -> Ordering {
+    if a == b { return .Equal }
+    if a.is_empty() { return .Greater }
+    if b.is_empty() { return .Less }
+    let xs = a.split(".")
+    let ys = b.split(".")
+    let n = std.num.min(xs.len(), ys.len())
+    for i in 0..n {
+        let c = cmp_ident(xs[i], ys[i])
+        if c != .Equal { return c }
+    }
+    xs.len().cmp(ys.len())
+}
+
+pub fn Version.cmp(a: Version, b: Version) -> Ordering {
+    if a.major != b.major { return a.major.cmp(b.major) }
+    if a.minor != b.minor { return a.minor.cmp(b.minor) }
+    if a.patch != b.patch { return a.patch.cmp(b.patch) }
+    cmp_pre(a.pre, b.pre)
+}
+
+pub fn Comparator.test(c: Comparator, v: Version) -> bool {
+    let o = v.cmp(c.v)
+    match c.op {
+        .Lt => o == .Less
+        .Le => o != .Greater
+        .Gt => o == .Greater
+        .Ge => o != .Less
+        .Eq => o == .Equal
+    }
+}
+
+priv fn test_set(set: Vec<Comparator>, v: Version) -> bool {
+    for c in set {
+        if !c.test(v) { return false }
+    }
+    if !v.pre.is_empty() {
+        // A prerelease only matches when some comparator names the same tuple with a prerelease.
+        for c in set {
+            if !c.v.pre.is_empty() && c.v.major == v.major && c.v.minor == v.minor && c.v.patch == v.patch {
+                return true
+            }
+        }
+        return false
+    }
+    true
+}
+
+pub fn Range.test(r: Range, v: Version) -> bool {
+    for set in r.sets {
+        if test_set(set, v) { return true }
+    }
+    false
+}
+
+/// A partial version: `None` components are wildcards (`x`, `X`, `*` or missing).
+priv struct Partial {
+    major: Option<u64>
+    minor: Option<u64>
+    patch: Option<u64>
+    pre: str = ""
+}
+
+priv fn is_wild(s: str) -> bool { s == "x" || s == "X" || s == "*" }
+
+priv fn parse_partial(text: str) -> Partial fails { BadSemver } {
+    let s = text
+    let start: u64 = 0
+    while start < s.len() && (s.byte(start) == 'v' || s.byte(start) == '=') { start += 1 }
+    let body = s[start..].clone()
+    if body.is_empty() || is_wild(body) { return Partial { major: .None, minor: .None, patch: .None } }
+    let plus = body.find("+") ?? body.len()
+    let main = body[0..plus].clone()
+    let dash = main.find("-") ?? main.len()
+    let pre = if dash < main.len() { main[dash + 1..].clone() } else { "" }
+    let core = main[0..dash].clone()
+    let parts = core.split(".")
+    if parts.len() > 3 { fail BadSemver { text: text.clone() } }
+    let p = Partial { major: .None, minor: .None, patch: .None, pre }
+    if parts.len() >= 1 && !is_wild(parts[0]) { p.major = .Some(parse_num(parts[0])?) }
+    if p.major.is_none() { return p }
+    if parts.len() >= 2 && !is_wild(parts[1]) { p.minor = .Some(parse_num(parts[1])?) }
+    if p.minor.is_none() { return p }
+    if parts.len() >= 3 && !is_wild(parts[2]) { p.patch = .Some(parse_num(parts[2])?) }
+    p
+}
+
+priv fn ver(major: u64, minor: u64, patch: u64, pre: str) -> Version { Version { major, minor, patch, pre: pre.clone() } }
+
+priv fn cmp_of(op: Op, move v: Version) -> Comparator { Comparator { op, v } }
+
+/// Expands one primitive token (`^1.2`, `~1`, `>=1.2.x`, `1.x`, `<2`) into comparators.
+priv fn expand(tok: str, mut out: Vec<Comparator>) fails { BadSemver } {
+    let i: u64 = 0
+    while i < tok.len() && (tok.byte(i) == '<' || tok.byte(i) == '>' || tok.byte(i) == '=' || tok.byte(i) == '~' || tok.byte(i) == '^') { i += 1 }
+    let op = tok[0..i].clone()
+    let p = parse_partial(tok[i..].clone())?
+    let rest_pre = p.pre.clone()
+    if op == "^" {
+        let .Some(ma) = p.major else { return }
+        let mi = p.minor ?? 0
+        let pa = p.patch ?? 0
+        out.push(cmp_of(.Ge, move ver(ma, mi, pa, rest_pre)))
+        if ma > 0 {
+            out.push(cmp_of(.Lt, move ver(ma + 1, 0, 0, "0")))
+        } else if p.minor.is_none() {
+            out.push(cmp_of(.Lt, move ver(1, 0, 0, "0")))
+        } else if mi > 0 || p.patch.is_none() {
+            out.push(cmp_of(.Lt, move ver(0, mi + 1, 0, "0")))
+        } else {
+            out.push(cmp_of(.Lt, move ver(0, 0, pa + 1, "0")))
+        }
+        return
+    }
+    if op == "~" || op == "~>" {
+        let .Some(ma) = p.major else { return }
+        let mi = p.minor ?? 0
+        let pa = p.patch ?? 0
+        out.push(cmp_of(.Ge, move ver(ma, mi, pa, rest_pre)))
+        if p.minor.is_none() {
+            out.push(cmp_of(.Lt, move ver(ma + 1, 0, 0, "0")))
+        } else {
+            out.push(cmp_of(.Lt, move ver(ma, mi + 1, 0, "0")))
+        }
+        return
+    }
+    // x-range with optional primitive operator
+    let .Some(ma) = p.major else {
+        if op == "<" || op == ">" { out.push(cmp_of(.Lt, move ver(0, 0, 0, "0"))) }
+        return
+    }
+    let full = p.minor.is_some() && p.patch.is_some()
+    if full {
+        let v = ver(ma, p.minor ?? 0, p.patch ?? 0, rest_pre)
+        if op == "" || op == "=" { out.push(cmp_of(.Eq, move v)) }
+        else if op == "<" { out.push(cmp_of(.Lt, move v)) }
+        else if op == "<=" { out.push(cmp_of(.Le, move v)) }
+        else if op == ">" { out.push(cmp_of(.Gt, move v)) }
+        else if op == ">=" { out.push(cmp_of(.Ge, move v)) }
+        else { fail BadSemver { text: tok.clone() } }
+        return
+    }
+    let mi = p.minor ?? 0
+    // next bump above the partial
+    let up = if p.minor.is_none() { ver(ma + 1, 0, 0, "0") } else { ver(ma, mi + 1, 0, "0") }
+    if op == "" || op == "=" {
+        out.push(cmp_of(.Ge, move ver(ma, mi, 0, "")))
+        out.push(cmp_of(.Lt, move up))
+    } else if op == ">" {
+        out.push(cmp_of(.Ge, move ver(up.major, up.minor, 0, "")))
+    } else if op == ">=" {
+        out.push(cmp_of(.Ge, move ver(ma, mi, 0, "")))
+    } else if op == "<" {
+        out.push(cmp_of(.Lt, move ver(ma, mi, 0, "0")))
+    } else if op == "<=" {
+        out.push(cmp_of(.Lt, move up))
+    } else {
+        fail BadSemver { text: tok.clone() }
+    }
+}
+
+priv fn is_op_only(t: str) -> bool {
+    t == "<" || t == "<=" || t == ">" || t == ">=" || t == "=" || t == "~" || t == "^" || t == "~>"
+}
+
+priv fn parse_set(text: str) -> Vec<Comparator> fails { BadSemver } {
+    let out: Vec<Comparator> = []
+    let raw = text.trim().split(" ")
+    let toks: Vec<str> = []
+    for t in raw {
+        if !t.is_empty() { toks.push(t.clone()) }
+    }
+    // hyphen range: A - B
+    if toks.len() == 3 && toks[1] == "-" {
+        let a = parse_partial(toks[0])?
+        let b = parse_partial(toks[2])?
+        if a.major is .Some(ma) {
+            out.push(cmp_of(.Ge, move ver(ma, a.minor ?? 0, a.patch ?? 0, a.pre)))
+        }
+        if b.major is .Some(mb) {
+            if b.minor.is_none() {
+                out.push(cmp_of(.Lt, move ver(mb + 1, 0, 0, "0")))
+            } else if b.patch.is_none() {
+                out.push(cmp_of(.Lt, ver(mb, (b.minor ?? 0) + 1, 0, "0")))
+            } else {
+                out.push(cmp_of(.Le, move ver(mb, b.minor ?? 0, b.patch ?? 0, b.pre)))
+            }
+        }
+        return out
+    }
+    let i: u64 = 0
+    while i < toks.len() {
+        if is_op_only(toks[i]) && i + 1 < toks.len() {
+            let joined = toks[i].clone()
+            joined.push(toks[i + 1])
+            expand(joined, mut out)?
+            i += 2
+        } else {
+            expand(toks[i], mut out)?
+            i += 1
+        }
+    }
+    out
+}
+
+pub fn Range.parse(text: str) -> Range fails { BadSemver } {
+    let sets: Vec<Vec<Comparator>> = []
+    for part in text.split("||") {
+        sets.push(parse_set(part)?)
+    }
+    Range { sets }
+}
+
+/// Whether `text` looks like a semver range rather than a dist-tag, URL or path.
+pub fn looks_like_range(text: str) -> bool {
+    let s = text.trim()
+    if s.is_empty() { return true }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        let ok = is_digit(c) || c == '.' || c == '-' || c == '+' || c == ' ' || c == '|' || c == '<' || c == '>' || c == '=' || c == '~' || c == '^' || c == '*' || c == 'x' || c == 'X' || c == 'v' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+        if !ok { return false }
+    }
+    // dist-tags are words without digits (latest, next, beta)
+    let has_digit_or_op: bool = false
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if is_digit(c) || c == '*' || c == '<' || c == '>' || c == '^' || c == '~' || c == '=' { has_digit_or_op = true }
+    }
+    has_digit_or_op || s == "x" || s == "X"
+}

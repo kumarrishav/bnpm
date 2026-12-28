@@ -1,0 +1,46 @@
+namespace bnpm.store
+
+priv fn try_add(root: str, file: str, sri: str) -> str needs { std.sys.Fs, bnpm.sys.Native } {
+    let tgz = try { std.sys.Fs.read("testdata/$file")? } catch { std.sys.IoError { .. } => return "missing fixture" }
+    try {
+        let integ = Integrity.parse(sri)?
+        let _ = add_tarball(root, integ.key(), integ, tgz, [])?
+        "ok"
+    } catch {
+        StoreError { what } => what
+    }
+}
+
+test "a good tarball unpacks into the store" {
+    provide { std.sys.Host, bnpm.sys.Native } {
+        let t = std.r#test.TempDir.with_prefix("bnpm")?
+        let r = try_add(t.path(), "good.tgz", "sha512-TlftBlbPQ09eRcIAxyIc/A5f01X45n2S4Nem7NiE4j+FcVyzXIb9kgKJBE9apC13gYHByVV4O9NUNLfa400AMw==")
+        assert r == "ok"
+        std.r#test.TempDir.close(move t)?
+    }
+}
+
+test "a tampered tarball fails integrity" {
+    provide { std.sys.Host, bnpm.sys.Native } {
+        let t = std.r#test.TempDir.with_prefix("bnpm")?
+        // the good tarball checked against the traversal fixture's digest
+        let r = try_add(t.path(), "good.tgz", "sha512-8A5J0MEkA2cnp56rmvlku8o4dXpRm8Elv5A0QOlW9Kit9Cvm3euzwVCodoVL4X1lacatqDLaBT9IfxH9fanMhQ==")
+        assert r == "integrity mismatch"
+        std.r#test.TempDir.close(move t)?
+    }
+}
+
+test "path traversal and absolute entries are refused" {
+    provide { std.sys.Host, bnpm.sys.Native } {
+        let t = std.r#test.TempDir.with_prefix("bnpm")?
+        let a = try_add(t.path(), "traversal.tgz", "sha512-8A5J0MEkA2cnp56rmvlku8o4dXpRm8Elv5A0QOlW9Kit9Cvm3euzwVCodoVL4X1lacatqDLaBT9IfxH9fanMhQ==")
+        assert a.starts_with("unsafe or bad tar")
+        let b = try_add(t.path(), "absolute.tgz", "sha512-bd5xXVZS6KRoaNn4fFCsNHRQcqQ+AyxtkuYeheYT6ZB7YNr9cBHLCkwR8agRJ/hg+wu6TlTvuKYTb5GBZPjprA==")
+        assert b.starts_with("unsafe or bad tar")
+        let e1 = std.sys.Fs.exists("${t.path()}/escape.txt") ?? true
+        assert !e1
+        let e2 = std.sys.Fs.exists("/tmp/abs-escape.txt") ?? true
+        assert !e2
+        std.r#test.TempDir.close(move t)?
+    }
+}

@@ -1,0 +1,34 @@
+namespace bnpm.meta
+
+priv const DOC: str = r#"{"name":"demo","dist-tags":{"latest":"1.2.0","next":"2.0.0-rc.1"},"versions":{"1.0.0":{"name":"demo","version":"1.0.0","dist":{"tarball":"https://r/demo-1.0.0.tgz","integrity":"sha512-AAA"}},"1.2.0":{"name":"demo","version":"1.2.0","dependencies":{"a":"^1.0.0","fsevents":"^2"},"optionalDependencies":{"fsevents":"^2"},"peerDependencies":{"react":">=16"},"peerDependenciesMeta":{"react":{"optional":true}},"bin":"cli.js","os":["darwin","linux"],"hasInstallScript":true,"dist":{"tarball":"https://r/demo-1.2.0.tgz","integrity":"sha512-BBB"}},"1.5.0":{"name":"demo","version":"1.5.0","dist":{"tarball":"t","shasum":"abc"}},"2.0.0-rc.1":{"name":"demo","version":"2.0.0-rc.1","dist":{"tarball":"t"}}}}"#
+
+test "scan and pick versions" {
+    let p = parse_packument(std.bytes.of_str(DOC))?
+    assert p.name == "demo"
+    assert p.versions.len() == 4
+    let i = p.pick("^1.0.0") ?? 99
+    assert p.versions[i].text == "1.2.0"
+    let j = p.pick("~1.5") ?? 99
+    assert p.versions[j].text == "1.5.0"
+    let k = p.pick("next") ?? 99
+    assert p.versions[k].text == "2.0.0-rc.1"
+    assert p.pick("^3").is_none()
+}
+
+test "decode manifest fields" {
+    let p = parse_packument(std.bytes.of_str(DOC))?
+    let i = p.pick("1.2.0") ?? 99
+    let m = p.manifest(i)?
+    assert m.version == "1.2.0"
+    assert m.deps.len() == 1
+    assert m.deps[0].name == "a"
+    assert m.optional_deps.len() == 1
+    assert m.peer_optional.len() == 1
+    assert m.bins.len() == 1
+    assert m.bins[0].name == "demo"
+    assert m.os.len() == 2
+    assert m.has_install_script
+    assert m.integrity == "sha512-BBB"
+    let m2 = p.manifest(p.pick("1.5.0") ?? 99)?
+    assert m2.integrity == "sha1hex-abc"
+}

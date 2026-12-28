@@ -1,0 +1,29 @@
+/// bnpm: a fast, secure Node.js package manager written in Blood.
+/// Trust boundary: `native/bnpm.c` binds libcurl (TLS/HTTP2 from the OS), CommonCrypto
+/// SHA-512 and a few filesystem syscalls. All policy lives in Blood.
+Package {
+    name: "bnpm"
+    version: "0.1.0"
+    entry: "bnpm.main"
+    deps: [
+        Dep { name: "tar", source: .Blood }
+    ]
+    ffi: Ffi {
+        symbols: [
+            "bn_net_start", "bn_net_submit", "bn_net_wait", "bn_net_take",
+            "bn_sha512", "bn_sha1", "bn_clone", "bn_symlink", "bn_hardlink",
+            "bn_write_file", "bn_chmod", "bn_mkdir", "bn_kind", "bn_now_ms",
+            "bn_run", "bn_unlink", "bn_readlink",
+        ]
+        macos: Link {
+            c_sources: ["native/bnpm.c"]
+            c_flags: ["-std=c11", "-O2", "-Wall"]
+            libs: ["curl"]
+        }
+        linux: Link {
+            c_sources: ["native/bnpm.c"]
+            c_flags: ["-std=c11", "-O2", "-Wall"]
+            libs: ["curl", "crypto", "pthread"]
+        }
+    }
+}

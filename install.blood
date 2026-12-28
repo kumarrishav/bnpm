@@ -1,0 +1,512 @@
+/// The install engine: resolve (registry or lockfile), fetch and unpack into the store,
+/// all pipelined over one HTTP/2 engine and a work-stealing CPU pool.
+namespace bnpm.install
+
+pub struct Node {
+    pub key: str
+    pub name: str
+    pub version: str
+    pub tarball: str
+    pub integrity: str
+    /// alias -> node key
+    pub deps: Vec<bnpm.meta.Dep> = []
+    pub peers: Vec<bnpm.meta.Dep> = []
+    pub peer_optional: Vec<str> = []
+    pub bins: Vec<bnpm.meta.Dep> = []
+    pub has_install_script: bool = false
+    pub optional: bool = false
+    pub peers_done: bool = false
+}
+
+pub struct Config {
+    pub root: str
+    pub registry: str
+    pub store: str
+    pub prefer_offline: bool = false
+    pub include_dev: bool = true
+    pub include_optional: bool = true
+    pub verbose: bool = false
+}
+
+pub struct Stats {
+    pub packuments: u64 = 0
+    pub meta_cache_hits: u64 = 0
+    pub tarballs: u64 = 0
+    pub tarball_bytes: u64 = 0
+    pub unpacked_bytes: u64 = 0
+    pub reused: u64 = 0
+}
+
+pub struct InstallError { pub what: str }
+
+priv struct Want {
+    parent: str
+    alias: str
+    name: str
+    spec: str
+    optional: bool
+}
+
+priv struct MetaJob {
+    name: str
+    /// Empty when the job should try the on-disk cache.
+    body: Vec<u8>
+}
+
+priv struct MetaResult {
+    name: str
+    pack: Option<bnpm.meta.Packument>
+    from_cache: bool
+    err: str
+}
+
+priv struct TarJob {
+    key: str
+    store_key: str
+    integrity: str
+    body: Vec<u8>
+    bins: Vec<str>
+}
+
+pub struct Graph {
+    pub nodes: Vec<Node> = []
+    pub index: Map<str, u64> = []
+    /// root alias -> key
+    pub root_deps: Vec<bnpm.meta.Dep> = []
+}
+
+pub fn Graph.find(g: Graph, key: str) -> Option<u64> { g.index.lookup(key) }
+
+pub fn Graph.add(mut g: Graph, move n: Node) -> u64 {
+    let i = g.nodes.len()
+    g.index.insert(n.key.clone(), i)
+    g.nodes.push(n)
+    i
+}
+
+pub fn host_os() -> str { if std.os.target() is .MacOs { "darwin" } else { "linux" } }
+pub fn host_cpu() -> str { if std.os.target() is .MacOs { "arm64" } else { "x64" } }
+
+priv fn allowed(list: Vec<str>, cur: str) -> bool {
+    if list.is_empty() { return true }
+    let positives: u64 = 0
+    let hit = false
+    for e in list {
+        if e.starts_with("!") {
+            if e[1..] == cur { return false }
+        } else {
+            positives += 1
+            if e == cur || e == "any" { hit = true }
+        }
+    }
+    positives == 0 || hit
+}
+
+pub fn platform_ok(m: bnpm.meta.Manifest) -> bool {
+    allowed(m.os, host_os()) && allowed(m.cpu, host_cpu())
+}
+
+/// `npm:real@range` aliases; everything else maps to itself.
+priv fn split_alias(alias: str, spec: str) -> (str, str) {
+    if !spec.starts_with("npm:") { return (alias.clone(), spec.clone()) }
+    let rest = spec[4..].clone()
+    let from: u64 = if rest.starts_with("@") { 1 } else { 0 }
+    let at = rest.find_from("@", from) ?? return (rest.clone(), "*")
+    let real = rest[0..at].clone()
+    let range = rest[at + 1..].clone()
+    (real, range)
+}
+
+pub fn escape_name(name: str) -> str { name.replace("/", "%2f") }
+
+pub fn key_dir(key: str) -> str { key.replace("/", "+") }
+
+priv fn meta_path(cfg: Config, name: str) -> str { "${cfg.store}/meta/${escape_name(name)}.json" }
+
+priv struct Engine {
+    cfg: Config
+    g: Graph
+    lock: Graph
+    packs: Vec<bnpm.meta.Packument> = []
+    pack_index: Map<str, u64> = []
+    waiting: Map<str, Vec<Want>> = []
+    requested: Set<str> = []
+    req_meta: Map<u64, str> = []
+    req_tar: Map<u64, u64> = []
+    tar_wanted: Set<str> = []
+    attempts: Map<str, u64> = []
+    next_id: u64 = 1
+    work: Vec<Want> = []
+    jobs: Vec<TarJob> = []
+    meta_jobs: Vec<MetaJob> = []
+    errors: Vec<str> = []
+    warnings: Vec<str> = []
+    stats: Stats = Stats {}
+    now_ms: i64 = 0
+}
+
+priv fn submit(mut e: Engine, url: str, kind: u32) -> u64 needs { bnpm.sys.Native } {
+    let id = e.next_id
+    e.next_id += 1
+    let rc = bnpm.sys.Native.net_submit(id, url, kind)
+    if rc != 0 { e.errors.push("cannot request $url (rc $rc)") }
+    id
+}
+
+priv fn packument_url(cfg: Config, name: str) -> str { "${cfg.registry}/${escape_name(name)}" }
+
+/// Parses a packument from the network, or from the cache when fresh (5 min, the registry's
+/// max-age) or when offline is preferred. Runs on pool workers.
+priv fn meta_work(j: MetaJob, cfg: Config, now_ms: i64) -> MetaResult needs { std.sys.Fs } {
+    if !j.body.is_empty() {
+        let cached = std.bytes.Bytes.with_capacity(j.body.len() + 16)
+        cached.push_i64(now_ms)
+        cached.push_byte('\n')
+        cached.push_bytes(j.body)
+        let _ = try { std.sys.Fs.write_atomic(meta_path(cfg, j.name), cached)? } catch { std.sys.IoError { .. } => () }
+        return try {
+            MetaResult { name: j.name.clone(), pack: .Some(bnpm.meta.parse_packument(j.body.clone())?), from_cache: false, err: "" }
+        } catch {
+            bnpm.meta.BadMeta { what } => MetaResult { name: j.name.clone(), pack: .None, from_cache: false, err: what }
+        }
+    }
+    let miss = MetaResult { name: j.name.clone(), pack: .None, from_cache: true, err: "" }
+    let bytes = try { std.sys.Fs.read(meta_path(cfg, j.name))? } catch { std.sys.IoError { .. } => return miss }
+    let nl: u64 = 0
+    while nl < bytes.len() && bytes[nl] != '\n' { nl += 1 }
+    if nl >= bytes.len() { return miss }
+    let ts_text = std.text.from_utf8_slice(bytes[0..nl]) ?? return miss
+    let ts = std.num.parse_i64(ts_text) ?? return miss
+    if !cfg.prefer_offline && now_ms - ts > 300_000 { return miss }
+    let body = bytes[nl + 1..].to_vec()
+    let p = try { bnpm.meta.parse_packument(move body)? } catch { bnpm.meta.BadMeta { .. } => return miss }
+    MetaResult { name: j.name.clone(), pack: .Some(p), from_cache: true, err: "" }
+}
+
+priv fn run_meta_jobs(mut e: Engine) needs { std.tasks.Tasks, std.sys.Fs, bnpm.sys.Native } {
+    let jobs = std.mem.take(mut e.meta_jobs)
+    let cfg = e.cfg.clone()
+    let now_ms = e.now_ms
+    let results = std.tasks.par_map_dynamic(jobs, 1) { j => meta_work(j, cfg, now_ms) }
+    for r in move results {
+        if r.pack is .Some(p) {
+            if r.from_cache { e.stats.meta_cache_hits += 1 } else { e.stats.packuments += 1 }
+            add_pack(mut e, r.name, p.clone())
+        } else if r.from_cache {
+            let id = submit(mut e, packument_url(e.cfg, r.name), 0)
+            e.req_meta.insert(id, r.name.clone())
+        } else {
+            e.errors.push("${r.name}: ${r.err}")
+        }
+    }
+}
+
+priv fn add_pack(mut e: Engine, name: str, move p: bnpm.meta.Packument) {
+    let i = e.packs.len()
+    e.packs.push(p)
+    e.pack_index.insert(name.clone(), i)
+    let ws = e.waiting.remove(name) ?? []
+    for w in move ws { e.work.push(w) }
+}
+
+priv fn request_pack(mut e: Engine, name: str) needs { std.sys.Fs, bnpm.sys.Native } {
+    if e.requested.contains(name) { return }
+    let _ = e.requested.insert(name.clone())
+    e.meta_jobs.push(MetaJob { name: name.clone(), body: [] })
+}
+
+priv fn attach(mut e: Engine, parent: str, alias: str, key: str) {
+    if parent.is_empty() {
+        for d in e.g.root_deps {
+            if d.name == alias { return }
+        }
+        e.g.root_deps.push(bnpm.meta.Dep { name: alias.clone(), spec: key.clone() })
+        return
+    }
+    let .Some(pi) = e.g.find(parent) else { return }
+    for d in e.g.nodes[pi].deps {
+        if d.name == alias { return }
+    }
+    e.g.nodes[pi].deps.push(bnpm.meta.Dep { name: alias.clone(), spec: key.clone() })
+}
+
+priv fn want_tarball(mut e: Engine, i: u64) needs { bnpm.sys.Native } {
+    let key = e.g.nodes[i].key.clone()
+    if e.tar_wanted.contains(key) { return }
+    e.tar_wanted.insert(key.clone())
+    let integ = try { bnpm.store.Integrity.parse(e.g.nodes[i].integrity)? } catch {
+        bnpm.store.StoreError { what } => {
+            e.errors.push("$key: $what")
+            return
+        }
+    }
+    let sk = integ.key()
+    if bnpm.store.has(e.cfg.store, sk) {
+        e.stats.reused += 1
+        return
+    }
+    let url = e.g.nodes[i].tarball.clone()
+    let id = submit(mut e, url, 1)
+    e.req_tar.insert(id, i)
+}
+
+/// Copies a locked node (and, recursively, its locked dependencies) into the graph.
+priv fn adopt_locked(mut e: Engine, key: str) -> bool needs { bnpm.sys.Native } {
+    if e.g.find(key).is_some() { return true }
+    let .Some(li) = e.lock.find(key) else { return false }
+    let n = e.lock.nodes[li].clone()
+    n.peers_done = true
+    let deps = n.deps.clone()
+    let i = e.g.add(move n)
+    want_tarball(mut e, i)
+    for d in deps {
+        if !adopt_locked(mut e, d.spec) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn locked_choice(e: Engine, name: str, spec: str) -> Option<str> {
+    if e.lock.nodes.is_empty() || !bnpm.semver.looks_like_range(spec) { return .None }
+    let r = try { bnpm.semver.Range.parse(spec)? } catch { bnpm.semver.BadSemver { .. } => return .None }
+    let best: Option<u64> = .None
+    let best_v = bnpm.semver.Version { major: 0, minor: 0, patch: 0 }
+    for i in 0..e.lock.nodes.len() {
+        if e.lock.nodes[i].name == name {
+            let v = try { bnpm.semver.Version.parse(e.lock.nodes[i].version)? } catch { bnpm.semver.BadSemver { .. } => continue }
+            if r.test(v) && (best.is_none() || v.cmp(best_v) == .Greater) {
+                best = .Some(i)
+                best_v = v
+            }
+        }
+    }
+    let .Some(b) = best else { return .None }
+    .Some(e.lock.nodes[b].key.clone())
+}
+
+priv fn unsupported(spec: str) -> bool {
+    spec.starts_with("git") || spec.starts_with("http:") || spec.starts_with("https:") || spec.starts_with("file:") || spec.starts_with("link:") || spec.starts_with("workspace:") || spec.contains("/") && !spec.starts_with("npm:")
+}
+
+priv fn process_want(mut e: Engine, w: Want) needs { std.sys.Fs, bnpm.sys.Native } {
+    if unsupported(w.spec) {
+        if w.optional { return }
+        e.errors.push("${w.alias}@${w.spec}: only registry specs are supported in this version")
+        return
+    }
+    if locked_choice(e, w.name, w.spec) is .Some(key) {
+        if adopt_locked(mut e, key) {
+            attach(mut e, w.parent, w.alias, key)
+            return
+        }
+    }
+    let .Some(pi) = e.pack_index.lookup(w.name) else {
+        let list = e.waiting.remove(w.name) ?? []
+        list.push(w.clone())
+        e.waiting.insert(w.name.clone(), move list)
+        request_pack(mut e, w.name)
+        return
+    }
+    let .Some(vi) = e.packs[pi].pick(w.spec) else {
+        if !w.optional { e.errors.push("no version of ${w.name} matches '${w.spec}'") }
+        return
+    }
+    let key = "${w.name}@${e.packs[pi].versions[vi].text}"
+    if e.g.find(key).is_some() {
+        attach(mut e, w.parent, w.alias, key)
+        return
+    }
+    let m = try { e.packs[pi].manifest(vi)? } catch {
+        bnpm.meta.BadMeta { what } => {
+            e.errors.push(what)
+            return
+        }
+    }
+    if !platform_ok(m) {
+        if w.optional { return }
+        e.warnings.push("$key is not built for ${host_os()}/${host_cpu()}")
+    }
+    let n = Node {
+        key: key.clone(),
+        name: w.name.clone(),
+        version: m.version.clone(),
+        tarball: m.tarball.clone(),
+        integrity: m.integrity.clone(),
+        peers: m.peer_deps.clone(),
+        peer_optional: m.peer_optional.clone(),
+        bins: m.bins.clone(),
+        has_install_script: m.has_install_script,
+        optional: w.optional,
+    }
+    let i = e.g.add(move n)
+    attach(mut e, w.parent, w.alias, key)
+    want_tarball(mut e, i)
+    for d in m.deps {
+        let (real, spec) = split_alias(d.name, d.spec)
+        e.work.push(Want { parent: key.clone(), alias: d.name.clone(), name: real, spec, optional: w.optional })
+    }
+    if e.cfg.include_optional {
+        for d in m.optional_deps {
+            let (real, spec) = split_alias(d.name, d.spec)
+            e.work.push(Want { parent: key.clone(), alias: d.name.clone(), name: real, spec, optional: true })
+        }
+    }
+}
+
+/// Peers resolve to the root's copy, else any resolved copy that satisfies, else get installed.
+priv fn resolve_peers(mut e: Engine) -> bool {
+    let added = false
+    for i in 0..e.g.nodes.len() {
+        if e.g.nodes[i].peers_done { continue }
+        e.g.nodes[i].peers_done = true
+        let peers = e.g.nodes[i].peers.clone()
+        let key = e.g.nodes[i].key.clone()
+        for p in peers {
+            let (real, spec) = split_alias(p.name, p.spec)
+            let chosen: Option<str> = .None
+            for d in e.g.root_deps {
+                if d.name == p.name { chosen = .Some(d.spec.clone()) }
+            }
+            if chosen.is_none() {
+                let r = try { Option.Some(bnpm.semver.Range.parse(spec)?) } catch { bnpm.semver.BadSemver { .. } => Option<bnpm.semver.Range>.None }
+                for n in e.g.nodes {
+                    if n.name == real && chosen.is_none() {
+                        let ok = if r is .Some(rr) { try { rr.test(bnpm.semver.Version.parse(n.version)?) } catch { bnpm.semver.BadSemver { .. } => false } } else { true }
+                        if ok { chosen = .Some(n.key.clone()) }
+                    }
+                }
+            }
+            if chosen is .Some(k) {
+                attach(mut e, key, p.name, k)
+            } else if !e.g.nodes[i].peer_optional.contains(p.name) {
+                e.work.push(Want { parent: key.clone(), alias: p.name.clone(), name: real, spec, optional: false })
+                added = true
+            }
+        }
+    }
+    added
+}
+
+priv fn on_meta(mut e: Engine, id: u64, status: i64, move body: Vec<u8>) needs { std.sys.Fs, bnpm.sys.Native } {
+    let name = e.req_meta.remove(id) ?? return
+    if status == 200 && !body.is_empty() {
+        e.meta_jobs.push(MetaJob { name, body })
+        return
+    }
+    let tries = (e.attempts.lookup(name) ?? 0) + 1
+    e.attempts.insert(name.clone(), tries)
+    if (status < 0 || status >= 500 || status == 429) && tries < 4 {
+        let nid = submit(mut e, packument_url(e.cfg, name), 0)
+        e.req_meta.insert(nid, name.clone())
+        return
+    }
+    let ws = e.waiting.remove(name) ?? []
+    for w in ws {
+        if !w.optional { e.errors.push("cannot fetch metadata for $name (status $status)") }
+    }
+}
+
+priv fn on_tarball(mut e: Engine, id: u64, status: i64, move body: Vec<u8>) needs { bnpm.sys.Native } {
+    let i = e.req_tar.remove(id) ?? return
+    let key = e.g.nodes[i].key.clone()
+    if status != 200 {
+        let tries = (e.attempts.lookup(key) ?? 0) + 1
+        e.attempts.insert(key.clone(), tries)
+        if (status < 0 || status >= 500 || status == 429) && tries < 4 {
+            let nid = submit(mut e, e.g.nodes[i].tarball.clone(), 1)
+            e.req_tar.insert(nid, i)
+            return
+        }
+        if !e.g.nodes[i].optional { e.errors.push("cannot download $key (status $status)") }
+        return
+    }
+    e.stats.tarballs += 1
+    e.stats.tarball_bytes += body.len()
+    let integ = try { bnpm.store.Integrity.parse(e.g.nodes[i].integrity)? } catch { bnpm.store.StoreError { what } => {
+        e.errors.push("$key: $what")
+        return
+    } }
+    let bins: Vec<str> = []
+    for b in e.g.nodes[i].bins { bins.push(b.spec.clone()) }
+    e.jobs.push(TarJob { key, store_key: integ.key(), integrity: e.g.nodes[i].integrity.clone(), body, bins })
+}
+
+priv fn run_jobs(mut e: Engine) needs { std.tasks.Tasks, std.sys.Fs, bnpm.sys.Native } {
+    if e.jobs.is_empty() { return }
+    let jobs = std.mem.take(mut e.jobs)
+    let store = e.cfg.store.clone()
+    let results = std.tasks.par_map_dynamic(jobs, 1) { j =>
+        try {
+            let integ = bnpm.store.Integrity.parse(j.integrity)?
+            let n = bnpm.store.add_tarball(store, j.store_key, integ, j.body, j.bins)?
+            (n, "")
+        } catch {
+            bnpm.store.StoreError { what } => (0u64, "${j.key}: $what")
+        }
+    }
+    for r in move results {
+        let (n, err) = r
+        e.stats.unpacked_bytes += n
+        if !err.is_empty() { e.errors.push(err) }
+    }
+}
+
+priv fn drain(mut e: Engine, timeout_ms: i32) -> i32 needs { std.sys.Fs, bnpm.sys.Native } {
+    let out: Vec<u64> = [0, 0, 0]
+    let w = bnpm.sys.Native.net_wait(timeout_ms, mut out)
+    if w != 1 { return w }
+    let id = out[0]
+    let status = out[1].to_i64()
+    let body: Vec<u8> = Vec.filled(out[2], 0u8)
+    let _ = bnpm.sys.Native.net_take(id, mut body)
+    if e.req_meta.contains(id) {
+        on_meta(mut e, id, status, move body)
+    } else {
+        on_tarball(mut e, id, status, move body)
+    }
+    1
+}
+
+/// Resolves `wants` (root deps) against the lockfile and registry, then makes sure every
+/// package is unpacked in the store.
+pub fn run(cfg: Config, wants: Vec<bnpm.meta.Dep>, wants_optional: Vec<bnpm.meta.Dep>, move lock: Graph) -> (Graph, Stats, Vec<str>) needs { std.tasks.Tasks, std.sys.Fs, bnpm.sys.Native } fails { InstallError } {
+    let e = Engine { cfg: cfg.clone(), g: Graph {}, lock }
+    e.now_ms = bnpm.sys.Native.now_ms()
+    let _ = try { std.sys.Fs.make_dir_all("${cfg.store}/meta")? } catch { std.sys.IoError { .. } => () }
+    let _ = try { std.sys.Fs.make_dir_all("${cfg.store}/tmp")? } catch { std.sys.IoError { .. } => () }
+    for d in wants {
+        let (real, spec) = split_alias(d.name, d.spec)
+        e.work.push(Want { parent: "", alias: d.name.clone(), name: real, spec, optional: false })
+    }
+    for d in wants_optional {
+        let (real, spec) = split_alias(d.name, d.spec)
+        e.work.push(Want { parent: "", alias: d.name.clone(), name: real, spec, optional: true })
+    }
+    loop {
+        // network completions first: they unblock the most work
+        while drain(mut e, 0) == 1 {}
+        if !e.work.is_empty() {
+            let batch = std.mem.take(mut e.work)
+            for w in batch { process_want(mut e, w) }
+            continue
+        }
+        if !e.meta_jobs.is_empty() {
+            run_meta_jobs(mut e)
+            continue
+        }
+        if !e.jobs.is_empty() {
+            run_jobs(mut e)
+            continue
+        }
+        let w = drain(mut e, 20)
+        if w == 2 && e.work.is_empty() && e.jobs.is_empty() && e.meta_jobs.is_empty() {
+            if !resolve_peers(mut e) { break }
+        }
+    }
+    if !e.errors.is_empty() {
+        let msg = std.text.join(e.errors, "\n  ")
+        fail InstallError { what: msg }
+    }
+    (e.g, e.stats, e.warnings.clone())
+}

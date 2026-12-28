@@ -1,0 +1,22 @@
+namespace bnpm.sys
+
+/// C bindings to `native/bnpm.c`. Paths and URLs cross as byte slices.
+pub shareable extern service Native {
+    fn net_start(max_conns: i32, auth: [u8]) -> i32 = "bn_net_start";
+    fn net_submit(id: u64, url: [u8], kind: u32) -> i32 = "bn_net_submit";
+    fn net_wait(timeout_ms: i32, mut out: [u64]) -> i32 = "bn_net_wait";
+    fn net_take(id: u64, mut dst: [u8]) -> i32 = "bn_net_take";
+    fn sha512(data: [u8], mut out: [u8]) -> i32 = "bn_sha512";
+    fn sha1(data: [u8], mut out: [u8]) -> i32 = "bn_sha1";
+    fn clone_tree(src: [u8], dst: [u8]) -> i32 = "bn_clone";
+    fn symlink(target: [u8], link: [u8]) -> i32 = "bn_symlink";
+    fn hardlink(from: [u8], to: [u8]) -> i32 = "bn_hardlink";
+    fn write_file(path: [u8], data: [u8], mode: u32) -> i32 = "bn_write_file";
+    fn chmod(path: [u8], mode: u32) -> i32 = "bn_chmod";
+    fn mkdir(path: [u8]) -> i32 = "bn_mkdir";
+    fn kind(path: [u8]) -> i32 = "bn_kind";
+    fn now_ms() -> i64 = "bn_now_ms";
+    fn run(cwd: [u8], cmd: [u8], path_prefix: [u8]) -> i32 = "bn_run";
+    fn unlink(path: [u8]) -> i32 = "bn_unlink";
+    fn readlink(path: [u8], mut out: [u8]) -> i64 = "bn_readlink";
+}

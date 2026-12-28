@@ -1,0 +1,244 @@
+namespace bnpm
+
+priv struct Opts {
+    cmd: str = "install"
+    frozen: bool = false
+    prod: bool = false
+    prefer_offline: bool = false
+    ignore_scripts: bool = false
+    no_optional: bool = false
+    verbose: bool = false
+    adds: Vec<str> = []
+    add_dev: bool = false
+}
+
+priv struct CliError { what: str }
+
+priv fn parse_args(args: Vec<str>) -> Opts fails { CliError } {
+    let o = Opts {}
+    let first = true
+    for a in args {
+        if a == "--frozen-lockfile" || a == "--immutable" { o.frozen = true }
+        else if a == "--prod" || a == "--production" || a == "-P" { o.prod = true }
+        else if a == "--prefer-offline" || a == "--offline" { o.prefer_offline = true }
+        else if a == "--ignore-scripts" { o.ignore_scripts = true }
+        else if a == "--no-optional" { o.no_optional = true }
+        else if a == "-v" || a == "--verbose" { o.verbose = true }
+        else if a == "-D" || a == "--save-dev" || a == "--dev" { o.add_dev = true }
+        else if a.starts_with("-") { fail CliError { what: "unknown flag $a" } }
+        else if first {
+            o.cmd = if a == "i" { "install" } else { a.clone() }
+            first = false
+        } else {
+            o.adds.push(a.clone())
+        }
+        if !a.starts_with("-") { first = false }
+    }
+    if o.cmd == "ci" {
+        o.cmd = "install"
+        o.frozen = true
+    }
+    o
+}
+
+priv fn now() -> i64 needs { bnpm.sys.Native } { bnpm.sys.Native.now_ms() }
+
+priv fn store_root() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("BNPM_STORE") is .Some(s) { return s }
+    let home = std.sys.Env.var("HOME") ?? "/tmp"
+    if std.os.target() is .MacOs { "$home/Library/Caches/bnpm/v1" } else { "$home/.cache/bnpm/v1" }
+}
+
+priv fn read_text(path: str) -> Option<str> needs { std.sys.Fs } {
+    try { Option.Some(std.sys.Fs.read_text(path)?) } catch {
+        std.sys.IoError { .. } => Option<str>.None,
+        std.Malformed { .. } => Option<str>.None,
+    }
+}
+
+priv fn bytes_h(n: u64) -> str {
+    if n >= 1_048_576 { "${n / 1_048_576}.${(n % 1_048_576) * 10 / 1_048_576} MB" } else { "${n / 1024} KB" }
+}
+
+/// Splits `name@range` / `@scope/name@range` for `bnpm add`.
+priv fn split_add(arg: str) -> (str, str) {
+    let from: u64 = if arg.starts_with("@") { 1 } else { 0 }
+    let at = arg.find_from("@", from) ?? return (arg.clone(), "latest")
+    let n = arg[0..at].clone()
+    let r = arg[at + 1..].clone()
+    (n, r)
+}
+
+/// Inserts or replaces `"name": "spec"` in the given section of package.json text.
+priv fn add_to_manifest(text: str, section: str, name: str, spec: str) -> str {
+    let entry = "\"$name\": \"$spec\""
+    let key = "\"$section\""
+    if !text.contains(key) {
+        let end = text.len()
+        while end > 0 && text.byte(end - 1) != '}' { end -= 1 }
+        if end == 0 { return text.clone() }
+        let head = text[0..end - 1].trim_end().clone()
+        let sep = if head.ends_with("{") { "" } else { "," }
+        return "$head$sep\n  $key: {\n    $entry\n  }\n}\n"
+    }
+    let at = text.find(key) ?? 0
+    let open = text.find_from("{", at) ?? return text.clone()
+    let close = text.find_from("}", open) ?? return text.clone()
+    let body = text[open + 1..close].clone()
+    let needle = "\"$name\""
+    if body.contains(needle) {
+        let p = body.find(needle) ?? 0
+        let line_end = body.find_from("\n", p) ?? body.len()
+        let comma = body[p..line_end].trim_end().ends_with(",")
+        let repl = if comma { "$entry," } else { entry.clone() }
+        let new_body = "${body[0..p]}$repl${body[line_end..]}"
+        return "${text[0..open + 1]}$new_body${text[close..]}"
+    }
+    let trimmed = body.trim_end()
+    let sep = if trimmed.trim().is_empty() { "" } else { "," }
+    "${text[0..open + 1]}$trimmed$sep\n    $entry\n  ${text[close..]}"
+}
+
+priv fn run_scripts(root: str, g: bnpm.install.Graph, p: bnpm.lock.Project, o: Opts) -> u64 needs { std.sys.Fs, std.sys.Stdio, bnpm.sys.Native } fails { CliError } {
+    if o.ignore_scripts { return 0 }
+    let ran: u64 = 0
+    let ignored: Vec<str> = []
+    let path_root = "$root/node_modules/.bin"
+    for n in g.nodes {
+        if !n.has_install_script { continue }
+        if !p.trusted.contains(n.name) {
+            if !ignored.contains(n.name) { ignored.push(n.name.clone()) }
+            continue
+        }
+        let dir = bnpm.link.pkg_path(root, n)
+        let text = read_text("$dir/package.json") ?? ""
+        let pj = try { bnpm.lock.read_project(text)? } catch { bnpm.lock.LockError { .. } => continue }
+        for stage in ["preinstall", "install", "postinstall"] {
+            for s in pj.scripts {
+                if s.name == stage {
+                    let rc = bnpm.sys.Native.run(dir, s.spec, "$dir/node_modules/.bin:$path_root")
+                    ran += 1
+                    if rc != 0 { fail CliError { what: "${n.key} $stage script exited $rc" } }
+                }
+            }
+        }
+    }
+    for stage in ["preinstall", "install", "postinstall", "prepare"] {
+        for s in p.scripts {
+            if s.name == stage {
+                let rc = bnpm.sys.Native.run(root, s.spec, path_root)
+                ran += 1
+                if rc != 0 { fail CliError { what: "root $stage script exited $rc" } }
+            }
+        }
+    }
+    if !ignored.is_empty() {
+        ignored.sort()
+        std.sys.Stdio.eprintln("Ignored build scripts: ${std.text.join(ignored, ", ")}.\n  Add them to \"trustedDependencies\" in package.json to allow them to run.")
+    }
+    ran
+}
+
+priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, bnpm.sys.Native } fails { CliError } {
+    let t0 = now()
+    let root = try { std.sys.Fs.resolve(".")? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot resolve the working directory" } }
+    let pj_path = "$root/package.json"
+    let pj_text = read_text(pj_path) ?? fail CliError { what: "no package.json in $root" }
+    if !o.adds.is_empty() {
+        let section = if o.add_dev { "devDependencies" } else { "dependencies" }
+        for a in o.adds {
+            let (n, r) = split_add(a)
+            let spec = if r == "latest" { "latest" } else { r }
+            pj_text = add_to_manifest(pj_text, section, n, spec)
+        }
+    }
+    let project = try { bnpm.lock.read_project(pj_text)? } catch { bnpm.lock.LockError { what } => fail CliError { what } }
+    let include_dev = !o.prod
+    let specs = bnpm.lock.spec_lines(project, include_dev)
+    let lock_path = "$root/bnpm-lock.json"
+    let lock_text = read_text(lock_path) ?? ""
+    let lockfile = if lock_text.is_empty() { bnpm.lock.Lockfile {} } else {
+        try { bnpm.lock.read(lock_text)? } catch { bnpm.lock.LockError { what } => fail CliError { what } }
+    }
+    let fresh = !lock_text.is_empty() && lockfile.specs == specs
+    if o.frozen && !fresh {
+        fail CliError { what: "bnpm-lock.json is missing or out of date with package.json (--frozen-lockfile)" }
+    }
+    // Fast path: node_modules already matches this exact lockfile.
+    let state_path = "$root/node_modules/.bnpm/.state"
+    if fresh && (read_text(state_path) ?? "") == lock_text {
+        std.sys.Stdio.write_out("Already up to date (${now() - t0}ms)\n") ?? ()
+        return 0
+    }
+    let cfg = bnpm.install.Config {
+        root: root.clone(),
+        registry: std.sys.Env.var("BNPM_REGISTRY") ?? "https://registry.npmjs.org",
+        store: store_root(),
+        prefer_offline: o.prefer_offline,
+        include_dev,
+        include_optional: !o.no_optional,
+        verbose: o.verbose,
+    }
+    let auth = std.sys.Env.var("NPM_TOKEN") ?? ""
+    if bnpm.sys.Native.net_start(32, auth) != 0 { fail CliError { what: "cannot start the HTTP engine" } }
+    let wants = project.deps.clone()
+    if include_dev {
+        for d in project.dev_deps { wants.push(d.clone()) }
+    }
+    let lock_graph = if fresh || !lock_text.is_empty() { lockfile.graph } else { bnpm.install.Graph {} }
+    let t_resolve = now()
+    let (g, stats, warnings) = try {
+        bnpm.install.run(cfg, wants, project.optional_deps, move lock_graph)?
+    } catch {
+        bnpm.install.InstallError { what } => fail CliError { what: "install failed:\n  $what" }
+    }
+    let t_fetched = now()
+    let new_lock = bnpm.lock.write(g, specs)
+    if new_lock != lock_text {
+        let _ = try { std.sys.Fs.write_atomic(lock_path, new_lock)? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot write bnpm-lock.json" } }
+    }
+    if !o.adds.is_empty() {
+        let _ = try { std.sys.Fs.write_atomic(pj_path, pj_text)? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot write package.json" } }
+    }
+    let ls = try { bnpm.link.link(root, cfg.store, g)? } catch { bnpm.link.LinkError { what } => fail CliError { what } }
+    let t_linked = now()
+    let scripts = run_scripts(root, g, project, o)?
+    let _ = try { std.sys.Fs.write_atomic(state_path, new_lock)? } catch { std.sys.IoError { .. } => () }
+    for w in warnings { std.sys.Stdio.eprintln("warn: $w") }
+    let out = "Packages: ${g.nodes.len()} (${stats.tarballs} downloaded, ${stats.reused} from store)\n"
+    out.push("Metadata: ${stats.packuments} fetched, ${stats.meta_cache_hits} cached | Downloaded ${bytes_h(stats.tarball_bytes)}, unpacked ${bytes_h(stats.unpacked_bytes)}\n")
+    out.push("Linked: ${ls.cloned} cloned, ${ls.symlinks} symlinks, ${ls.bins} bins")
+    if scripts > 0 { out.push(", ${scripts} scripts") }
+    out.push("\n")
+    if o.verbose {
+        out.push("timing: prep ${t_resolve - t0}ms, resolve+fetch+unpack ${t_fetched - t_resolve}ms, link ${t_linked - t_fetched}ms\n")
+    }
+    out.push("Done in ${now() - t0}ms\n")
+    std.sys.Stdio.write_out(out) ?? ()
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    provide { std.tasks.PoolTasks, bnpm.sys.Native } {
+        try {
+            let o = parse_args(std.os.args())?
+            if o.cmd == "install" || o.cmd == "add" {
+                if o.cmd == "add" && o.adds.is_empty() { fail CliError { what: "usage: bnpm add <pkg>[@range] [-D]" } }
+                install(o)?
+            } else if o.cmd == "store" {
+                std.sys.Stdio.write_out("${store_root()}\n") ?? ()
+                0
+            } else if o.cmd == "--version" || o.cmd == "version" {
+                std.sys.Stdio.write_out("bnpm 0.1.0 (blood)\n") ?? ()
+                0
+            } else {
+                fail CliError { what: "usage: bnpm <install|i|ci|add> [--frozen-lockfile] [--prod] [--prefer-offline] [--ignore-scripts] [--no-optional]" }
+            }
+        } catch {
+            CliError { what } => {
+                std.sys.Stdio.eprintln("bnpm: $what")
+                1
+            }
+        }
+    }
+}

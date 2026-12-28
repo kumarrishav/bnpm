@@ -1,0 +1,16 @@
+namespace bnpm.store
+
+test "integrity parsing prefers sha512" {
+    let i = Integrity.parse("sha1-AAAAAAAAAAAAAAAAAAAAAAAAAAA= sha512-z4PhNX7vuL3xVChQ1m2AB9Yg5AULVxXcg/SpIdNs6c5H0NE8XYXysP+DGNKHfuwvY7kxvUdBeoGlODJ6+SfaPg==")?
+    assert i.algo == "sha512"
+    assert i.digest.len() == 64
+    let j = Integrity.parse("sha1hex-0123456789abcdef0123456789abcdef01234567")?
+    assert j.algo == "sha1"
+    assert j.key().starts_with("s1")
+}
+
+test "strip and parent" {
+    assert strip_top("package/lib/index.js") == "lib/index.js"
+    assert strip_top("package") == ""
+    assert parent_of("/a/b/c") == "/a/b"
+}

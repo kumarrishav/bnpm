@@ -1,0 +1,178 @@
+/// `bnpm-lock.json`: a deterministic, sorted snapshot of the resolved graph plus the
+/// root specs it was made from, so an unchanged project installs without resolving.
+namespace bnpm.lock
+
+pub struct Project {
+    pub name: str = ""
+    pub deps: Vec<bnpm.meta.Dep> = []
+    pub dev_deps: Vec<bnpm.meta.Dep> = []
+    pub optional_deps: Vec<bnpm.meta.Dep> = []
+    /// Packages allowed to run lifecycle scripts (`trustedDependencies` /
+    /// `pnpm.onlyBuiltDependencies`).
+    pub trusted: Vec<str> = []
+    pub scripts: Vec<bnpm.meta.Dep> = []
+}
+
+pub struct LockError { pub what: str }
+
+priv fn str_map(c: std.json.Cursor, mut out: Vec<bnpm.meta.Dep>) fails { std.json.Bad } {
+    if c.kind()? != .Object { return }
+    let it = c
+    while it.next_field()? is .Some(f) {
+        if f.value.kind()? == .Str {
+            out.push(bnpm.meta.Dep { name: std.json.key_str(f.key_raw)?, spec: f.value.as_str()? })
+        }
+    }
+}
+
+priv fn str_list(c: std.json.Cursor, mut out: Vec<str>) fails { std.json.Bad } {
+    if c.kind()? != .Array { return }
+    let it = c
+    while it.next_elem()? is .Some(e) {
+        if e.kind()? == .Str { out.push(e.as_str()?) }
+    }
+}
+
+pub fn read_project(text: str) -> Project fails { LockError } {
+    try {
+        let p = Project {}
+        let root = std.json.Cursor.new(text)
+        let it = root
+        while it.next_field()? is .Some(f) {
+            if f.key_eq("name") && f.value.kind()? == .Str { p.name = f.value.as_str()? }
+            else if f.key_eq("dependencies") { str_map(f.value, mut p.deps)? }
+            else if f.key_eq("devDependencies") { str_map(f.value, mut p.dev_deps)? }
+            else if f.key_eq("optionalDependencies") { str_map(f.value, mut p.optional_deps)? }
+            else if f.key_eq("trustedDependencies") { str_list(f.value, mut p.trusted)? }
+            else if f.key_eq("scripts") { str_map(f.value, mut p.scripts)? }
+            else if f.key_eq("pnpm") && f.value.kind()? == .Object {
+                if f.value.opt_field("onlyBuiltDependencies")? is .Some(b) { str_list(b, mut p.trusted)? }
+            }
+        }
+        p
+    } catch {
+        std.json.Bad { .. } => fail LockError { what: "package.json is not valid JSON" }
+    }
+}
+
+/// The root specs a lockfile is valid for, one canonical line each.
+pub fn spec_lines(p: Project, include_dev: bool) -> Vec<str> {
+    let lines: Vec<str> = []
+    for d in p.deps { lines.push("prod ${d.name} ${d.spec}") }
+    if include_dev {
+        for d in p.dev_deps { lines.push("dev ${d.name} ${d.spec}") }
+    }
+    for d in p.optional_deps { lines.push("optional ${d.name} ${d.spec}") }
+    lines.sort()
+    lines
+}
+
+priv fn put_str(mut out: str, s: str) {
+    out.push("\"")
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == '"' { out.push("\\\"") }
+        else if c == '\\' { out.push("\\\\") }
+        else if c == '\n' { out.push("\\n") }
+        else if c < 32 { out.push(" ") }
+        else { out.push(s[i..i + 1].clone()) }
+    }
+    out.push("\"")
+}
+
+priv fn put_map(mut out: str, indent: str, items: Vec<bnpm.meta.Dep>) {
+    let sorted = items.clone()
+    sorted.sort_by { a, b => a.name.cmp(b.name) }
+    out.push("{")
+    for i in 0..sorted.len() {
+        if i > 0 { out.push(",") }
+        out.push("\n$indent  ")
+        put_str(mut out, sorted[i].name)
+        out.push(": ")
+        put_str(mut out, sorted[i].spec)
+    }
+    if !sorted.is_empty() { out.push("\n$indent") }
+    out.push("}")
+}
+
+pub fn write(g: bnpm.install.Graph, specs: Vec<str>) -> str {
+    let out = "{\n  \"lockfileVersion\": 1,\n  \"specs\": ["
+    for i in 0..specs.len() {
+        if i > 0 { out.push(",") }
+        out.push("\n    ")
+        put_str(mut out, specs[i])
+    }
+    out.push("\n  ],\n  \"importers\": ")
+    put_map(mut out, "  ", g.root_deps)
+    out.push(",\n  \"packages\": {")
+    let order: Vec<u64> = []
+    for i in 0..g.nodes.len() { order.push(i) }
+    order.sort_by { a, b => g.nodes[a].key.cmp(g.nodes[b].key) }
+    for k in 0..order.len() {
+        let n = g.nodes[order[k]]
+        if k > 0 { out.push(",") }
+        out.push("\n    ")
+        put_str(mut out, n.key)
+        out.push(": {\n      \"name\": ")
+        put_str(mut out, n.name)
+        out.push(",\n      \"version\": ")
+        put_str(mut out, n.version)
+        out.push(",\n      \"resolved\": ")
+        put_str(mut out, n.tarball)
+        out.push(",\n      \"integrity\": ")
+        put_str(mut out, n.integrity)
+        if !n.deps.is_empty() {
+            out.push(",\n      \"dependencies\": ")
+            put_map(mut out, "      ", n.deps)
+        }
+        if !n.bins.is_empty() {
+            out.push(",\n      \"bin\": ")
+            put_map(mut out, "      ", n.bins)
+        }
+        if n.optional { out.push(",\n      \"optional\": true") }
+        if n.has_install_script { out.push(",\n      \"hasInstallScript\": true") }
+        out.push("\n    }")
+    }
+    out.push("\n  }\n}\n")
+    out
+}
+
+pub struct Lockfile {
+    pub specs: Vec<str> = []
+    pub graph: bnpm.install.Graph = bnpm.install.Graph {}
+}
+
+pub fn read(text: str) -> Lockfile fails { LockError } {
+    try {
+        let lf = Lockfile {}
+        let it = std.json.Cursor.new(text)
+        while it.next_field()? is .Some(f) {
+            if f.key_eq("specs") {
+                str_list(f.value, mut lf.specs)?
+            } else if f.key_eq("importers") {
+                str_map(f.value, mut lf.graph.root_deps)?
+            } else if f.key_eq("packages") {
+                let ps = f.value
+                while ps.next_field()? is .Some(pf) {
+                    let v = pf.value
+                    let n = bnpm.install.Node {
+                        key: std.json.key_str(pf.key_raw)?,
+                        name: v.str_or("name", "")?,
+                        version: v.str_or("version", "")?,
+                        tarball: v.str_or("resolved", "")?,
+                        integrity: v.str_or("integrity", "")?,
+                        optional: v.bool_or("optional", false)?,
+                        has_install_script: v.bool_or("hasInstallScript", false)?,
+                        peers_done: true,
+                    }
+                    if v.opt_field("dependencies")? is .Some(d) { str_map(d, mut n.deps)? }
+                    if v.opt_field("bin")? is .Some(b) { str_map(b, mut n.bins)? }
+                    let _ = lf.graph.add(move n)
+                }
+            }
+        }
+        lf
+    } catch {
+        std.json.Bad { .. } => fail LockError { what: "bnpm-lock.json is not valid JSON" }
+    }
+}

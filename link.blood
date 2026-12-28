@@ -1,0 +1,152 @@
+/// Builds an isolated (pnpm-compatible) node_modules from store directories:
+///   node_modules/.bnpm/<name@ver>/node_modules/<name>   clonefile of the store dir
+///   node_modules/.bnpm/<name@ver>/node_modules/<dep>    symlink to the dep's dir
+///   node_modules/<root dep>                             symlink into .bnpm
+///   node_modules/.bnpm/node_modules/<name>              hidden hoist for undeclared deps
+///   node_modules/.bin/<cmd>                             root dependency bins
+namespace bnpm.link
+
+pub struct LinkError { pub what: str }
+
+pub struct LinkStats {
+    pub cloned: u64 = 0
+    pub symlinks: u64 = 0
+    pub bins: u64 = 0
+}
+
+priv fn scope_of(name: str) -> Option<str> {
+    if !name.starts_with("@") { return .None }
+    let slash = name.find("/") ?? return .None
+    .Some(name[0..slash].clone())
+}
+
+/// `../` once per directory between the link's folder and `base`.
+priv fn ups(alias: str, extra: u64) -> str {
+    let s = ""
+    let n = extra + (if scope_of(alias).is_some() { 1 } else { 0 })
+    for _ in 0..n { s.push("../") }
+    s
+}
+
+priv fn ensure_scope_dir(dir: str, alias: str, mut made: Set<str>) needs { bnpm.sys.Native } {
+    if scope_of(alias) is .Some(sc) {
+        let d = "$dir/$sc"
+        if !made.contains(d) {
+            let _ = bnpm.sys.Native.mkdir(d)
+            let _ = made.insert(d)
+        }
+    }
+}
+
+/// Creates or replaces a symlink; returns true when it changed anything.
+priv fn put_link(target: str, link: str) -> bool needs { bnpm.sys.Native } {
+    let rc = bnpm.sys.Native.symlink(target, link)
+    if rc == 0 { return true }
+    if rc != 17 { return false }
+    let buf: Vec<u8> = Vec.filled(4096, 0u8)
+    let n = bnpm.sys.Native.readlink(link, mut buf)
+    if n > 0 && std.slice.eq(buf[0..n.to_u64()], std.bytes.of_str(target)) { return false }
+    let _ = bnpm.sys.Native.unlink(link)
+    bnpm.sys.Native.symlink(target, link) == 0
+}
+
+priv fn safe_rel(p: str) -> bool {
+    !p.is_empty() && !p.starts_with("/") && !p.contains("..") && !p.contains("\\")
+}
+
+priv fn link_one(vdir: str, store: str, g: bnpm.install.Graph, i: u64) -> (u64, u64, str) needs { std.sys.Fs, bnpm.sys.Native } {
+    let n = g.nodes[i]
+    let base = "$vdir/${bnpm.install.key_dir(n.key)}/node_modules"
+    let dest = "$base/${n.name}"
+    let cloned: u64 = 0
+    let links: u64 = 0
+    let made: Set<str> = []
+    if bnpm.sys.Native.kind(dest) == 0 {
+        let integ = try { bnpm.store.Integrity.parse(n.integrity)? } catch { bnpm.store.StoreError { what } => return (0, 0, "${n.key}: $what") }
+        let src = bnpm.store.pkg_dir(store, integ.key())
+        let ok = try { std.sys.Fs.make_dir_all(base)?; true } catch { std.sys.IoError { .. } => false }
+        if !ok { return (0, 0, "mkdir $base") }
+        ensure_scope_dir(base, n.name, mut made)
+        let rc = bnpm.sys.Native.clone_tree(src, dest)
+        if rc != 0 && rc != 17 { return (0, 0, "clone ${n.key} failed (errno $rc)") }
+        cloned = 1
+    }
+    for d in n.deps {
+        if d.name == n.name { continue }
+        let .Some(di) = g.find(d.spec) else { continue }
+        let dn = g.nodes[di]
+        ensure_scope_dir(base, d.name, mut made)
+        let target = "${ups(d.name, 2)}${bnpm.install.key_dir(dn.key)}/node_modules/${dn.name}"
+        if put_link(target, "$base/${d.name}") { links += 1 }
+    }
+    (cloned, links, "")
+}
+
+pub fn link(root: str, store: str, g: bnpm.install.Graph) -> LinkStats needs { std.tasks.Tasks, std.sys.Fs, bnpm.sys.Native } fails { LinkError } {
+    let st = LinkStats {}
+    let nm = "$root/node_modules"
+    let vdir = "$nm/.bnpm"
+    let made: Set<str> = []
+    let _ = try { std.sys.Fs.make_dir_all("$vdir/node_modules")? } catch { std.sys.IoError { .. } => fail LinkError { what: "cannot create $vdir" } }
+    let live: Set<str> = []
+    for n in g.nodes { let _ = live.insert(bnpm.install.key_dir(n.key)) }
+    // 1+2. per package, in parallel: clone the store dir, then link its dependencies beside it
+    let idx: Vec<u64> = []
+    for i in 0..g.nodes.len() { idx.push(i) }
+    let results = std.tasks.par_map_dynamic(idx, 4) { i => link_one(vdir, store, g, i) }
+    for r in move results {
+        let (cloned, links, err) = r
+        if !err.is_empty() { fail LinkError { what: err } }
+        st.cloned += cloned
+        st.symlinks += links
+    }
+    // 3. hidden hoist: one version per name (the first resolved, which is the root's when direct)
+    let hoisted: Set<str> = []
+    let order: Vec<u64> = []
+    for d in g.root_deps {
+        if g.find(d.spec) is .Some(i) { order.push(i) }
+    }
+    for i in 0..g.nodes.len() { order.push(i) }
+    for i in order {
+        let n = g.nodes[i]
+        if hoisted.contains(n.name) { continue }
+        let _ = hoisted.insert(n.name.clone())
+        ensure_scope_dir("$vdir/node_modules", n.name, mut made)
+        let target = "${ups(n.name, 1)}${bnpm.install.key_dir(n.key)}/node_modules/${n.name}"
+        if put_link(target, "$vdir/node_modules/${n.name}") { st.symlinks += 1 }
+    }
+    // 4. root dependencies and their bins
+    let roots: Set<str> = []
+    let _ = bnpm.sys.Native.mkdir("$nm/.bin")
+    for d in g.root_deps {
+        let .Some(i) = g.find(d.spec) else { continue }
+        let n = g.nodes[i]
+        let _ = roots.insert(scope_of(d.name) ?? d.name.clone())
+        ensure_scope_dir(nm, d.name, mut made)
+        let target = "${ups(d.name, 0)}.bnpm/${bnpm.install.key_dir(n.key)}/node_modules/${n.name}"
+        if put_link(target, "$nm/${d.name}") { st.symlinks += 1 }
+        for b in n.bins {
+            if b.name.contains("/") || b.name.starts_with(".") || !safe_rel(std.path.normalize(b.spec)) { continue }
+            let rel = std.path.normalize(b.spec)
+            if put_link("../${d.name}/$rel", "$nm/.bin/${b.name}") { st.bins += 1 }
+            let _ = bnpm.sys.Native.chmod("$nm/${d.name}/$rel", 493)
+        }
+    }
+    // 5. prune what the graph no longer has
+    let top = try { std.sys.Fs.list(nm)? } catch { std.sys.IoError { .. } => [] }
+    for ent in top {
+        if ent.name.starts_with(".") || roots.contains(ent.name) { continue }
+        let _ = try { std.sys.Fs.remove_tree("$nm/${ent.name}")? } catch { std.sys.IoError { .. } => () }
+    }
+    let virt = try { std.sys.Fs.list(vdir)? } catch { std.sys.IoError { .. } => [] }
+    for ent in virt {
+        if ent.name == "node_modules" || ent.name.starts_with(".") || live.contains(ent.name) { continue }
+        let _ = try { std.sys.Fs.remove_tree("$vdir/${ent.name}")? } catch { std.sys.IoError { .. } => () }
+    }
+    st
+}
+
+/// Directory of an installed package inside the virtual store.
+pub fn pkg_path(root: str, n: bnpm.install.Node) -> str {
+    "$root/node_modules/.bnpm/${bnpm.install.key_dir(n.key)}/node_modules/${n.name}"
+}
