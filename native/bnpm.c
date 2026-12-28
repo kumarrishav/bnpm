@@ -58,7 +58,7 @@ static int cpath(char *dst, const uint8_t *p, size_t n) {
     X(curl_multi_setopt) X(curl_multi_add_handle) X(curl_multi_perform) X(curl_multi_info_read) \
     X(curl_easy_getinfo) X(curl_multi_remove_handle) X(curl_easy_cleanup) X(curl_multi_poll) \
     X(curl_easy_init) X(curl_easy_setopt) X(curl_slist_append) X(curl_multi_wakeup) \
-    X(curl_easy_perform)
+    X(curl_easy_perform) X(curl_slist_free_all)
 #define DECL(f) static __typeof__(f) *p_##f;
 CURL_FNS(DECL)
 #undef DECL
@@ -88,6 +88,7 @@ static int load_curl(void) {
 #define curl_easy_setopt (*p_curl_easy_setopt)
 #define curl_slist_append (*p_curl_slist_append)
 #define curl_multi_wakeup (*p_curl_multi_wakeup)
+#define curl_slist_free_all (*p_curl_slist_free_all)
 #else
 static int load_curl(void) { return 0; }
 #endif
