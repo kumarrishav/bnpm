@@ -651,6 +651,49 @@ static int copy_tree(const char *s, const char *d) {
 }
 #endif
 
+#ifndef __APPLE__
+// Hard-links a whole tree relative to open directory handles: one linkat per file and one
+// mkdirat per directory, using the file type readdir already reports (no lstat per entry and
+// no long absolute paths to resolve). Used when the filesystem has no reflinks.
+static int link_tree_at(int sfd, int dfd) {
+    int sfd2 = dup(sfd);
+    if (sfd2 < 0) return errno;
+    DIR *dir = fdopendir(sfd2);
+    if (!dir) { int e = errno; close(sfd2); return e; }
+    struct dirent *e;
+    int rc = 0;
+    while (!rc && (e = readdir(dir))) {
+        const char *n = e->d_name;
+        if (n[0] == '.' && (n[1] == 0 || (n[1] == '.' && n[2] == 0))) continue;
+        unsigned char t = e->d_type;
+        if (t == DT_UNKNOWN) {
+            struct stat st;
+            if (fstatat(sfd, n, &st, AT_SYMLINK_NOFOLLOW) != 0) { rc = errno; break; }
+            t = S_ISDIR(st.st_mode) ? DT_DIR : S_ISLNK(st.st_mode) ? DT_LNK : S_ISREG(st.st_mode) ? DT_REG : DT_UNKNOWN;
+        }
+        if (t == DT_REG) {
+            if (linkat(sfd, n, dfd, n, 0) != 0) rc = errno;
+        } else if (t == DT_DIR) {
+            if (mkdirat(dfd, n, 0755) != 0 && errno != EEXIST) { rc = errno; break; }
+            int cs = openat(sfd, n, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+            int cd = openat(dfd, n, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+            if (cs < 0 || cd < 0) { rc = errno; if (cs >= 0) close(cs); if (cd >= 0) close(cd); break; }
+            rc = link_tree_at(cs, cd);
+            close(cs);
+            close(cd);
+        } else if (t == DT_LNK) {
+            char tgt[PATH_MAX];
+            ssize_t k = readlinkat(sfd, n, tgt, sizeof tgt - 1);
+            if (k < 0) { rc = errno; break; }
+            tgt[k] = 0;
+            if (symlinkat(tgt, dfd, n) != 0) rc = errno;
+        }
+    }
+    closedir(dir);
+    return rc;
+}
+#endif
+
 // Copy of a file or whole directory tree. macOS: one clonefile (APFS copy-on-write).
 // Linux: per-file reflink, falling back to an in-kernel copy. Returns 0 or errno.
 int32_t bn_clone(const uint8_t *src, size_t sn, const uint8_t *dst, size_t dn) {
@@ -665,6 +708,17 @@ int32_t bn_clone(const uint8_t *src, size_t sn, const uint8_t *dst, size_t dn) {
 #else
     struct stat st;
     if (lstat(d, &st) == 0) return EEXIST;
+    if (__atomic_load_n(&no_reflink, __ATOMIC_RELAXED) && lstat(s, &st) == 0 && S_ISDIR(st.st_mode)) {
+        // known reflink-less filesystem: hard-link the tree via directory handles
+        if (mkdir(d, st.st_mode & 0777) != 0) return errno;
+        int sfd = open(s, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        int dfd = open(d, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        int rc = (sfd < 0 || dfd < 0) ? errno : link_tree_at(sfd, dfd);
+        if (sfd >= 0) close(sfd);
+        if (dfd >= 0) close(dfd);
+        if (rc != EXDEV) return rc;
+        // across filesystems: fall through to copying
+    }
     return copy_tree(s, d);
 #endif
 }
