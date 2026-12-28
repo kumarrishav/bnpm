@@ -63,6 +63,31 @@ pub fn Version.parse(text: str) -> Version fails { BadSemver } {
     Version { major: parse_num(nums[0])?, minor: parse_num(nums[1])?, patch: parse_num(nums[2])?, pre }
 }
 
+/// Allocation-free path for plain `N.N.N` (almost every published version); anything else
+/// goes through the full parser.
+pub fn Version.parse_fast(text: str) -> Version fails { BadSemver } {
+    let n = text.len()
+    let parts: [u64; 3] = [0, 0, 0]
+    let k: u64 = 0
+    let digits: u64 = 0
+    for i in 0..n {
+        let c = text.byte(i)
+        if is_digit(c) {
+            if digits > 0 && parts[k] == 0 { return Version.parse(text)? }
+            if digits >= 16 { return Version.parse(text)? }
+            parts[k] = parts[k] * 10 + (c - '0').to_u64()
+            digits += 1
+        } else if c == '.' && digits > 0 && k < 2 {
+            k += 1
+            digits = 0
+        } else {
+            return Version.parse(text)?
+        }
+    }
+    if k != 2 || digits == 0 { return Version.parse(text)? }
+    Version { major: parts[0], minor: parts[1], patch: parts[2] }
+}
+
 pub fn Version.to_str(v: Version) -> str {
     if v.pre.is_empty() { "${v.major}.${v.minor}.${v.patch}" } else { "${v.major}.${v.minor}.${v.patch}-${v.pre}" }
 }

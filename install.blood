@@ -124,7 +124,7 @@ pub fn escape_name(name: str) -> str { name.replace("/", "%2f") }
 
 pub fn key_dir(key: str) -> str { key.replace("/", "+") }
 
-priv fn meta_path(cfg: Config, name: str) -> str { "${cfg.store}/meta/${escape_name(name)}.json" }
+priv fn meta_path(cfg: Config, name: str) -> str { "${cfg.store}/meta/${escape_name(name)}.bnm" }
 
 priv struct Engine {
     cfg: Config
@@ -160,29 +160,24 @@ priv fn packument_url(cfg: Config, name: str) -> str { "${cfg.registry}/${escape
 
 /// Parses a packument from the network, or from the cache when fresh (5 min, the registry's
 /// max-age) or when offline is preferred. Runs on pool workers.
-priv fn meta_work(j: MetaJob, cfg: Config, now_ms: i64) -> MetaResult needs { std.sys.Fs } {
+priv fn meta_work(j: MetaJob, cfg: Config, now_ms: i64) -> MetaResult needs { std.sys.Fs, bnpm.sys.Native } {
     if !j.body.is_empty() {
-        let cached = std.bytes.Bytes.with_capacity(j.body.len() + 16)
-        cached.push_i64(now_ms)
-        cached.push_byte('\n')
-        cached.push_bytes(j.body)
-        let _ = try { std.sys.Fs.write_atomic(meta_path(cfg, j.name), cached)? } catch { std.sys.IoError { .. } => () }
         return try {
-            MetaResult { name: j.name.clone(), pack: .Some(bnpm.meta.parse_packument(j.body.clone())?), from_cache: false, err: "" }
+            let p = bnpm.meta.parse_packument(j.body.clone())?
+            // blob first, then the index that points into it
+            let mp = meta_path(cfg, j.name)
+            let ok = try { std.sys.Fs.write_atomic("$mp.blob", p.blob)?; true } catch { std.sys.IoError { .. } => false }
+            if ok { let _ = try { std.sys.Fs.write_atomic(mp, bnpm.meta.encode_cache(p, now_ms))? } catch { std.sys.IoError { .. } => () } }
+            MetaResult { name: j.name.clone(), pack: .Some(p), from_cache: false, err: "" }
         } catch {
             bnpm.meta.BadMeta { what } => MetaResult { name: j.name.clone(), pack: .None, from_cache: false, err: what }
         }
     }
     let miss = MetaResult { name: j.name.clone(), pack: .None, from_cache: true, err: "" }
-    let bytes = try { std.sys.Fs.read(meta_path(cfg, j.name))? } catch { std.sys.IoError { .. } => return miss }
-    let nl: u64 = 0
-    while nl < bytes.len() && bytes[nl] != '\n' { nl += 1 }
-    if nl >= bytes.len() { return miss }
-    let ts_text = std.text.from_utf8_slice(bytes[0..nl]) ?? return miss
-    let ts = std.num.parse_i64(ts_text) ?? return miss
+    let mp = meta_path(cfg, j.name)
+    let bytes = try { std.sys.Fs.read(mp)? } catch { std.sys.IoError { .. } => return miss }
+    let (ts, p) = try { bnpm.meta.decode_cache(move bytes, "$mp.blob")? } catch { bnpm.meta.BadMeta { .. } => return miss }
     if !cfg.prefer_offline && now_ms - ts > 300_000 { return miss }
-    let body = bytes[nl + 1..].to_vec()
-    let p = try { bnpm.meta.parse_packument(move body)? } catch { bnpm.meta.BadMeta { .. } => return miss }
     MetaResult { name: j.name.clone(), pack: .Some(p), from_cache: true, err: "" }
 }
 

@@ -513,3 +513,20 @@ int32_t bn_net_wait_id(uint64_t id, int32_t timeout_ms, uint64_t *out, size_t ou
         if (pthread_cond_timedwait(&G.cv, &G.mu, &ts) == ETIMEDOUT) { pthread_mutex_unlock(&G.mu); return 0; }
     }
 }
+
+// Reads exactly out_len bytes at offset off from path. Returns bytes read or -errno.
+int64_t bn_read_at(const uint8_t *path, size_t pn, uint64_t off, uint8_t *out, size_t out_len) {
+    char p[PATH_MAX];
+    if (cpath(p, path, pn)) return -EINVAL;
+    int fd = open(p, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -errno;
+    size_t got = 0;
+    while (got < out_len) {
+        ssize_t r = pread(fd, out + got, out_len - got, (off_t)(off + got));
+        if (r < 0) { if (errno == EINTR) continue; int e = errno; close(fd); return -e; }
+        if (r == 0) break;
+        got += (size_t)r;
+    }
+    close(fd);
+    return (int64_t)got;
+}

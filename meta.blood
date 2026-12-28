@@ -26,12 +26,17 @@ pub struct Manifest {
 pub struct VersionAt {
     pub v: bnpm.semver.Version
     pub text: str
-    /// The version's raw JSON object.
-    pub raw: Vec<u8>
+    /// The version's raw JSON object is `blob[start..start + len]`.
+    pub start: u64
+    pub len: u64
 }
 
 pub struct Packument {
     pub name: str
+    /// Raw version objects in memory (fresh from the network) ...
+    pub blob: Vec<u8> = []
+    /// ... or in this cache file, read on demand.
+    pub blob_path: str = ""
     pub tags: Vec<Dep> = []
     pub versions: Vec<VersionAt> = []
 }
@@ -66,6 +71,7 @@ pub fn parse_packument(move body: Vec<u8>) -> Packument fails { BadMeta } {
         let name = ""
         let tags: Vec<Dep> = []
         let versions: Vec<VersionAt> = []
+        let blob = std.bytes.Bytes.with_capacity(body.len())
         let root = std.json.Cursor.new(body)
         if root.kind()? != .Object { fail BadMeta { what: "packument is not an object" } }
         let it = root
@@ -79,27 +85,40 @@ pub fn parse_packument(move body: Vec<u8>) -> Packument fails { BadMeta } {
                 if vs.kind()? == .Object {
                     while vs.next_field()? is .Some(vf) {
                         let text = std.json.key_str(vf.key_raw)?
-                        let parsed: Option<bnpm.semver.Version> = try { Option.Some(bnpm.semver.Version.parse(text)?) } catch { bnpm.semver.BadSemver { .. } => Option<bnpm.semver.Version>.None }
+                        let parsed: Option<bnpm.semver.Version> = try { Option.Some(bnpm.semver.Version.parse_fast(text)?) } catch { bnpm.semver.BadSemver { .. } => Option<bnpm.semver.Version>.None }
                         if parsed is .Some(v) {
-                            versions.push(VersionAt { v, text, raw: vf.value.raw()?.to_vec() })
+                            let raw = vf.value.raw()?
+                            let start = blob.len()
+                            blob.push_bytes(raw)
+                            versions.push(VersionAt { v, text, start, len: raw.len() })
                         }
                     }
                 }
             }
         }
-        (name, tags, versions)
+        (name, tags, versions, std.bytes.Bytes.into_vec(move blob))
     } catch {
         std.json.Bad { .. } => fail BadMeta { what: "malformed packument JSON" },
         _ => ?
     }
-    let (name, tags, versions) = p
-    Packument { name, tags, versions }
+    let (name, tags, versions, blob) = p
+    Packument { name, blob, tags, versions }
 }
 
 /// Decodes the version picked at index `i`.
-pub fn Packument.manifest(p: Packument, i: u64) -> Manifest fails { BadMeta } {
+pub fn Packument.manifest(p: Packument, i: u64) -> Manifest needs { bnpm.sys.Native } fails { BadMeta } {
+    let v = p.versions[i]
+    let raw: Vec<u8> = []
+    if p.blob.is_empty() {
+        raw = Vec.filled(v.len, 0u8)
+        if bnpm.sys.Native.read_at(p.blob_path, v.start, mut raw) != v.len.to_i64() { fail BadMeta { what: "metadata cache for ${p.name} is truncated" } }
+    }
     try {
-        decode_manifest(std.json.Cursor.new(p.versions[i].raw), p.name)?
+        if p.blob.is_empty() {
+            decode_manifest(std.json.Cursor.new(raw), p.name)?
+        } else {
+            decode_manifest(std.json.Cursor.new(p.blob[v.start..v.start + v.len]), p.name)?
+        }
     } catch {
         std.json.Bad { .. } => fail BadMeta { what: "malformed version in ${p.name}" }
     }
@@ -203,4 +222,74 @@ pub fn Packument.pick(p: Packument, spec: str) -> Option<u64> {
         }
     }
     best
+}
+
+/// Compact cache form: a small text index (name, tags, `version<TAB>start<TAB>len` lines);
+/// the concatenated raw version objects live in a separate blob file. Loading reads only the
+/// index; one version's bytes are read and decoded only when resolution picks it.
+pub fn encode_cache(p: Packument, ts: i64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(p.blob.len() + p.versions.len() * 24 + 256)
+    out.push_str("BNPM1 ")
+    out.push_i64(ts)
+    out.push_byte('\n')
+    out.push_str(p.name)
+    out.push_byte('\n')
+    out.push_u64(p.tags.len())
+    out.push_byte('\n')
+    for t in p.tags {
+        out.push_str(t.name)
+        out.push_byte('\t')
+        out.push_str(t.spec)
+        out.push_byte('\n')
+    }
+    out.push_u64(p.versions.len())
+    out.push_byte('\n')
+    for v in p.versions {
+        out.push_str(v.text)
+        out.push_byte('\t')
+        out.push_u64(v.start)
+        out.push_byte('\t')
+        out.push_u64(v.len)
+        out.push_byte('\n')
+    }
+    out
+}
+
+priv fn next_line(b: [u8], mut at: u64) -> str fails { BadMeta } {
+    let s = at
+    while at < b.len() && b[at] != '\n' { at += 1 }
+    if at >= b.len() { fail BadMeta { what: "truncated cache" } }
+    let line = std.text.from_utf8_slice(b[s..at]) ?? fail BadMeta { what: "bad cache text" }
+    at += 1
+    line
+}
+
+priv fn num(s: str) -> u64 fails { BadMeta } { std.num.parse_u64(s) ?? fail BadMeta { what: "bad cache number" } }
+
+/// Returns the cache timestamp and packument.
+pub fn decode_cache(move bytes: Vec<u8>, blob_path: str) -> (i64, Packument) fails { BadMeta } {
+    let at: u64 = 0
+    let head = next_line(bytes, mut at)?
+    if !head.starts_with("BNPM1 ") { fail BadMeta { what: "not a bnpm cache file" } }
+    let ts = std.num.parse_i64(head[6..].clone()) ?? fail BadMeta { what: "bad cache time" }
+    let name = next_line(bytes, mut at)?
+    let nt = num(next_line(bytes, mut at)?)?
+    let tags: Vec<Dep> = []
+    for _ in 0..nt {
+        let l = next_line(bytes, mut at)?
+        let tab = l.find("\t") ?? fail BadMeta { what: "bad tag line" }
+        let tn = l[0..tab].clone()
+        let tv = l[tab + 1..].clone()
+        tags.push(Dep { name: tn, spec: tv })
+    }
+    let nv = num(next_line(bytes, mut at)?)?
+    let versions: Vec<VersionAt> = Vec.with_capacity(nv)
+    for _ in 0..nv {
+        let l = next_line(bytes, mut at)?
+        let parts = l.split("\t")
+        if parts.len() != 3 { fail BadMeta { what: "bad version line" } }
+        let v = try { bnpm.semver.Version.parse_fast(parts[0])? } catch { bnpm.semver.BadSemver { .. } => fail BadMeta { what: "bad cached version" } }
+        versions.push(VersionAt { v, text: parts[0].clone(), start: num(parts[1])?, len: num(parts[2])? })
+    }
+    (ts, Packument { name, blob_path: blob_path.clone(), tags, versions })
 }

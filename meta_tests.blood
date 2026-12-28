@@ -2,6 +2,15 @@ namespace bnpm.meta
 
 priv const DOC: str = r#"{"name":"demo","dist-tags":{"latest":"1.2.0","next":"2.0.0-rc.1"},"versions":{"1.0.0":{"name":"demo","version":"1.0.0","dist":{"tarball":"https://r/demo-1.0.0.tgz","integrity":"sha512-AAA"}},"1.2.0":{"name":"demo","version":"1.2.0","dependencies":{"a":"^1.0.0","fsevents":"^2"},"optionalDependencies":{"fsevents":"^2"},"peerDependencies":{"react":">=16"},"peerDependenciesMeta":{"react":{"optional":true}},"bin":"cli.js","os":["darwin","linux"],"hasInstallScript":true,"dist":{"tarball":"https://r/demo-1.2.0.tgz","integrity":"sha512-BBB"}},"1.5.0":{"name":"demo","version":"1.5.0","dist":{"tarball":"t","shasum":"abc"}},"2.0.0-rc.1":{"name":"demo","version":"2.0.0-rc.1","dist":{"tarball":"t"}}}}"#
 
+test "fast version parse matches the full parser" {
+    for t in ["1.2.3", "0.0.0", "10.20.30", "1.2.3-beta.1", "1.2.3+b", "v1.2.3", "01.2.3"] {
+        let a = bnpm.semver.Version.parse_fast(t)?
+        let b = bnpm.semver.Version.parse(t)?
+        assert a.cmp(b) == .Equal
+    }
+    assert (try { let _ = bnpm.semver.Version.parse_fast("1.2")?; true } catch { bnpm.semver.BadSemver { .. } => false }) == false
+}
+
 test "scan and pick versions" {
     let p = parse_packument(std.bytes.of_str(DOC))?
     assert p.name == "demo"
@@ -16,6 +25,7 @@ test "scan and pick versions" {
 }
 
 test "decode manifest fields" {
+    provide { bnpm.sys.Native } {
     let p = parse_packument(std.bytes.of_str(DOC))?
     let i = p.pick("1.2.0") ?? 99
     let m = p.manifest(i)?
@@ -31,4 +41,24 @@ test "decode manifest fields" {
     assert m.integrity == "sha512-BBB"
     let m2 = p.manifest(p.pick("1.5.0") ?? 99)?
     assert m2.integrity == "sha1hex-abc"
+    }
+}
+
+test "compact cache round-trips" {
+    provide { std.sys.Host, bnpm.sys.Native } {
+    let p = parse_packument(std.bytes.of_str(DOC))?
+    let t = std.r#test.TempDir.with_prefix("bnpm")?
+    let blob_path = "${t.path()}/demo.blob"
+    std.sys.Fs.write_atomic(blob_path, p.blob) ?? ()
+    let enc = encode_cache(p, 1234)
+    let (ts, q) = decode_cache(std.bytes.Bytes.into_vec(move enc), blob_path) ?? (0, Packument { name: "" })
+    assert ts == 1234
+    assert q.name == "demo"
+    assert q.versions.len() == 4
+    assert q.tags.len() == 2
+    let m = q.manifest(q.pick("^1.0.0") ?? 99) ?? Manifest { name: "", version: "" }
+    assert m.version == "1.2.0"
+    assert m.deps.len() == 1
+    std.r#test.TempDir.close(move t)?
+    }
 }
