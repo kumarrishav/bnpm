@@ -17,18 +17,29 @@ priv const HELP: str = """
       bnpm why <pkg>              show why a package is installed
       bnpm list | ls [--depth N]  list installed dependencies
 
+      bnpm audit [--json]         check installed versions against the advisory database
+      bnpm patch <pkg>            edit a dependency; bnpm patch-commit <dir> saves the patch
+      bnpm link [<dir>|<name>]    link a local package (no argument: register this one)
+
     Run code
       bnpm run <script> [args]    run a package.json script (also: bnpm <script>)
       bnpm exec <cmd> [args]      run a binary from node_modules/.bin
       bnpm dlx | x <pkg> [args]   run a package's binary without adding it (like npx / bunx)
+      bnpm -r | --filter <sel> <cmd>  run in every (or the selected) workspace member
+
+    Publish
+      bnpm pack [--dry-run]       build the package tarball
+      bnpm publish [--tag t] [--access a] [--dry-run]
 
     Project and store
       bnpm init                   create a package.json
+      bnpm root | bin             print node_modules / node_modules/.bin
       bnpm store path | prune     show the store, or clean temporary leftovers
       bnpm cache clean            drop cached registry metadata
 
     Flags: --frozen-lockfile --prod --prefer-offline --ignore-scripts --no-optional
-           --no-global-store -v (timings) --silent
+           --no-global-store --linker hoisted --minimum-release-age <minutes>
+           -v (timings) --silent
     """
 
 // ------------------------------------------------------------------ package.json helpers
@@ -272,6 +283,41 @@ priv fn cmd_pack(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Stdio, bnpm.sys.Nati
     }
     out.push(if o.dry_run { "(dry run) ${p.file}\n" } else { "${p.file}\n" })
     std.sys.Stdio.write_out(out) ?? ()
+    0
+}
+
+// ------------------------------------------------------------------ link
+
+/// `bnpm link` in a package registers it in the store's links folder; `bnpm link <name>`
+/// links a registered package into this project's node_modules; `bnpm link <dir>` links a
+/// directory directly (like npm link / pnpm link / bun link).
+priv fn cmd_link(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, bnpm.sys.Native } fails { CliError } {
+    let root = project_root(o)?
+    let links = "${store_root()}/links"
+    let _ = try { std.sys.Fs.make_dir_all(links)? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot create $links" } }
+    if o.adds.is_empty() {
+        let p = load_project(root)?
+        if p.name.is_empty() { fail CliError { what: "package.json has no name to link" } }
+        let reg = "$links/${p.name.replace("/", "+")}"
+        let _ = bnpm.sys.Native.unlink(reg)
+        if bnpm.sys.Native.symlink(root, reg) != 0 { fail CliError { what: "cannot register ${p.name}" } }
+        std.sys.Stdio.write_out("Registered ${p.name} -> $root\nUse it elsewhere with: bnpm link ${p.name}\n") ?? ()
+        return 0
+    }
+    let arg = o.adds[0].clone()
+    let is_path = arg.starts_with(".") || arg.starts_with("/")
+    let target = if is_path { std.path.normalize(if arg.starts_with("/") { arg.clone() } else { std.path.join(root, arg) }) } else { "$links/${arg.replace("/", "+")}" }
+    if bnpm.sys.Native.kind(target) == 0 { fail CliError { what: if is_path { "$arg does not exist" } else { "$arg is not registered (run bnpm link in its folder first)" } } }
+    let real = if bnpm.sys.Native.kind(target) == 3 {
+        let buf: Vec<u8> = Vec.filled(4096, 0u8)
+        let k = bnpm.sys.Native.readlink(target, mut buf)
+        if k > 0 { std.text.from_utf8_slice(buf[0..k.to_u64()]) ?? target } else { target }
+    } else { target }
+    let pj = read_text("$real/package.json") ?? fail CliError { what: "$real has no package.json" }
+    let lp = try { bnpm.lock.read_project(pj)? } catch { bnpm.lock.LockError { what } => fail CliError { what } }
+    let name = if lp.name.is_empty() { arg.clone() } else { lp.name.clone() }
+    link_locals(root, [bnpm.meta.Dep { name: name.clone(), spec: "link:$real" }])?
+    std.sys.Stdio.write_out("Linked $name -> $real\n") ?? ()
     0
 }
 
@@ -933,6 +979,12 @@ priv fn dispatch(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, 
     if c == "pack" { return cmd_pack(o)? }
     if c == "publish" { return cmd_publish(o)? }
     if c == "patch" { return cmd_patch(o)? }
+    if c == "root" || c == "bin" {
+        let root = project_root(o)?
+        std.sys.Stdio.write_out(if c == "root" { "$root/node_modules\n" } else { "$root/node_modules/.bin\n" }) ?? ()
+        return 0
+    }
+    if c == "link" { return cmd_link(o)? }
     if c == "patch-commit" { return cmd_patch_commit(o)? }
     if c == "outdated" { return cmd_outdated(o)? }
     if c == "init" { return cmd_init(o)? }
