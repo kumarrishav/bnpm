@@ -26,6 +26,7 @@ priv struct Opts {
     /// audit: --json, --audit-level=<low|moderate|high|critical>
     json: bool = false
     audit_level: str = "low"
+    dry_run: bool = false
 }
 
 priv struct CliError { what: str }
@@ -64,6 +65,7 @@ priv fn parse_args(args: Vec<str>) -> Opts fails { CliError } {
         else if a.starts_with("--depth=") { o.depth = std.num.parse_u64(a[8..].clone()) ?? 0 }
         else if a == "-r" || a == "--recursive" { o.recursive = true }
         else if a == "--json" { o.json = true }
+        else if a == "--dry-run" { o.dry_run = true }
         else if a.starts_with("--audit-level=") { o.audit_level = a[14..].clone() }
         else if a == "--audit-level" && i < args.len() {
             o.audit_level = args[i].clone()

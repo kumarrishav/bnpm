@@ -232,6 +232,29 @@ priv fn load_lock(root: str) -> bnpm.install.Graph needs { std.sys.Fs } fails { 
 
 priv fn rc_u8(rc: i32) -> u8 { if rc < 0 { 1 } else if rc > 255 { 255 } else { rc.to_u8() } }
 
+// ------------------------------------------------------------------ pack
+
+priv fn cmd_pack(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Stdio, bnpm.sys.Native } fails { CliError } {
+    let root = project_root(o)?
+    let p = try { bnpm.pack.pack(root)? } catch { bnpm.pack.PackError { what } => fail CliError { what } }
+    let digest: Vec<u8> = Vec.filled(64, 0u8)
+    let _ = bnpm.sys.Native.sha512(p.bytes, mut digest)
+    let integ = bnpm.store.Integrity { algo: "sha512", digest }
+    let out = ""
+    if !o.quiet {
+        out.push("package: ${p.name}@${p.version}\n")
+        for f in p.files { out.push("  $f\n") }
+        out.push("files: ${p.files.len()}, unpacked ${p.unpacked} B, packed ${p.bytes.len()} B\nintegrity: ${integ.to_sri()}\n")
+    }
+    if !o.dry_run {
+        let dest = "$root/${p.file}"
+        let _ = try { std.sys.Fs.write_atomic(dest, p.bytes)? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot write $dest" } }
+    }
+    out.push(if o.dry_run { "(dry run) ${p.file}\n" } else { "${p.file}\n" })
+    std.sys.Stdio.write_out(out) ?? ()
+    0
+}
+
 // ------------------------------------------------------------------ audit
 
 priv fn sev_rank(s: str) -> u64 {
@@ -759,6 +782,7 @@ priv fn dispatch(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, 
     if c == "list" { return cmd_list(o)? }
     if c == "why" { return cmd_why(o)? }
     if c == "audit" { return cmd_audit(o)? }
+    if c == "pack" { return cmd_pack(o)? }
     if c == "outdated" { return cmd_outdated(o)? }
     if c == "init" { return cmd_init(o)? }
     if c == "store" { return cmd_store(o)? }

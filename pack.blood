@@ -1,0 +1,163 @@
+/// `bnpm pack`: the package's publishable files as `<name>-<version>.tgz`, chosen the way npm
+/// chooses them, written deterministically (sorted, fixed timestamps).
+namespace bnpm.pack
+
+pub struct PackError { pub what: str }
+
+pub struct Packed {
+    pub file: str
+    pub files: Vec<str> = []
+    pub bytes: Vec<u8> = []
+    pub unpacked: u64 = 0
+    pub name: str = ""
+    pub version: str = ""
+}
+
+/// npm's fixed archive timestamp (1985-10-26T08:15:00Z).
+priv const MTIME: i64 = 499162500
+
+priv fn always_ignored(name: str) -> bool {
+    name == "node_modules" || name == ".git" || name == ".svn" || name == ".hg" || name == "CVS" || name == ".DS_Store" ||
+    name == ".npmrc" || name == "npm-debug.log" || name == "package-lock.json" || name == "yarn.lock" || name == "pnpm-lock.yaml" ||
+    name == "bun.lockb" || name == "bun.lock" || name == "bnpm-lock.json" || name == ".npmignore" || name == ".gitignore" || name.ends_with(".orig")
+}
+
+/// Files npm always ships when present at the package root.
+priv fn always_included(name: str) -> bool {
+    let l = name.lower()
+    l == "package.json" || l.starts_with("readme") || l.starts_with("license") || l.starts_with("licence")
+}
+
+/// Whether `rel` matches one ignore/`files` pattern: `name`, `dir/`, `*.ext`, `dir/**`, `/rooted`.
+pub fn pattern_hit(pat0: str, rel: str) -> bool {
+    let pat = pat0.trim().clone()
+    if pat.is_empty() || pat.starts_with("#") { return false }
+    let rooted = pat.starts_with("/")
+    if rooted { pat = pat[1..].clone() }
+    if pat.ends_with("/**") { pat = pat[0..pat.len() - 3].clone() }
+    if pat.ends_with("/") { pat = pat[0..pat.len() - 1].clone() }
+    if pat.starts_with("./") { pat = pat[2..].clone() }
+    // the path itself or anything under it; `**/` also matches no folder at all
+    if pat.contains("**/") && (pattern_hit(pat.replace("**/", ""), rel) || pattern_hit(pat.replace("**/", "*/"), rel)) { return true }
+    if bnpm.glob_match(pat, rel) || rel.starts_with("$pat/") { return true }
+    if !rooted && !pat.contains("/") {
+        // a bare name or glob matches at any depth
+        for part in rel.split("/") {
+            if bnpm.glob_match(pat, part) { return true }
+        }
+    }
+    false
+}
+
+priv fn walk(root: str, rel: str, mut out: Vec<str>) needs { std.sys.Fs } {
+    let dir = if rel.is_empty() { root.clone() } else { "$root/$rel" }
+    let ents = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => [] }
+    for e in ents {
+        if always_ignored(e.name) { continue }
+        let p = if rel.is_empty() { e.name.clone() } else { "$rel/${e.name}" }
+        match e.kind {
+            .Dir => walk(root, p, mut out),
+            .File => out.push(p),
+            _ => (),
+        }
+    }
+}
+
+priv fn read_lines(path: str) -> Vec<str> needs { std.sys.Fs } {
+    let t = try { std.text.from_utf8_slice(std.sys.Fs.read(path)?) ?? "" } catch { std.sys.IoError { .. } => "" }
+    let out: Vec<str> = []
+    for l in t.split("\n") {
+        let x = l.trim()
+        if !x.is_empty() && !x.starts_with("#") { out.push(x.clone()) }
+    }
+    out
+}
+
+/// The files a publish would ship, relative to `root`, sorted.
+pub fn select(root: str, pj: [u8]) -> Vec<str> needs { std.sys.Fs } fails { PackError } {
+    let files_field: Vec<str> = []
+    let has_files = false
+    let main = ""
+    try {
+        let c = std.json.Cursor.new(pj)
+        main = c.str_or("main", "")?
+        if c.opt_field("files")? is .Some(f) {
+            if f.kind()? == .Array {
+                has_files = true
+                let it = f
+                while it.next_elem()? is .Some(x) {
+                    if x.kind()? == .Str { files_field.push(x.as_str()?) }
+                }
+            }
+        }
+    } catch {
+        std.json.Bad { .. } => fail PackError { what: "package.json is not valid JSON" }
+    }
+    let all: Vec<str> = []
+    walk(root, "", mut all)
+    let ignore = read_lines("$root/.npmignore")
+    if ignore.is_empty() { ignore = read_lines("$root/.gitignore") }
+    let out: Vec<str> = []
+    for rel in all {
+        let top = !rel.contains("/")
+        let keep = if top && always_included(rel) { true } else if !main.is_empty() && std.path.normalize(main) == rel { true } else if has_files {
+            let hit = false
+            for f in files_field {
+                if f.starts_with("!") { continue }
+                if pattern_hit(f, rel) { hit = true }
+            }
+            for f in files_field {
+                if f.starts_with("!") && pattern_hit(f[1..].clone(), rel) { hit = false }
+            }
+            hit
+        } else {
+            let ignored = false
+            for f in ignore {
+                if f.starts_with("!") {
+                    if pattern_hit(f[1..].clone(), rel) { ignored = false }
+                } else if pattern_hit(f, rel) {
+                    ignored = true
+                }
+            }
+            !ignored
+        }
+        if keep { out.push(rel.clone()) }
+    }
+    out.sort()
+    out
+}
+
+/// Builds the tarball in memory.
+pub fn pack(root: str) -> Packed needs { std.sys.Fs, bnpm.sys.Native } fails { PackError } {
+    let pj = try { std.sys.Fs.read("$root/package.json")? } catch { std.sys.IoError { .. } => fail PackError { what: "no package.json in $root" } }
+    let (name, version) = try {
+        let c = std.json.Cursor.new(pj)
+        (c.str_or("name", "")?, c.str_or("version", "")?)
+    } catch {
+        std.json.Bad { .. } => fail PackError { what: "package.json is not valid JSON" }
+    }
+    if name.is_empty() || version.is_empty() { fail PackError { what: "package.json needs a name and a version to pack" } }
+    let files = select(root, pj)?
+    let w = tar.Writer.new()
+    let tarb: Vec<u8> = []
+    let unpacked: u64 = 0
+    try {
+        for rel in files {
+            let data = try { std.sys.Fs.read("$root/$rel")? } catch { std.sys.IoError { .. } => fail PackError { what: "cannot read $rel" } }
+            let mode: u32 = if bnpm.sys.Native.is_exec_raw("$root/$rel") == 1 { 493 } else { 420 }
+            let h = tar.Header { path: "package/$rel", size: data.len(), mode, mtime: MTIME }
+            w.write_entry(h, data, mut tarb)?
+            unpacked += data.len()
+        }
+        w.finish(mut tarb)?
+    } catch {
+        PackError { what } => fail PackError { what },
+        e => fail PackError { what: "cannot write the archive: $e" }
+    }
+    let gz: Vec<u8> = Vec.filled(bnpm.sys.Native.gzip_bound(tarb.len()), 0u8)
+    let n = bnpm.sys.Native.gzip(tarb, mut gz)
+    if n < 0 { fail PackError { what: "gzip failed" } }
+    gz.truncate(n.to_u64())
+    let base = if name.starts_with("@") { name[1..].clone().replace("/", "-") } else { name.clone() }
+    Packed { file: "$base-$version.tgz", files, bytes: gz, unpacked, name, version }
+}

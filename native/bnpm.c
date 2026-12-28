@@ -1198,3 +1198,31 @@ int32_t bn_http_take(uint8_t *out, size_t out_len) {
     if (post_len) memcpy(out, post_buf, post_len);
     return 0;
 }
+
+// ---------------------------------------------------------------- gzip (pack)
+uint64_t bn_gzip_bound(uint64_t n) { return (uint64_t)compressBound((uLong)n) + 64; }
+
+// Gzip-compresses `in` into `out` (sized with bn_gzip_bound). Returns the size, or -1. The
+// header carries no timestamp, so the same input always gives the same bytes.
+int64_t bn_gzip(const uint8_t *in, size_t n, uint8_t *out, size_t cap) {
+    z_stream z;
+    memset(&z, 0, sizeof z);
+    if (deflateInit2(&z, 9, Z_DEFLATED, 15 + 16, 9, Z_DEFAULT_STRATEGY) != Z_OK) return -1;
+    z.next_in = (Bytef *)in;
+    z.avail_in = (uInt)n;
+    z.next_out = out;
+    z.avail_out = (uInt)cap;
+    int rc = deflate(&z, Z_FINISH);
+    int64_t got = (int64_t)z.total_out;
+    deflateEnd(&z);
+    return rc == Z_STREAM_END ? got : -1;
+}
+
+int32_t bn_is_exec(const uint8_t *p, size_t n) {
+    char path[PATH_MAX];
+    if (n >= sizeof path) return 0;
+    memcpy(path, p, n);
+    path[n] = 0;
+    struct stat st;
+    return stat(path, &st) == 0 && (st.st_mode & 0111) ? 1 : 0;
+}
