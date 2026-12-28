@@ -34,7 +34,8 @@ Each bnpm command next to its pnpm, Bun and npm equivalent.
 | `--prefer-offline` | Use cached metadata even when it is older than 5 minutes |
 | `--ignore-scripts` | Run no lifecycle scripts at all |
 | `--no-optional` | Skip optionalDependencies |
-| `--no-global-store` | Use the project-local layout instead of the global store |
+| `--global-store` | Symlink into the shared global virtual store (fastest warm installs; opt-in) |
+| `--no-global-store` | Force the project-local layout (the default) |
 | `--linker hoisted` | Flat, npm-style `node_modules` (also `node-linker=hoisted` in `.npmrc`) |
 | `--minimum-release-age <minutes>` | Never pick a version published more recently than this |
 | `-v` | Print timings and a resolution timeline |

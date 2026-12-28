@@ -28,7 +28,7 @@ package.json ─▶ resolver (main thread) ──metadata requests──▶ HTTP
                    └──tarball requests (largest first)──▶ engine ──bodies──▶ extraction workers
                                                                               │ SHA-512 → inflate → tar → store
                                                                               ▼
-                                                     global virtual store ──▶ node_modules (links)
+                                       project-local copies (default) or global virtual store ──▶ node_modules
 ```
 
 - **The resolver never waits on disk.** It runs on the main thread and only blocks on
@@ -55,9 +55,13 @@ package.json ─▶ resolver (main thread) ──metadata requests──▶ HTTP
     that is reused. Larger ones use a per-thread buffer backed by huge pages.
   - Blood's tar reader validates every entry. Files are written with `openat` into a
     temporary folder that is atomically renamed into the store.
-- **Linking.** See the layouts in [configuration.md](configuration.md). On Linux,
-  project-local copies are hard-linked file by file through directory handles. On macOS
-  they are `clonefile` copies.
+- **Linking.** See the layouts in [configuration.md](configuration.md).
+  - In the default project-local layout, extraction workers copy each package into the
+    project right after unpacking it.
+  - On Linux the copy is one `linkat` per file and one `mkdirat` per directory, driven by
+    the file listing (`<package>.files`) that extraction writes beside the package in the
+    store, so no directory is scanned.
+  - On macOS it is one `clonefile` per package.
 
 ## Lockfile
 

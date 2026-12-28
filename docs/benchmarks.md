@@ -10,6 +10,12 @@ is a tie. On cold installs bnpm and Bun trade places. bnpm was fastest cold on V
 Angular, Vue, Docusaurus and Expo; Bun was fastest with a lockfile on most projects. Most of
 bnpm's gaps are under 100 ms.
 
+> These numbers are for bnpm 0.3.0. There the global virtual store was the default layout,
+> except for Next.js projects. It is opt-in now: use `--global-store` to reproduce the warm
+> results. The default project-local layout trades some warm-install speed for working with
+> every bundler (on Vite warm-with-lockfile: 46 ms against 10 ms with the global store and
+> 39 ms for Bun).
+
 Times are in milliseconds and are medians. In each cell the fastest tool is in **bold**. Each
 summary cell shows bnpm against the fastest other tool.
 

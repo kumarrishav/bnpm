@@ -41,7 +41,7 @@ the environment.
 | `NPM_TOKEN` | | Token for the default registry (sent to no other host) |
 | `BNPM_LINKER` | `isolated` | `hoisted` for a flat layout |
 | `BNPM_MINIMUM_RELEASE_AGE` | `0` | Minutes, as `--minimum-release-age` |
-| `BNPM_GLOBAL_STORE` | auto | `0` forces the project-local layout; `1` forces the global store, even for Next.js |
+| `BNPM_GLOBAL_STORE` | `0` | `1` uses the global virtual store (as `--global-store`); `0` forces the project-local layout |
 | `BNPM_LOW_MEMORY` | `0` | `1`: very large packages unpack one at a time (about 20% less peak memory on Next.js, about 5% slower) |
 | `BNPM_TRACE` | | With `-v`, print a per-request resolution timeline |
 
@@ -51,14 +51,19 @@ exist for experiments. Their defaults are the measured best.
 
 ## Layouts
 
-- **Global virtual store** (default). One directory per package version and
-  dependency-closure hash, shared by all projects. `node_modules` holds only symlinks, so a
-  warm install takes milliseconds. Every package sees only its declared dependencies.
-- **Project-local.** Used automatically for Next.js projects, because Turbopack only
-  bundles files that really live inside the project. Also used when a trusted install
-  script or a patch must modify a package, and with `--no-global-store`. The same isolated
-  structure, with files hard-linked (Linux) or cloned (macOS) into
-  `node_modules/.bnpm`.
+- **Project-local isolated** (default, like pnpm's). Every package is hard-linked (Linux)
+  or cloned (macOS) from the store into `node_modules/.bnpm`, as soon as it is unpacked.
+  Every package sees only its declared dependencies, and every file really lives inside the
+  project, so all bundlers work, including Turbopack, which refuses files outside the
+  project.
+- **Global virtual store** (opt-in: `--global-store`, `BNPM_GLOBAL_STORE=1`,
+  `global-virtual-store=true` in `.npmrc`, or pnpm's `virtualStoreType: global` in
+  `pnpm-workspace.yaml`). One directory per package version and dependency-closure hash,
+  shared by all projects. `node_modules` holds only symlinks, so a warm install takes
+  milliseconds. Don't use it with bundlers that refuse files outside the project
+  (Next.js 16 builds, `next dev --turbopack`). Projects that run trusted install scripts
+  or apply patches always use the project-local layout, so a shared package is never
+  modified.
 - **Hoisted** (`--linker hoisted`). A flat npm-style tree with the same placement npm
   makes, for tools that need it.
 

@@ -2,9 +2,10 @@
 
 **A fast, secure Node.js package manager, written in [Blood](https://github.com/anomalyco/blood).**
 
-bnpm installs npm packages with a content-addressed global store, an isolated
-(pnpm-style) or hoisted (npm-style) `node_modules`, strict integrity checks and blocked
-dependency scripts by default. It reads `package.json`, `.npmrc` and `pnpm-workspace.yaml`,
+bnpm installs npm packages from a content-addressed store into an isolated (pnpm-style)
+`node_modules` by default. It can also use a shared global virtual store, for the fastest
+warm installs, or a hoisted (npm-style) layout. Integrity checks are strict, and dependency
+scripts are blocked by default. It reads `package.json`, `.npmrc` and `pnpm-workspace.yaml`,
 so existing projects work as they are.
 
 ```console
@@ -15,9 +16,10 @@ $ rm -rf node_modules && bnpm install      # warm: everything is already in the 
 Done in 18ms
 ```
 
-- **Fast warm installs.** Fastest in every warm and no-op scenario we measured, usually by
-  several times. One exception: on Next.js, Bun's opt-in global store is faster, and it
-  fails Next.js 16 builds.
+- **Fast warm installs.** With `--global-store` (opt-in, like pnpm's global virtual store),
+  a warm install is a few thousand symlinks: 10–30 ms on our benchmark projects. The default
+  layout hard-links every file into the project, which every bundler can read; that is
+  close to Bun's default mode.
 - **Competitive cold installs.** Cold installs are close to Bun, the fastest other tool:
   bnpm leads on six of the ten projects without a lockfile, and its losses are mostly under
   100 ms. See [benchmarks](docs/benchmarks.md).
@@ -82,7 +84,9 @@ layouts, minimum release age, trusted scripts) is in [docs/configuration.md](doc
 ## Benchmarks
 
 These were measured on AWS EC2 m7i-flex.large (2 vCPU, Ubuntu 24.04) with ten freshly
-scaffolded projects. The tools were run in turns, with medians over 3–5 rounds. Times are
+scaffolded projects, with bnpm 0.3.0. In 0.3.0 the global store was the default layout,
+except for Next.js projects; it is now opt-in, so pass `--global-store` to reproduce these
+numbers. The tools were run in turns, with medians over 3–5 rounds. Times are
 in milliseconds.
 
 bnpm was fastest in **34 of 50** cells. Each cell shows bnpm against the fastest of Bun, pnpm, Aube and npm, with the winner in bold.
@@ -120,10 +124,12 @@ libcurl (HTTP/2 and TLS), libdeflate and zlib, SHA-512, and file-system calls.
    multiplexed HTTP/2. The largest ones start first.
 3. **Extraction.** Workers verify SHA-512, inflate with libdeflate, and stream the tar
    entries through Blood's validating tar reader straight into the store.
-4. **Linking.** The global virtual store holds one directory per package and
-   dependency-closure hash, so a warm install is just symlinks. Next.js projects get a
-   project-local layout instead, because Turbopack only bundles files that really live
-   inside the project.
+4. **Linking.** By default each package is hard-linked (cloned on macOS) into
+   `node_modules/.bnpm` as soon as it is unpacked, overlapped with the remaining downloads.
+   A file listing saved at extraction lets the linker skip directory scans. With
+   `--global-store`, packages live once in a global virtual store keyed by
+   dependency-closure hash, and a warm install is just symlinks. That is opt-in because
+   some bundlers, such as Turbopack, refuse files outside the project.
 5. **No-op fast path.** When `node_modules` already matches the lockfile, `bnpm install`
    returns in a few milliseconds without starting a thread.
 
