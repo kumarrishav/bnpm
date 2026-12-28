@@ -263,7 +263,7 @@ priv fn run_scripts(root: str, g: bnpm.install.Graph, dirs: Vec<str>, p: bnpm.lo
         for stage in ["preinstall", "install", "postinstall"] {
             for s in pj.scripts {
                 if s.name == stage {
-                    let rc = bnpm.sys.Native.run(dir, s.spec, "$dir/node_modules/.bin:$path_root")
+                    let rc = bnpm.sys.Native.run(dir, "${script_env(dir, stage, "install")}${s.spec}", "$dir/node_modules/.bin:$path_root")
                     ran += 1
                     if rc != 0 { fail CliError { what: "${n.key} $stage script exited $rc" } }
                 }
@@ -274,7 +274,7 @@ priv fn run_scripts(root: str, g: bnpm.install.Graph, dirs: Vec<str>, p: bnpm.lo
     for stage in ["preinstall", "install", "postinstall", "prepare"] {
         for s in p.scripts {
             if s.name == stage {
-                let rc = bnpm.sys.Native.run(root, s.spec, path_root)
+                let rc = bnpm.sys.Native.run(root, "${script_env(root, stage, "install")}${s.spec}", path_root)
                 ran += 1
                 if rc != 0 { fail CliError { what: "root $stage script exited $rc" } }
             }

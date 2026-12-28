@@ -207,6 +207,26 @@ priv fn member_target(root: str, ms: Vec<Member>, d: bnpm.meta.Dep) -> Option<st
     .None
 }
 
+/// npm's script environment (npm_lifecycle_event, npm_package_name/version,
+/// npm_config_user_agent, npm_execpath, npm_command) as a shell prefix for a script run in
+/// the package at `dir`. Tools rely on these (husky, only-allow, build banners, ...).
+pub fn script_env(dir: str, event: str, command: str) -> str needs { std.sys.Fs, bnpm.sys.Native } {
+    let pj = read_text("$dir/package.json") ?? "{}"
+    let (name, version) = try {
+        let c = std.json.Cursor.new(pj)
+        (c.str_or("name", "")?, c.str_or("version", "")?)
+    } catch { std.json.Bad { .. } => ("", "") }
+    let exe = "bnpm"
+    let self_exe = bnpm.sys.Native.kind("/proc/self/exe") != 0
+    if self_exe {
+        let buf: Vec<u8> = Vec.filled(4096, 0u8)
+        let n = bnpm.sys.Native.readlink("/proc/self/exe", mut buf)
+        if n > 0 { exe = std.text.from_utf8_slice(buf[0..n.to_u64()]) ?? exe }
+    }
+    let ua = "bnpm/0.2.0 npm/? node/? ${bnpm.install.host_os()} ${bnpm.install.host_cpu()} workspaces/false"
+    "export npm_lifecycle_event=${shq(event)} npm_package_name=${shq(name)} npm_package_version=${shq(version)} npm_config_user_agent=${shq(ua)} npm_execpath=${shq(exe)} npm_command=${shq(command)}; "
+}
+
 priv fn shq(s: str) -> str {
     let out = "'"
     for i in 0..s.len() {
@@ -605,15 +625,15 @@ priv fn cmd_run(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Stdio, bnpm.sys.Nativ
     let path = "$root/node_modules/.bin"
     for s in p.scripts {
         if s.name == "pre$name" {
-            let rc = bnpm.sys.Native.run(root, s.spec, path)
+            let rc = bnpm.sys.Native.run(root, "${script_env(root, "pre$name", "run-script")}${s.spec}", path)
             if rc != 0 { return rc_u8(rc) }
         }
     }
-    let rc = bnpm.sys.Native.run(root, "$main$args", path)
+    let rc = bnpm.sys.Native.run(root, "${script_env(root, name, "run-script")}$main$args", path)
     if rc != 0 { return rc_u8(rc) }
     for s in p.scripts {
         if s.name == "post$name" {
-            let r2 = bnpm.sys.Native.run(root, s.spec, path)
+            let r2 = bnpm.sys.Native.run(root, "${script_env(root, "post$name", "run-script")}${s.spec}", path)
             if r2 != 0 { return rc_u8(r2) }
         }
     }
