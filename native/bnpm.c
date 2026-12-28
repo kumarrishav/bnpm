@@ -981,3 +981,21 @@ int32_t bn_write_fd(int32_t fd, const uint8_t *data, size_t n) {
 }
 
 int32_t bn_close_fd(int32_t fd) { return close(fd) == 0 ? 0 : errno; }
+
+// ---------------------------------------------------------------- whole-buffer gzip (libdeflate)
+//
+// libdeflate (vendored, MIT) decodes about twice as fast as zlib but needs the whole output
+// buffer, so Blood uses it for packages up to a size cap and streams anything larger.
+#include "libdeflate/libdeflate.h"
+
+static __thread struct libdeflate_decompressor *tl_dec;
+
+// Inflates a whole gzip stream into out (sized from the gzip trailer). Returns bytes written,
+// or -1 on corrupt input / size mismatch (the caller then falls back to streaming zlib).
+int64_t bn_inflate_all(const uint8_t *in, size_t in_len, uint8_t *out, size_t out_len) {
+    if (!tl_dec && !(tl_dec = libdeflate_alloc_decompressor())) return -1;
+    size_t in_used = 0, out_got = 0;
+    enum libdeflate_result r = libdeflate_gzip_decompress_ex(tl_dec, in, in_len, out, out_len, &in_used, &out_got);
+    if (r != LIBDEFLATE_SUCCESS || in_used != in_len) return -1; // multi-member or bad: stream instead
+    return (int64_t)out_got;
+}

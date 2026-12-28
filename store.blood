@@ -81,6 +81,9 @@ priv fn push6(mut v: Vec<u64>, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) {
     v.push(f)
 }
 
+/// Packages up to this unpacked size are inflated whole (libdeflate); larger ones stream.
+priv const WHOLE_CAP: u64 = 33_554_432
+
 priv const MAX_UNPACKED: u64 = 1_073_741_824
 
 /// Strips the tarball's top-level folder (`package/`); "" means the entry is that folder.
@@ -144,6 +147,18 @@ pub fn add_tarball(root: str, key: str, integ: Integrity, tgz: [u8], bins: Vec<s
     let chunk: Vec<u8> = Vec.filled(262_144, 0u8)
     let state: Vec<u64> = [0, 0]
     let fed_all = false
+    // Most packages are small: inflate them whole with libdeflate (about twice zlib's speed)
+    // and feed the tar reader from memory; giant ones keep the bounded streaming path.
+    let whole: Vec<u8> = []
+    let whole_at: u64 = 0
+    let n = tgz.len()
+    let isize: u64 = if n >= 18 { tgz[n - 4].to_u64() | (tgz[n - 3].to_u64() << 8) | (tgz[n - 2].to_u64() << 16) | (tgz[n - 1].to_u64() << 24) } else { 0 }
+    let use_whole = false
+    if isize > 0 && isize <= WHOLE_CAP {
+        whole = Vec.filled(isize, 0u8)
+        use_whole = bnpm.sys.Native.inflate_all(tgz, mut whole) == isize.to_i64()
+        if !use_whole { whole = [] }
+    }
     let r = tar.Reader.with_options(tar.Options.standard())
     let dirs: Set<str> = []
     let total: u64 = 0
@@ -155,14 +170,19 @@ pub fn add_tarball(root: str, key: str, integ: Integrity, tgz: [u8], bins: Vec<s
                     let rel = strip_top(header.path)
                     let is_file = header.kind == .Regular && !rel.is_empty()
                     if (header.kind == .Directory || is_file) && !rel.is_empty() {
-                        // parents first, each once
-                        let i: u64 = 0
-                        while i < rel.len() {
-                            if rel.byte(i) == '/' {
-                                let d = rel[0..i].clone()
-                                if dirs.insert(d.clone()) { let _ = bnpm.sys.Native.mkdirat(dfd, d) }
+                        // Parents first, each once. Most entries share the previous entry's
+                        // directory, so check the immediate parent before walking ancestors.
+                        let last = rel.len()
+                        while last > 0 && rel.byte(last - 1) != '/' { last -= 1 }
+                        if last > 0 && !dirs.contains(rel[0..last - 1]) {
+                            let i: u64 = 0
+                            while i < last {
+                                if rel.byte(i) == '/' {
+                                    let d = rel[0..i].clone()
+                                    if dirs.insert(d.clone()) { let _ = bnpm.sys.Native.mkdirat(dfd, d) }
+                                }
+                                i += 1
                             }
-                            i += 1
                         }
                     }
                     if header.kind == .Directory && !rel.is_empty() && dirs.insert(rel.clone()) {
@@ -196,6 +216,16 @@ pub fn add_tarball(root: str, key: str, integ: Integrity, tgz: [u8], bins: Vec<s
                 }
                 .NeedMore => {
                     if fed_all { break }
+                    if use_whole {
+                        let end = std.num.min(whole_at + 262_144, whole.len())
+                        r.push(whole[whole_at..end])
+                        whole_at = end
+                        if whole_at >= whole.len() {
+                            fed_all = true
+                            r.finish()
+                        }
+                        continue
+                    }
                     let produced = bnpm.sys.Native.gz_step(gz, tgz, mut chunk, mut state)
                     if produced < 0 { fail StoreError { what: "bad gzip" } }
                     if produced > 0 { r.push(chunk[0..produced.to_u64()]) }

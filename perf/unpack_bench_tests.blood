@@ -1,0 +1,93 @@
+namespace bnpm.store
+
+/// Offline CPU benchmark of the unpack path (verify + inflate + tar + write) over real tarballs.
+test "perf: unpack the mid project's tarballs" {
+    provide { std.sys.Host, bnpm.sys.Native } {
+        let dir = "/private/tmp/claude-501/-Users-kumarrishav/82c7f6e0-82c8-4845-8289-e7b0f007dec9/scratchpad/inflate/tgz"
+        let ents = std.sys.Fs.list(dir) ?? []
+        let bodies: Vec<Vec<u8>> = []
+        for e in ents { bodies.push(std.sys.Fs.read("$dir/${e.name}") ?? []) }
+        let t = std.r#test.TempDir.with_prefix("bnpmperf")?
+        let root = t.path()
+        let t0 = bnpm.sys.Native.now_ms()
+        let total: u64 = 0
+        for k in 0..bodies.len() {
+            let d: Vec<u8> = Vec.filled(64, 0u8)
+            let _ = bnpm.sys.Native.sha512(bodies[k], mut d)
+            let integ = Integrity { algo: "sha512", digest: d }
+            total += add_tarball(root, "p$k-${integ.key()}", integ, bodies[k], []) ?? 0
+        }
+        let t1 = bnpm.sys.Native.now_ms()
+        std.sys.Stdio.eprintln("PERF unpack: ${bodies.len()} tarballs, ${total / 1048576} MB out, ${t1 - t0} ms single thread")
+        std.r#test.TempDir.close(move t)?
+    }
+}
+
+test "perf: stages (inflate only, inflate+tar parse)" {
+    provide { std.sys.Host, bnpm.sys.Native } {
+        let dir = "/private/tmp/claude-501/-Users-kumarrishav/82c7f6e0-82c8-4845-8289-e7b0f007dec9/scratchpad/inflate/tgz"
+        let ents = std.sys.Fs.list(dir) ?? []
+        let bodies: Vec<Vec<u8>> = []
+        for e in ents { bodies.push(std.sys.Fs.read("$dir/${e.name}") ?? []) }
+        let chunk: Vec<u8> = Vec.filled(262_144, 0u8)
+        // 1. inflate only
+        let t0 = bnpm.sys.Native.now_ms()
+        let out: u64 = 0
+        for b in bodies {
+            let gz = bnpm.sys.Native.gz_open()
+            let st: Vec<u64> = [0, 0]
+            loop {
+                let n = bnpm.sys.Native.gz_step(gz, b, mut chunk, mut st)
+                if n < 0 { break }
+                out += n.to_u64()
+                if st[1] == 1 || (n == 0 && st[0] >= b.len()) { break }
+            }
+            bnpm.sys.Native.gz_close(gz)
+        }
+        let t1 = bnpm.sys.Native.now_ms()
+        // 2. inflate + tar parse (validating reader), no writes
+        let entries: u64 = 0
+        for b in bodies {
+            let gz = bnpm.sys.Native.gz_open()
+            let st: Vec<u64> = [0, 0]
+            let r = tar.Reader.with_options(tar.Options.standard())
+            let done = false
+            loop {
+                match r.next() ?? .End {
+                    .Entry { header } => { entries += 1; let _ = strip_top(header.path) }
+                    .Data { .. } => {}
+                    .EntryEnd => {}
+                    .NeedMore => {
+                        if done { break }
+                        let n = bnpm.sys.Native.gz_step(gz, b, mut chunk, mut st)
+                        if n < 0 { break }
+                        if n > 0 { r.push(chunk[0..n.to_u64()]) }
+                        if st[1] == 1 { done = true; r.finish() } else if n == 0 && st[0] >= b.len() { break }
+                    }
+                    .End => break
+                }
+            }
+            bnpm.sys.Native.gz_close(gz)
+        }
+        let t2 = bnpm.sys.Native.now_ms()
+        // 2b. libdeflate whole-buffer inflate
+        let t2b = bnpm.sys.Native.now_ms()
+        let outw: u64 = 0
+        for b in bodies {
+            let n = b.len()
+            let isz: u64 = b[n - 4].to_u64() | (b[n - 3].to_u64() << 8) | (b[n - 2].to_u64() << 16) | (b[n - 1].to_u64() << 24)
+            let o: Vec<u8> = Vec.filled(isz, 0u8)
+            let got = bnpm.sys.Native.inflate_all(b, mut o)
+            if got > 0 { outw += got.to_u64() }
+        }
+        let t2c = bnpm.sys.Native.now_ms()
+        std.sys.Stdio.eprintln("PERF libdeflate whole inflate ${t2c - t2b} ms (${outw / 1048576} MB)")
+        // 3. SHA-512 only
+        for b in bodies {
+            let d: Vec<u8> = Vec.filled(64, 0u8)
+            let _ = bnpm.sys.Native.sha512(b, mut d)
+        }
+        let t3 = bnpm.sys.Native.now_ms()
+        std.sys.Stdio.eprintln("PERF stages: inflate ${t1 - t0} ms (${out / 1048576} MB); inflate+tar ${t2 - t1} ms (${entries} entries); sha512 ${t3 - t2} ms")
+    }
+}
