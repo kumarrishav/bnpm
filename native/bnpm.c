@@ -1226,3 +1226,40 @@ int32_t bn_is_exec(const uint8_t *p, size_t n) {
     struct stat st;
     return stat(path, &st) == 0 && (st.st_mode & 0111) ? 1 : 0;
 }
+
+// One-shot authenticated PUT (publish). Same response handling as bn_http_post.
+int64_t bn_http_put(const uint8_t *url, size_t ul, const uint8_t *body, size_t bl, const uint8_t *tok, size_t tl) {
+    if (ul == 0 || ul > 4096 || tl > 2000) return -1;
+#ifndef __APPLE__
+    if (load_curl() != 0) return -4;
+#endif
+    char u[4097];
+    memcpy(u, url, ul);
+    u[ul] = 0;
+    if (strncmp(u, "https://", 8) != 0 && strncmp(u, "http://localhost", 16) != 0 && strncmp(u, "http://127.0.0.1", 16) != 0) return -3;
+    post_len = 0;
+    CURL *e = curl_easy_init();
+    if (!e) return -2;
+    struct curl_slist *h = curl_slist_append(NULL, "Content-Type: application/json");
+    h = curl_slist_append(h, "Accept: application/json");
+    char auth[2100];
+    if (tl > 0) {
+        snprintf(auth, sizeof auth, "Authorization: Bearer %.*s", (int)tl, (const char *)tok);
+        h = curl_slist_append(h, auth);
+    }
+    curl_easy_setopt(e, CURLOPT_URL, u);
+    curl_easy_setopt(e, CURLOPT_CUSTOMREQUEST, "PUT");
+    curl_easy_setopt(e, CURLOPT_HTTPHEADER, h);
+    curl_easy_setopt(e, CURLOPT_POSTFIELDS, (const char *)body);
+    curl_easy_setopt(e, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)bl);
+    curl_easy_setopt(e, CURLOPT_WRITEFUNCTION, on_post_body);
+    curl_easy_setopt(e, CURLOPT_USERAGENT, "bnpm/0.2 (blood)");
+    curl_easy_setopt(e, CURLOPT_PROTOCOLS_STR, "https,http");
+    curl_easy_setopt(e, CURLOPT_SSL_VERIFYPEER, 1L);
+    curl_easy_setopt(e, CURLOPT_SSL_VERIFYHOST, 2L);
+    curl_easy_setopt(e, CURLOPT_TIMEOUT_MS, 120000L);
+    long status = -5;
+    if (curl_easy_perform(e) == CURLE_OK) curl_easy_getinfo(e, CURLINFO_RESPONSE_CODE, &status);
+    curl_easy_cleanup(e);
+    return (int64_t)status;
+}
