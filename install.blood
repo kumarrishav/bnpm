@@ -371,6 +371,13 @@ priv fn meta_work(j: MetaJob, cfg: Config, now_ms: i64) -> MetaResult needs { st
 /// that points into it. Runs after resolution, in parallel, while downloads finish.
 /// Requests metadata for `name`: the tiny `/<name>/latest` document first, unless a range
 /// already showed that the full version list is needed.
+/// Whether the package `parent_key` was resolved from an exact-version document.
+priv fn parent_pinned(e: Engine, parent_key: str) -> bool {
+    let .Some(i) = e.g.find(parent_key) else { return false }
+    let .Some(pi) = e.pack_index.lookup(e.g.nodes[i].name) else { return false }
+    e.packs[pi].pinned
+}
+
 /// A spec naming one exact version ("8.44.0"), not a range or tag.
 priv fn is_exact_version(spec: str) -> bool {
     let t = spec.trim()
@@ -794,7 +801,13 @@ priv fn process_want(mut e: Engine, w0: Want) needs { std.sys.Fs, bnpm.sys.Nativ
         }
     }
     let .Some(pi) = e.pack_index.lookup(w.name) else {
-        if !e.exact.contains(w.name) && is_exact_version(w.spec) { e.exact.insert(w.name.clone(), w.spec.trim().clone()) }
+        // Exact pins fetch the few-KB version document, which skips a multi-MB packument
+        // (@typescript-eslint/*, next). Optional platform binaries usually have small
+        // packuments the registry's CDN serves in ~35 ms (a version document comes from its
+        // origin in ~130 ms), so they keep the packument, unless their parent was itself
+        // pinned: then they belong to the same release train (next -> @next/swc-*) and their
+        // packuments are large too.
+        if !e.exact.contains(w.name) && is_exact_version(w.spec) && (!w.optional || parent_pinned(e, w.parent)) { e.exact.insert(w.name.clone(), w.spec.trim().clone()) }
         let list = e.waiting.remove(w.name) ?? []
         list.push(w.clone())
         e.waiting.insert(w.name.clone(), move list)
