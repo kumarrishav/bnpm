@@ -1,0 +1,28 @@
+namespace bnpm.meta
+
+test "perf: parse large packuments" {
+    provide { std.sys.Host, bnpm.sys.Native } {
+        let dir = "/private/tmp/claude-501/-Users-kumarrishav/82c7f6e0-82c8-4845-8289-e7b0f007dec9/scratchpad/packs"
+        let names: Vec<str> = ["next.json", "typescript.json", "_types_node.json", "react-dom.json", "vite.json", "_babel_core.json"]
+        let bodies: Vec<Vec<u8>> = []
+        let total: u64 = 0
+        for n in names {
+            let b = try { std.sys.Fs.read("$dir/$n")? } catch { std.sys.IoError { .. } => [] }
+            total += b.len()
+            bodies.push(b)
+        }
+        let best: i64 = 1_000_000
+        for round in 0..3 {
+            let t0 = bnpm.sys.Native.now_ms()
+            let vers: u64 = 0
+            for b in bodies {
+                let p = try { parse_packument(b)? } catch { BadMeta { .. } => Packument { name: "", blob: [], tags: [], versions: [] } }
+                vers += p.versions.len()
+            }
+            let dt = bnpm.sys.Native.now_ms() - t0
+            if dt < best { best = dt }
+            if round == 0 { std.sys.Stdio.eprintln("PERF versions $vers") }
+        }
+        std.sys.Stdio.eprintln("PERF parse ${total / 1048576} MB in $best ms")
+    }
+}

@@ -89,44 +89,116 @@ priv fn str_list(c: std.json.Cursor, mut out: Vec<str>) fails { std.json.Bad } {
     }
 }
 
-/// Scans a packument: name, dist-tags and the offset of every version object.
-pub fn parse_packument(move body: Vec<u8>) -> Packument fails { BadMeta } {
-    let p = try {
-        let name = ""
-        let tags: Vec<Dep> = []
-        let versions: Vec<VersionAt> = []
-        let blob = std.bytes.Bytes.with_capacity(body.len())
-        let root = std.json.Cursor.new(body)
-        if root.kind()? != .Object { fail BadMeta { what: "packument is not an object" } }
-        let it = root
-        while it.next_field()? is .Some(f) {
-            if f.key_eq("name") {
-                name = f.value.as_str()?
-            } else if f.key_eq("dist-tags") {
-                str_map(f.value, mut tags)?
-            } else if f.key_eq("versions") {
-                let vs = f.value
-                if vs.kind()? == .Object {
-                    while vs.next_field()? is .Some(vf) {
-                        let text = std.json.key_str(vf.key_raw)?
-                        let parsed: Option<bnpm.semver.Version> = try { Option.Some(bnpm.semver.Version.parse_fast(text)?) } catch { bnpm.semver.BadSemver { .. } => Option<bnpm.semver.Version>.None }
-                        if parsed is .Some(v) {
-                            let raw = vf.value.raw()?
-                            let start = blob.len()
-                            blob.push_bytes(raw)
-                            versions.push(VersionAt { v, text, start, len: raw.len() })
-                        }
-                    }
-                }
+// Fast structural scan. Packuments are large (next: 26 MB abbreviated) and a resolver needs
+// only the bounds of each version object, so this finds value boundaries by bracket matching,
+// jumping over string contents with a vectorized byte search. Every value bnpm actually uses
+// (name, dist-tags, the picked version's manifest) is still decoded by std.json's strict parser
+// on its exact slice, so unvalidated bytes are never interpreted.
+
+/// Index just past the closing quote of the string whose opening quote is at `at`.
+/// Packument strings are short, so a plain loop beats a vectorized search's setup cost.
+priv fn str_end(src: [u8], at: u64) -> u64 fails { BadMeta } {
+    let n = src.len()
+    let i = at + 1
+    while i < n {
+        let c = src[i]
+        if c == '"' { return i + 1 }
+        // an escape consumes the next byte, whatever it is (\" \\ \uXXXX's first digit)
+        i += if c == '\\' { 2 } else { 1 }
+    }
+    fail BadMeta { what: "unterminated string in packument" }
+}
+
+/// Index just past the JSON value starting at `at` (a non-whitespace byte).
+priv fn value_end(src: [u8], at: u64) -> u64 fails { BadMeta } {
+    let n = src.len()
+    if at >= n { fail BadMeta { what: "truncated packument" } }
+    let c = src[at]
+    if c == '"' { return str_end(src, at)? }
+    if c == '{' || c == '[' {
+        let depth: u64 = 0
+        let i = at
+        while i < n {
+            let b = src[i]
+            if b == '"' {
+                i = str_end(src, i)?
+                continue
             }
+            if b == '{' || b == '[' {
+                depth += 1
+            } else if b == '}' || b == ']' {
+                depth -= 1
+                if depth == 0 { return i + 1 }
+            }
+            i += 1
         }
-        (name, tags, versions, std.bytes.Bytes.into_vec(move blob))
+        fail BadMeta { what: "truncated packument" }
+    }
+    let i = at
+    while i < n {
+        let b = src[i]
+        if b == ',' || b == '}' || b == ']' || b == ' ' || b == '\n' || b == '\r' || b == '\t' { break }
+        i += 1
+    }
+    i
+}
+
+/// Calls `each(key_raw, value_start, value_end)` for every member of the object at `at`;
+/// returns the index just past the object.
+priv fn scan_object(src: [u8], at: u64, each: |[u8], u64, u64| -> () fails E) -> u64 fails { BadMeta, E } {
+    let n = src.len()
+    if at >= n || src[at] != '{' { fail BadMeta { what: "expected an object in packument" } }
+    let i = std.json.skip_ws(src, at + 1)
+    if i < n && src[i] == '}' { return i + 1 }
+    loop {
+        if i >= n || src[i] != '"' { fail BadMeta { what: "expected a key in packument" } }
+        let kend = str_end(src, i)?
+        let key = src[i + 1..kend - 1]
+        i = std.json.skip_ws(src, kend)
+        if i >= n || src[i] != ':' { fail BadMeta { what: "expected ':' in packument" } }
+        let vstart = std.json.skip_ws(src, i + 1)
+        let vend = value_end(src, vstart)?
+        each(key, vstart, vend)?
+        i = std.json.skip_ws(src, vend)
+        if i >= n { fail BadMeta { what: "truncated packument" } }
+        if src[i] == '}' { return i + 1 }
+        if src[i] != ',' { fail BadMeta { what: "expected ',' in packument" } }
+        i = std.json.skip_ws(src, i + 1)
+    }
+}
+
+/// Borrows the response body: only the version objects it keeps are copied, into the blob.
+pub fn parse_packument(body: [u8]) -> Packument fails { BadMeta } {
+    let name = ""
+    let tags: Vec<Dep> = []
+    let versions: Vec<VersionAt> = []
+    let blob = std.bytes.Bytes.with_capacity(body.len())
+    let src = body
+    let root = std.json.skip_ws(src, 0)
+    try {
+        let end = scan_object(src, root) { key, vs, ve =>
+            if std.json.key_eq(key, "name") {
+                name = std.json.Cursor.new(src[vs..ve]).as_str()?
+            } else if std.json.key_eq(key, "dist-tags") {
+                str_map(std.json.Cursor.new(src[vs..ve]), mut tags)?
+            } else if std.json.key_eq(key, "versions") && src[vs] == '{' {
+                let _ = scan_object(src, vs) { vkey, s, e =>
+                    let text = std.json.key_str(vkey)?
+                    let parsed: Option<bnpm.semver.Version> = try { Option.Some(bnpm.semver.Version.parse_fast(text)?) } catch { bnpm.semver.BadSemver { .. } => Option<bnpm.semver.Version>.None }
+                    if parsed is .Some(v) {
+                        let start = blob.len()
+                        blob.push_bytes(src[s..e])
+                        versions.push(VersionAt { v, text, start, len: e - s })
+                    }
+                }?
+            }
+        }?
+        if std.json.skip_ws(src, end) != src.len() { fail BadMeta { what: "trailing data after packument" } }
     } catch {
         std.json.Bad { .. } => fail BadMeta { what: "malformed packument JSON" },
         _ => ?
     }
-    let (name, tags, versions, blob) = p
-    Packument { name, blob, tags, versions }
+    Packument { name, blob: std.bytes.Bytes.into_vec(move blob), tags, versions }
 }
 
 /// Decodes the version picked at index `i`.

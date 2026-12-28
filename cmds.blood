@@ -396,7 +396,7 @@ priv fn cmd_outdated(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Std
         let body: Vec<u8> = Vec.filled(out_ids[2], 0u8)
         let _ = bnpm.sys.Native.net_take(out_ids[0], mut body)
         if out_ids[1] == 200 {
-            if (try { Option.Some(bnpm.meta.parse_packument(move body)?) } catch { bnpm.meta.BadMeta { .. } => Option<bnpm.meta.Packument>.None }) is .Some(pk) {
+            if (try { Option.Some(bnpm.meta.parse_packument(body)?) } catch { bnpm.meta.BadMeta { .. } => Option<bnpm.meta.Packument>.None }) is .Some(pk) {
                 packs.insert(out_ids[0], pk)
             }
         }

@@ -62,3 +62,35 @@ test "compact cache round-trips" {
     std.r#test.TempDir.close(move t)?
     }
 }
+
+test "packument scan: strings containing brackets, quotes and backslashes" {
+    provide { bnpm.sys.Native } {
+        let doc = "{\"name\":\"x\",\"dist-tags\":{\"latest\":\"1.0.1\"},\"versions\":{\"1.0.0\":{\"name\":\"x\",\"version\":\"1.0.0\",\"description\":\"a } ] { [ \\\" quoted \\\\\",\"dist\":{\"tarball\":\"https://r/x-1.0.0.tgz\",\"integrity\":\"sha512-a\"}},\"1.0.1\":{\"name\":\"x\",\"version\":\"1.0.1\",\"description\":\"ends with backslash \\\\\\\\\",\"dependencies\":{\"y\":\"^2\"},\"dist\":{\"tarball\":\"https://r/x-1.0.1.tgz\",\"integrity\":\"sha512-b\"}}},\"modified\":\"2024\"}"
+        let p = try { parse_packument(std.bytes.of_str(doc))? } catch { BadMeta { what } => { assert false; return } }
+        assert p.name == "x"
+        assert p.versions.len() == 2
+        assert p.tags.len() == 1
+        let m = try { p.manifest(1)? } catch { BadMeta { .. } => { assert false; return } }
+        assert m.version == "1.0.1"
+        assert m.deps.len() == 1
+        assert m.tarball == "https://r/x-1.0.1.tgz"
+        let m0 = try { p.manifest(0)? } catch { BadMeta { .. } => { assert false; return } }
+        assert m0.version == "1.0.0"
+    }
+}
+
+test "packument scan: truncated or malformed input is refused" {
+    provide { bnpm.sys.Native } {
+        let bad: Vec<str> = [
+            "{\"name\":\"x\",\"versions\":{\"1.0.0\":{\"version\":\"1.0.0\"}",
+            "{\"name\":\"x\",\"versions\":{\"1.0.0\":{\"description\":\"unterminated}}}",
+            "{\"name\":\"x\" \"versions\":{}}",
+            "{\"name\":\"x\",\"versions\":{}} trailing",
+            "[1,2]",
+        ]
+        for d in bad {
+            let ok = try { let _ = parse_packument(std.bytes.of_str(d))?; true } catch { BadMeta { .. } => false }
+            assert !ok
+        }
+    }
+}

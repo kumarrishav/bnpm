@@ -271,7 +271,7 @@ priv fn meta_work(j: MetaJob, cfg: Config, now_ms: i64) -> MetaResult needs { st
     if !j.body.is_empty() {
         return try {
             // parse only: the cache is written after resolution, off the critical path
-            let p = if j.lite { bnpm.meta.lite_packument(j.body.clone(), j.name)? } else { bnpm.meta.parse_packument(j.body.clone())? }
+            let p = if j.lite { bnpm.meta.lite_packument(j.body.clone(), j.name)? } else { bnpm.meta.parse_packument(j.body)? }
             p.etag = j.etag.clone()
             MetaResult { name: j.name.clone(), pack: .Some(p), from_cache: false, err: "" }
         } catch {
@@ -350,12 +350,15 @@ priv fn run_meta_jobs(mut e: Engine) needs { std.tasks.Tasks, std.sys.Fs, bnpm.s
             }
             continue
         }
-        if r.pack is .Some(p) {
+        if r.pack.is_some() {
             if r.from_cache { e.stats.meta_cache_hits += 1 } else {
                 e.stats.packuments += 1
                 e.fresh_packs.push(e.packs.len())
             }
-            add_pack(mut e, r.name, p.clone())
+            // move the packument out instead of deep-copying its blob and version list
+            let rr = r
+            let pk = std.mem.replace<Option<bnpm.meta.Packument>>(mut rr.pack, .None)
+            if pk is .Some(p) { add_pack(mut e, rr.name, move p) }
         } else if r.from_cache {
             fetch_meta(mut e, r.name)
         } else {

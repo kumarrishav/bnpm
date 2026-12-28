@@ -1,0 +1,22 @@
+/// Offline packument parsing benchmark entry (blood profile bnpm.meta_bench.main).
+namespace bnpm.meta_bench
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    provide { bnpm.sys.Native } {
+        let dir = std.sys.Env.var("PACKS") ?? "."
+        let names: Vec<str> = ["next.json", "typescript.json", "_types_node.json", "react-dom.json", "vite.json", "_babel_core.json"]
+        let bodies: Vec<Vec<u8>> = []
+        for n in names {
+            bodies.push(try { std.sys.Fs.read("$dir/$n")? } catch { std.sys.IoError { .. } => [] })
+        }
+        let vers: u64 = 0
+        for round in 0..60 {
+            for b in bodies {
+                let p = try { bnpm.meta.parse_packument(b)? } catch { bnpm.meta.BadMeta { .. } => continue }
+                vers += p.versions.len()
+            }
+        }
+        std.sys.Stdio.eprintln("versions $vers")
+    }
+    0
+}
