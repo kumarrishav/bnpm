@@ -16,3 +16,20 @@ test "exact-version specs are recognized, ranges and tags are not" {
         assert !is_exact_version("")
     }
 }
+
+test "remote specs normalize to archive URLs; registry specs do not" {
+    assert remote_url("github:owner/repo#v1.2.0") == "https://codeload.github.com/owner/repo/tar.gz/v1.2.0"
+    assert remote_url("owner/repo") == "https://codeload.github.com/owner/repo/tar.gz/HEAD"
+    assert remote_url("git+https://github.com/owner/repo.git#main") == "https://codeload.github.com/owner/repo/tar.gz/main"
+    assert remote_url("git+ssh://git@github.com/owner/repo.git") == "https://codeload.github.com/owner/repo/tar.gz/HEAD"
+    assert remote_url("git@github.com:owner/repo.git#abc123") == "https://codeload.github.com/owner/repo/tar.gz/abc123"
+    assert remote_url("https://github.com/owner/repo") == "https://codeload.github.com/owner/repo/tar.gz/HEAD"
+    assert remote_url("gitlab:group/proj#v2") == "https://gitlab.com/group/proj/-/archive/v2/archive.tar.gz"
+    assert remote_url("https://example.com/pkg-1.0.0.tgz") == "https://example.com/pkg-1.0.0.tgz"
+    assert remote_url("file:./vendor/a.tgz") == "file:./vendor/a.tgz"
+    assert remote_url("^1.2.3") == ""
+    assert remote_url("npm:react@18") == ""
+    assert remote_url("workspace:*") == ""
+    assert remote_url("file:../lib") == ""
+    assert remote_url("github:owner/repo#semver:^1") == ""
+}

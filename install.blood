@@ -25,6 +25,45 @@ pub struct Node {
     pub skip: bool = false
     /// Unpacked size from the registry; large tarballs are downloaded first.
     pub size: u64 = 0
+    /// For a tarball-URL or git dependency: the normalized tarball URL it came from.
+    pub source: str = ""
+}
+
+/// The tarball URL for a tarball-URL or git-host spec, or "" when the spec is something else.
+/// GitHub and GitLab repositories (every common spelling, with an optional `#ref`) download
+/// as the host's archive of that ref.
+pub fn remote_url(spec: str) -> str {
+    let s = spec.trim().clone()
+    let lower = s.lower()
+    let is_tarball = lower.ends_with(".tgz") || lower.ends_with(".tar.gz")
+    if s.starts_with("https://") && is_tarball { return s }
+    if s.starts_with("file:") && is_tarball { return s }
+    let rest = s.clone()
+    let git_ref = "HEAD"
+    if s.contains("#") {
+        let h = s.find("#") ?? 0
+        rest = s[0..h].clone()
+        git_ref = s[h + 1..].clone()
+        if git_ref.starts_with("semver:") || git_ref.is_empty() { return "" }
+    }
+    let host = ""
+    let gh: Vec<str> = ["github:", "git+https://github.com/", "git+ssh://git@github.com/", "git://github.com/", "https://github.com/", "ssh://git@github.com/", "git@github.com:", "git+ssh://git@github.com:"]
+    let gl: Vec<str> = ["gitlab:", "git+https://gitlab.com/", "git+ssh://git@gitlab.com/", "https://gitlab.com/", "git@gitlab.com:", "ssh://git@gitlab.com/"]
+    for p in gh {
+        if host.is_empty() && rest.starts_with(p) { host = "github"; rest = rest[p.len()..].clone() }
+    }
+    for p in gl {
+        if host.is_empty() && rest.starts_with(p) { host = "gitlab"; rest = rest[p.len()..].clone() }
+    }
+    if host.is_empty() {
+        // bare `owner/repo` is GitHub shorthand
+        let slashes = rest.split("/").len()
+        if slashes == 2 && !rest.starts_with("@") && !rest.starts_with(".") && !rest.contains(":") && !rest.starts_with("npm") { host = "github" } else { return "" }
+    }
+    if rest.ends_with("/") { rest = rest[0..rest.len() - 1].clone() }
+    if rest.ends_with(".git") { rest = rest[0..rest.len() - 4].clone() }
+    if rest.split("/").len() != 2 { return "" }
+    if host == "github" { "https://codeload.github.com/$rest/tar.gz/$git_ref" } else { "https://gitlab.com/$rest/-/archive/$git_ref/archive.tar.gz" }
 }
 
 /// `libc` for a native package: the manifest's field when present, else what its name says
@@ -257,6 +296,10 @@ priv struct Engine {
     /// latest-document requests in flight, and names whose full packument is needed
     req_lite: Set<u64> = []
     req_pinned: Set<u64> = []
+    /// Tarball-URL / git dependencies: request id -> URL, URL -> waiting wants, URL -> key.
+    remote_req: Map<u64, str> = []
+    remote_wait: Map<str, Vec<Want>> = []
+    remote_keys: Map<str, str> = []
     /// Full-packument requests resolution does not wait for (their `/latest` is in flight too).
     req_bg: Set<u64> = []
     /// Names whose full packument is in flight in the background.
@@ -337,6 +380,85 @@ priv fn is_exact_version(spec: str) -> bool {
         if c == ' ' || c == '|' || c == '<' || c == '>' || c == '^' || c == '~' || c == '*' || c == 'x' || c == 'X' { return false }
     }
     (try { let _ = bnpm.semver.Version.parse_fast(t)?; true } catch { bnpm.semver.BadSemver { .. } => false })
+}
+
+/// Absolute path of a `file:` spec, relative to the project root.
+priv fn local_path(cfg: Config, spec: str) -> str {
+    let p = spec[5..].clone()
+    if p.starts_with("/") { std.path.normalize(p) } else { std.path.normalize(std.path.join(cfg.root, p)) }
+}
+
+/// A tarball-URL or git dependency: reuse an earlier resolution of the same URL or the
+/// lockfile's, else download it once (resolution waits for it).
+priv fn want_remote(mut e: Engine, w: Want, url: str) needs { std.sys.Fs, bnpm.sys.Native } {
+    if e.remote_keys.lookup(url) is .Some(key) {
+        attach(mut e, w.parent, w.alias, key)
+        return
+    }
+    let locked: Option<str> = .None
+    for ln in e.lock.nodes {
+        if ln.source == url && locked.is_none() { locked = .Some(ln.key.clone()) }
+    }
+    if locked is .Some(lk) {
+        if adopt_locked(mut e, lk) {
+            e.remote_keys.insert(url.clone(), lk.clone())
+            attach(mut e, w.parent, w.alias, lk)
+            return
+        }
+    }
+    let list = e.remote_wait.remove(url) ?? []
+    let first = list.is_empty()
+    list.push(w.clone())
+    e.remote_wait.insert(url.clone(), move list)
+    if !first { return }
+    if url.starts_with("file:") {
+        let path = local_path(e.cfg, url)
+        let body = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => {
+            for x in e.remote_wait.remove(url) ?? [] { if !x.optional { e.errors.push("${x.alias}: cannot read $path") } }
+            return
+        } }
+        on_remote_body(mut e, url, body)
+        return
+    }
+    let id = submit(mut e, url, 0)
+    e.remote_req.insert(id, url.clone())
+}
+
+/// A downloaded tarball dependency: its integrity is what was downloaded (recorded in the
+/// lockfile and verified on every later install); its package.json says what it is.
+priv fn on_remote_body(mut e: Engine, url: str, body: [u8]) needs { std.sys.Fs, bnpm.sys.Native } {
+    let waiters = e.remote_wait.remove(url) ?? []
+    if waiters.is_empty() { return }
+    let alias = waiters[0].alias.clone()
+    let digest: Vec<u8> = Vec.filled(64, 0u8)
+    if bnpm.sys.Native.sha512(body, mut digest) != 0 { e.errors.push("$alias: cannot hash $url"); return }
+    let integ = bnpm.store.Integrity { algo: "sha512", digest: digest.clone() }
+    let sk = integ.key()
+    let scratch = bnpm.store.Scratch {}
+    if !bnpm.store.has(e.cfg.store, sk) {
+        let _ = try { bnpm.store.add_tarball(e.cfg.store, sk, integ, body, [], mut scratch)? } catch { bnpm.store.StoreError { what } => { e.errors.push("$alias ($url): $what"); return } }
+    }
+    let dir = bnpm.store.pkg_dir(e.cfg.store, sk)
+    let pj = try { std.sys.Fs.read("$dir/package.json")? } catch { std.sys.IoError { .. } => { e.errors.push("$alias ($url): no package.json"); return } }
+    let m = try { bnpm.meta.decode_manifest(std.json.Cursor.new(pj), alias)? } catch { std.json.Bad { .. } => { e.errors.push("$alias ($url): bad package.json"); return } }
+    let name = if m.name.is_empty() { alias.clone() } else { m.name.clone() }
+    let version = if m.version.is_empty() { "0.0.0" } else { m.version.clone() }
+    for b in m.bins {
+        let p = std.path.normalize("$dir/${b.spec}")
+        if p.starts_with("$dir/") { let _ = bnpm.sys.Native.chmod(p, 493) }
+    }
+    let key = "$name@$version+${std.enc.hex_str(digest)[0..12]}"
+    e.remote_keys.insert(url.clone(), key.clone())
+    if e.g.find(key).is_none() {
+        let n = Node { key: key.clone(), name: name.clone(), version, tarball: url.clone(), integrity: integ.to_sri(), peers: m.peer_deps.clone(), peer_optional: m.peer_optional.clone(), bins: m.bins.clone(), has_install_script: m.has_install_script, source: url.clone() }
+        let i = e.g.add(move n)
+        want_tarball(mut e, i)
+        for d in m.deps {
+            let (real, spec) = split_alias(d.name, d.spec)
+            e.work.push(Want { parent: key.clone(), alias: d.name.clone(), name: real, spec, optional: false })
+        }
+    }
+    for w in waiters { attach(mut e, w.parent, w.alias, key) }
 }
 
 priv fn fetch_meta(mut e: Engine, name: str) needs { bnpm.sys.Native } {
@@ -530,7 +652,7 @@ priv fn attach(mut e: Engine, parent: str, alias: str, key: str) {
 /// Unpacked size above which a tarball jumps the download queue.
 priv const BIG_TARBALL: u64 = 8_388_608
 
-priv fn want_tarball(mut e: Engine, i: u64) needs { bnpm.sys.Native } {
+priv fn want_tarball(mut e: Engine, i: u64) needs { std.sys.Fs, bnpm.sys.Native } {
     if e.g.nodes[i].skip { return }
     let key = e.g.nodes[i].key.clone()
     if e.tar_wanted.contains(key) { return }
@@ -542,6 +664,13 @@ priv fn want_tarball(mut e: Engine, i: u64) needs { bnpm.sys.Native } {
         }
     }
     let sk = integ.key()
+    let url0 = e.g.nodes[i].tarball.clone()
+    if url0.starts_with("file:") && !bnpm.store.has(e.cfg.store, sk) {
+        let path = local_path(e.cfg, url0)
+        let body = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => { e.errors.push("$key: cannot read $path"); return } }
+        let scratch = bnpm.store.Scratch {}
+        let _ = try { bnpm.store.add_tarball(e.cfg.store, sk, integ, body, [], mut scratch)? } catch { bnpm.store.StoreError { what } => { e.errors.push("$key: $what"); return } }
+    }
     if bnpm.store.has(e.cfg.store, sk) {
         e.stats.reused += 1
         return
@@ -597,7 +726,7 @@ priv fn decode_job(p: [u8]) -> Option<Job> {
 }
 
 /// Copies a locked node (and, recursively, its locked dependencies) into the graph.
-priv fn adopt_locked(mut e: Engine, key: str) -> bool needs { bnpm.sys.Native } {
+priv fn adopt_locked(mut e: Engine, key: str) -> bool needs { std.sys.Fs, bnpm.sys.Native } {
     if e.g.find(key).is_some() { return true }
     let .Some(li) = e.lock.find(key) else { return false }
     let n = e.lock.nodes[li].clone()
@@ -646,6 +775,11 @@ priv fn process_want(mut e: Engine, w0: Want) needs { std.sys.Fs, bnpm.sys.Nativ
             w.name = real
             w.spec = spec
         }
+    }
+    let rurl = remote_url(w.spec)
+    if !rurl.is_empty() {
+        want_remote(mut e, w, rurl)
+        return
     }
     if unsupported(w.spec) {
         if w.optional { return }
@@ -938,7 +1072,7 @@ priv fn resolve(mut e: Engine, until_tarball: bool) needs { std.tasks.Tasks, std
             if e.stats.tracing { e.stats.trace.push("${tm - e.now_ms} parse $nj jobs took ${bnpm.sys.Native.now_ms() - tm}ms") }
             continue
         }
-        if e.req_meta.len() == e.req_bg.len() && e.req_libc.is_empty() && e.waiting.is_empty() {
+        if e.req_meta.len() == e.req_bg.len() && e.req_libc.is_empty() && e.waiting.is_empty() && e.remote_req.is_empty() {
             // nothing left to resolve unless peers add work (background full packuments
             // only feed the cache now)
             if !resolve_peers(mut e) { break }
@@ -966,6 +1100,15 @@ priv fn drain(mut e: Engine, timeout_ms: i32) -> i32 needs { std.sys.Fs, bnpm.sy
         on_meta(mut e, id, status, move body, etag)
     } else if e.req_libc.contains(id) {
         on_libc(mut e, id, status, body)
+    } else if e.remote_req.lookup(id) is .Some(url) {
+        let _ = e.remote_req.remove(id)
+        if status == 200 {
+            on_remote_body(mut e, url, body)
+        } else {
+            for w in e.remote_wait.remove(url) ?? [] {
+                if !w.optional { e.errors.push("cannot download ${w.alias} from $url (status $status)") }
+            }
+        }
     }
     1
 }

@@ -167,6 +167,10 @@ pub fn write(g: bnpm.install.Graph, specs: Vec<str>) -> str {
             put_map(mut out, "      ", n.bins)
         }
         if n.optional { out.push(",\n      \"optional\": true") }
+        if !n.source.is_empty() {
+            out.push(",\n      \"source\": ")
+            put_str(mut out, n.source)
+        }
         put_list(mut out, "os", n.os)
         put_list(mut out, "cpu", n.cpu)
         put_list(mut out, "libc", n.libc)
@@ -211,6 +215,7 @@ pub fn read(text: str) -> Lockfile fails { LockError } {
                         optional: v.bool_or("optional", false)?,
                         size: v.u64_or("size", 0)?,
                         has_install_script: v.bool_or("hasInstallScript", false)?,
+                        source: v.str_or("source", "")?,
                         peers_done: true,
                     }
                     if v.opt_field("dependencies")? is .Some(d) { str_map(d, mut n.deps)? }
