@@ -6,7 +6,11 @@ pub shareable extern service Native {
     fn net_submit(id: u64, url: [u8], kind: u32) -> i32 = "bn_net_submit";
     fn net_wait(timeout_ms: i32, mut out: [u64]) -> i32 = "bn_net_wait";
     fn net_take(id: u64, mut dst: [u8]) -> i32 = "bn_net_take";
-    fn net_wait_id(id: u64, timeout_ms: i32, mut out: [u64]) -> i32 = "bn_net_wait_id";
+    fn net_wait_kind(cls: u32, timeout_ms: i32, mut out: [u64]) -> i32 = "bn_net_wait_kind";
+    fn net_payload(id: u64, mut dst: [u8]) -> i32 = "bn_net_payload";
+    fn net_submit_job(id: u64, url: [u8], kind: u32, payload: [u8]) -> i32 = "bn_net_submit_job";
+    fn net_preconnect(url: [u8]) -> i32 = "bn_net_preconnect";
+    fn net_seal() = "bn_net_seal";
     fn sha512(data: [u8], mut out: [u8]) -> i32 = "bn_sha512";
     fn sha1(data: [u8], mut out: [u8]) -> i32 = "bn_sha1";
     fn clone_tree(src: [u8], dst: [u8]) -> i32 = "bn_clone";

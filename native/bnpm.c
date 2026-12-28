@@ -96,6 +96,8 @@ typedef struct Req {
     CURL *easy;
     char *buf;
     size_t len, cap;
+    char *payload;         // opaque job description handed back with the completion
+    size_t payload_len;
     struct Req *next;
 } Req;
 
@@ -105,8 +107,14 @@ typedef struct Done {
     int64_t status; // HTTP status, or -(curl error code)
     char *buf;
     size_t len;
+    char *payload;
+    size_t payload_len;
     struct Done *next;
 } Done;
+
+// Completion classes: 0 = registry metadata (the resolver waits on these), 1 = tarballs (the
+// extraction workers wait on these). Kind 3 is a fire-and-forget warm-up request.
+#define CLS(kind) ((kind) == 1 ? 1 : 0)
 
 static struct {
     int started, configured;
@@ -122,9 +130,10 @@ static struct {
     Req *tar_head, *tar_tail;
     uint64_t tar_active;   // tarballs in libcurl or finished but not yet taken
     uint64_t tar_window;
-    Done *done_head, *done_tail;
+    Done *done_head[2], *done_tail[2];
     Done *taken;           // completions handed to Blood, awaiting take
-    uint64_t inflight;
+    uint64_t inflight[2];
+    int tar_sealed;        // the resolver will submit no more tarballs
     char user_agent[64];
     char auth[512];        // optional "Authorization: Bearer ..."
     int http1;
@@ -156,17 +165,30 @@ static size_t on_body(char *data, size_t sz, size_t nm, void *ud) {
 }
 
 static void push_done(Req *r, int64_t status) {
+    if (r->kind == 3) { // warm-up: only the connection mattered
+        free(r->buf);
+        r->buf = NULL;
+        pthread_mutex_lock(&G.mu);
+        G.inflight[0]--;
+        pthread_cond_broadcast(&G.cv);
+        pthread_mutex_unlock(&G.mu);
+        return;
+    }
     Done *d = calloc(1, sizeof(Done));
     d->id = r->id;
     d->kind = r->kind;
     d->status = status;
     d->buf = r->buf;
     d->len = r->len;
+    d->payload = r->payload;
+    d->payload_len = r->payload_len;
     r->buf = NULL;
+    r->payload = NULL;
+    int c = CLS(r->kind);
     pthread_mutex_lock(&G.mu);
-    if (G.done_tail) G.done_tail->next = d; else G.done_head = d;
-    G.done_tail = d;
-    G.inflight--;
+    if (G.done_tail[c]) G.done_tail[c]->next = d; else G.done_head[c] = d;
+    G.done_tail[c] = d;
+    G.inflight[c]--;
     pthread_cond_broadcast(&G.cv);
     pthread_mutex_unlock(&G.mu);
 }
@@ -280,7 +302,32 @@ static int engine_start(void) {
 }
 
 // kind 0 = packument (abbreviated metadata, gzip), 1 = tarball, 2 = full version document.
+static int32_t submit_job(uint64_t id, const uint8_t *url, size_t url_len, uint32_t kind, const uint8_t *payload, size_t payload_len);
+
 int32_t bn_net_submit(uint64_t id, const uint8_t *url, size_t url_len, uint32_t kind) {
+    return submit_job(id, url, url_len, kind, NULL, 0);
+}
+
+// A tarball request carrying the job description the extraction worker needs.
+int32_t bn_net_submit_job(uint64_t id, const uint8_t *url, size_t url_len, uint32_t kind, const uint8_t *payload, size_t payload_len) {
+    return submit_job(id, url, url_len, kind, payload, payload_len);
+}
+
+// Starts the engine and opens a registry connection before any real request exists.
+int32_t bn_net_preconnect(const uint8_t *url, size_t url_len) {
+    return submit_job(0, url, url_len, 3, NULL, 0);
+}
+
+// No more tarballs will be submitted by the resolver (workers may still retry their own).
+void bn_net_seal(void) {
+    if (!G.started) return;
+    pthread_mutex_lock(&G.mu);
+    G.tar_sealed = 1;
+    pthread_cond_broadcast(&G.cv);
+    pthread_mutex_unlock(&G.mu);
+}
+
+static int32_t submit_job(uint64_t id, const uint8_t *url, size_t url_len, uint32_t kind, const uint8_t *payload, size_t payload_len) {
     if (url_len == 0 || url_len > 4096) return -1;
     if (ensure_started() != 0) return -2;
     char u[4097];
@@ -290,6 +337,11 @@ int32_t bn_net_submit(uint64_t id, const uint8_t *url, size_t url_len, uint32_t 
     Req *r = calloc(1, sizeof(Req));
     r->id = id;
     r->kind = kind;
+    if (payload_len > 0) {
+        r->payload = malloc(payload_len);
+        memcpy(r->payload, payload, payload_len);
+        r->payload_len = payload_len;
+    }
     CURL *e = curl_easy_init();
     r->easy = e;
     curl_easy_setopt(e, CURLOPT_URL, u);
@@ -337,40 +389,64 @@ int32_t bn_net_submit(uint64_t id, const uint8_t *url, size_t url_len, uint32_t 
         if (G.meta_tail) G.meta_tail->next = r; else G.meta_head = r;
         G.meta_tail = r;
     }
-    G.inflight++;
+    G.inflight[CLS(kind)]++;
     pthread_mutex_unlock(&G.mu);
     curl_multi_wakeup(G.multi);
     return 0;
 }
 
-// Waits up to timeout_ms for one completion. out[0]=id out[1]=status(i64 bits) out[2]=body len.
-// Returns 1 when a completion was written, 0 on timeout, 2 when nothing is in flight.
-int32_t bn_net_wait(int32_t timeout_ms, uint64_t *out, size_t out_len) {
-    if (out_len < 3) return -1;
-    if (!G.started) return 2;
+// Waits up to timeout_ms for one completion of class cls. out[0]=id out[1]=status (i64 bits)
+// out[2]=body len out[3]=payload len. Returns 1 when a completion was written, 0 on timeout,
+// 2 when the class is finished (metadata: nothing in flight; tarballs: sealed and drained).
+int32_t bn_net_wait_kind(uint32_t cls, int32_t timeout_ms, uint64_t *out, size_t out_len) {
+    if (out_len < 4 || cls > 1) return -1;
+    if (!G.started) return cls == 1 && !G.tar_sealed ? 0 : 2;
     pthread_mutex_lock(&G.mu);
-    if (!G.done_head && G.inflight == 0) { pthread_mutex_unlock(&G.mu); return 2; }
-    if (!G.done_head && timeout_ms > 0) {
-        struct timespec ts;
-        clock_gettime(CLOCK_REALTIME, &ts);
-        ts.tv_sec += timeout_ms / 1000;
-        ts.tv_nsec += (long)(timeout_ms % 1000) * 1000000L;
-        if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
-        while (!G.done_head) {
-            if (pthread_cond_timedwait(&G.cv, &G.mu, &ts) == ETIMEDOUT) break;
-        }
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    ts.tv_sec += timeout_ms / 1000;
+    ts.tv_nsec += (long)(timeout_ms % 1000) * 1000000L;
+    if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
+    for (;;) {
+        if (G.done_head[cls]) break;
+        int finished = cls == 0 ? G.inflight[0] == 0 : (G.tar_sealed && G.inflight[1] == 0);
+        if (finished) { pthread_mutex_unlock(&G.mu); return 2; }
+        if (timeout_ms <= 0 || pthread_cond_timedwait(&G.cv, &G.mu, &ts) == ETIMEDOUT) { pthread_mutex_unlock(&G.mu); return 0; }
     }
-    Done *d = G.done_head;
-    if (!d) { pthread_mutex_unlock(&G.mu); return 0; }
-    G.done_head = d->next;
-    if (!G.done_head) G.done_tail = NULL;
+    Done *d = G.done_head[cls];
+    G.done_head[cls] = d->next;
+    if (!G.done_head[cls]) G.done_tail[cls] = NULL;
     d->next = G.taken;
     G.taken = d;
     pthread_mutex_unlock(&G.mu);
     out[0] = d->id;
     out[1] = (uint64_t)d->status;
     out[2] = (uint64_t)d->len;
+    out[3] = (uint64_t)d->payload_len;
     return 1;
+}
+
+// Metadata completions (the resolver's queue).
+int32_t bn_net_wait(int32_t timeout_ms, uint64_t *out, size_t out_len) {
+    uint64_t o[4];
+    if (out_len < 3) return -1;
+    int32_t rc = bn_net_wait_kind(0, timeout_ms, o, 4);
+    if (rc == 1) { out[0] = o[0]; out[1] = o[1]; out[2] = o[2]; }
+    return rc;
+}
+
+// Copies the job payload of a taken completion (call before bn_net_take, which frees it).
+int32_t bn_net_payload(uint64_t id, uint8_t *dst, size_t dst_len) {
+    pthread_mutex_lock(&G.mu);
+    Done *d = G.taken;
+    while (d && d->id != id) d = d->next;
+    int32_t rc = -1;
+    if (d && dst_len == d->payload_len) {
+        if (d->payload_len) memcpy(dst, d->payload, d->payload_len);
+        rc = 0;
+    }
+    pthread_mutex_unlock(&G.mu);
+    return rc;
 }
 
 // Copies the body of completion `id` into dst (must be exactly len bytes) and frees it.
@@ -389,6 +465,7 @@ int32_t bn_net_take(uint64_t id, uint8_t *dst, size_t dst_len) {
     if (dst_len != d->len) rc = -2;
     else if (d->len) memcpy(dst, d->buf, d->len);
     free(d->buf);
+    free(d->payload);
     free(d);
     return rc;
 }
@@ -718,34 +795,6 @@ int64_t bn_write_tree(const uint8_t *base, size_t bn, const uint8_t *blob, size_
     }
     close(bfd);
     return 0;
-}
-
-// Waits up to timeout_ms for the completion of one specific request. Same out layout and
-// return codes as bn_net_wait (1 = written, 0 = timeout). Safe to call from many threads.
-int32_t bn_net_wait_id(uint64_t id, int32_t timeout_ms, uint64_t *out, size_t out_len) {
-    if (out_len < 3) return -1;
-    struct timespec ts;
-    clock_gettime(CLOCK_REALTIME, &ts);
-    ts.tv_sec += timeout_ms / 1000;
-    ts.tv_nsec += (long)(timeout_ms % 1000) * 1000000L;
-    if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
-    pthread_mutex_lock(&G.mu);
-    for (;;) {
-        Done *prev = NULL, *d = G.done_head;
-        while (d && d->id != id) { prev = d; d = d->next; }
-        if (d) {
-            if (prev) prev->next = d->next; else G.done_head = d->next;
-            if (G.done_tail == d) G.done_tail = prev;
-            d->next = G.taken;
-            G.taken = d;
-            pthread_mutex_unlock(&G.mu);
-            out[0] = d->id;
-            out[1] = (uint64_t)d->status;
-            out[2] = (uint64_t)d->len;
-            return 1;
-        }
-        if (pthread_cond_timedwait(&G.cv, &G.mu, &ts) == ETIMEDOUT) { pthread_mutex_unlock(&G.mu); return 0; }
-    }
 }
 
 // Reads exactly out_len bytes at offset off from path. Returns bytes read or -errno.

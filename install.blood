@@ -34,6 +34,8 @@ pub struct Config {
     pub overrides: Vec<bnpm.meta.Dep> = []
     /// Direct dependencies resolved fresh instead of from the lockfile (`update`; "*" = all).
     pub unlocked: Vec<str> = []
+    /// The lockfile matches package.json, so resolution needs no network.
+    pub lock_fresh: bool = false
 }
 
 pub struct Stats {
@@ -194,7 +196,6 @@ priv struct Engine {
     attempts: Map<str, u64> = []
     next_id: u64 = 1
     work: Vec<Want> = []
-    jobs: Vec<TarJob> = []
     meta_jobs: Vec<MetaJob> = []
     errors: Vec<str> = []
     warnings: Vec<str> = []
@@ -311,9 +312,50 @@ priv fn want_tarball(mut e: Engine, i: u64) needs { bnpm.sys.Native } {
         e.stats.reused += 1
         return
     }
-    let url = e.g.nodes[i].tarball.clone()
-    let id = submit(mut e, url, 1)
-    e.req_tar.insert(id, i)
+    let bins: Vec<str> = []
+    for b in e.g.nodes[i].bins { bins.push(b.spec.clone()) }
+    let job = Job { node: i, key: key.clone(), store_key: sk, integrity: e.g.nodes[i].integrity.clone(), optional: e.g.nodes[i].optional, attempt: 0, url: e.g.nodes[i].tarball.clone(), bins }
+    let id = e.next_id
+    e.next_id += 1
+    let rc = bnpm.sys.Native.net_submit_job(id, job.url, 1, encode_job(job))
+    if rc != 0 { e.errors.push("cannot request ${job.url} (rc $rc)") }
+}
+
+/// Everything an extraction worker needs about one tarball, carried with its request so
+/// workers never touch the resolver's state.
+priv struct Job {
+    node: u64
+    key: str
+    store_key: str
+    integrity: str
+    optional: bool
+    attempt: u64
+    url: str
+    bins: Vec<str>
+}
+
+priv fn encode_job(j: Job) -> str {
+    let s = "${j.node}\n${j.key}\n${j.store_key}\n${j.integrity}\n${if j.optional { "1" } else { "0" }}\n${j.attempt}\n${j.url}"
+    for b in j.bins { s.push("\n$b") }
+    s
+}
+
+priv fn decode_job(p: [u8]) -> Option<Job> {
+    let text = std.text.from_utf8_slice(p) ?? return .None
+    let f = text.split("\n")
+    if f.len() < 7 { return .None }
+    let bins: Vec<str> = []
+    for k in 7..f.len() { bins.push(f[k].clone()) }
+    .Some(Job {
+        node: std.num.parse_u64(f[0]) ?? 0,
+        key: f[1].clone(),
+        store_key: f[2].clone(),
+        integrity: f[3].clone(),
+        optional: f[4] == "1",
+        attempt: std.num.parse_u64(f[5]) ?? 0,
+        url: f[6].clone(),
+        bins,
+    })
 }
 
 /// Copies a locked node (and, recursively, its locked dependencies) into the graph.
@@ -522,82 +564,6 @@ priv fn on_libc(mut e: Engine, id: u64, status: i64, body: [u8]) needs { bnpm.sy
     e.work.push(chk.want)
 }
 
-priv fn on_tarball(mut e: Engine, id: u64, status: i64, move body: Vec<u8>) needs { bnpm.sys.Native } {
-    let i = e.req_tar.remove(id) ?? return
-    let key = e.g.nodes[i].key.clone()
-    if status != 200 {
-        let tries = (e.attempts.lookup(key) ?? 0) + 1
-        e.attempts.insert(key.clone(), tries)
-        if (status < 0 || status >= 500 || status == 429) && tries < 4 {
-            let nid = submit(mut e, e.g.nodes[i].tarball.clone(), 257)
-            e.req_tar.insert(nid, i)
-            return
-        }
-        if !e.g.nodes[i].optional { e.errors.push("cannot download $key (status $status)") }
-        return
-    }
-    e.stats.tarballs += 1
-    e.stats.tarball_bytes += body.len()
-    let integ = try { bnpm.store.Integrity.parse(e.g.nodes[i].integrity)? } catch { bnpm.store.StoreError { what } => {
-        e.errors.push("$key: $what")
-        return
-    } }
-    let bins: Vec<str> = []
-    for b in e.g.nodes[i].bins { bins.push(b.spec.clone()) }
-    e.jobs.push(TarJob { key, store_key: integ.key(), integrity: e.g.nodes[i].integrity.clone(), body, bins })
-}
-
-priv fn has_small_job(e: Engine) -> bool {
-    for j in e.jobs {
-        if j.body.len() <= 3_145_728 { return true }
-    }
-    false
-}
-
-priv fn run_jobs(mut e: Engine) needs { std.tasks.Tasks, std.sys.Fs, bnpm.sys.Native } {
-    if e.jobs.is_empty() { return }
-    // While resolving, unpack only small batches (by compressed size) so metadata keeps
-    // flowing; big packages wait for the phase-2 pipeline.
-    let budget: u64 = 3_145_728
-    let jobs: Vec<TarJob> = []
-    let used: u64 = 0
-    let rest = std.mem.take(mut e.jobs)
-    for j in move rest {
-        if used + j.body.len() <= budget {
-            used += j.body.len()
-            jobs.push(j)
-        } else {
-            e.jobs.push(j)
-        }
-    }
-    if jobs.is_empty() { return }
-    let store = e.cfg.store.clone()
-    let t0 = bnpm.sys.Native.now_ms()
-    defer { e.stats.unpack_ms += bnpm.sys.Native.now_ms() - t0 }
-    let results = std.tasks.par_map_dynamic(jobs, 1) { j =>
-        try {
-            let integ = bnpm.store.Integrity.parse(j.integrity)?
-            let n = bnpm.store.add_tarball(store, j.store_key, integ, j.body, j.bins)?
-            (n, "")
-        } catch {
-            bnpm.store.StoreError { what } => (0u64, "${j.key}: $what")
-        }
-    }
-    for r in move results {
-        let (n, err) = r
-        e.stats.unpacked_bytes += n
-        if !err.is_empty() { e.errors.push(err) }
-    }
-}
-
-priv struct Item {
-    /// Request id, or 0 when the body is already here.
-    id: u64
-    node: u64
-    has_node: bool = true
-    job: TarJob
-}
-
 priv struct Outcome {
     node: u64
     status: i64
@@ -606,115 +572,100 @@ priv struct Outcome {
     err: str
 }
 
-priv fn job_for(e: Engine, i: u64, move body: Vec<u8>) -> Option<TarJob> {
-    let integ = try { bnpm.store.Integrity.parse(e.g.nodes[i].integrity)? } catch { bnpm.store.StoreError { .. } => return .None }
-    let bins: Vec<str> = []
-    for b in e.g.nodes[i].bins { bins.push(b.spec.clone()) }
-    .Some(TarJob { key: e.g.nodes[i].key.clone(), store_key: integ.key(), integrity: e.g.nodes[i].integrity.clone(), body, bins })
-}
-
-/// Everything a pipeline worker needs, shared read-only across workers.
-priv struct Shared {
-    store: str
-    /// request id -> item index
-    by_id: Map<u64, u64>
-    items: Vec<Item>
-    /// Global-store build plan (empty when entries are built at link time instead).
+/// Lockfile installs know the whole graph before downloading: workers then publish each
+/// package's global-store entry right after unpacking it.
+priv struct Plan {
+    g: Graph
     hashes: Vec<str> = []
     owner: Vec<bool> = []
 }
 
-priv fn unpack(it: Item, data: [u8], sh: Shared, g: Graph) -> (u64, str) needs { std.sys.Fs, bnpm.sys.Native } {
-    let n = try {
-        let integ = bnpm.store.Integrity.parse(it.job.integrity)?
-        bnpm.store.add_tarball(sh.store, it.job.store_key, integ, data, it.job.bins)?
-    } catch {
-        bnpm.store.StoreError { what } => return (0, "${it.job.key}: $what")
-    }
-    if !sh.hashes.is_empty() && it.has_node {
-        // publish this package's global entry now, overlapping the remaining downloads
-        let (_, err) = bnpm.gvs.build_one(sh.store, g, sh.hashes, it.node, sh.owner[it.node])
-        if !err.is_empty() { return (n, err) }
-    }
-    (n, "")
-}
-
-/// Slot k handles the next completion to arrive (any request), so a slow download never idles
-/// a worker while finished ones wait. Ready jobs (already downloaded) take the first slots.
-priv fn work_slot(k: u64, sh: Shared, g: Graph, ready: u64) -> Outcome needs { std.sys.Fs, bnpm.sys.Native } {
-    if k < ready {
-        let it = sh.items[k]
-        let (n, err) = unpack(it, it.job.body, sh, g)
-        return Outcome { node: it.node, status: 200, downloaded: 0, unpacked: n, err }
-    }
-    let out: Vec<u64> = [0, 0, 0]
-    while bnpm.sys.Native.net_wait(1000, mut out) != 1 {}
-    let body: Vec<u8> = Vec.filled(out[2], 0u8)
-    let _ = bnpm.sys.Native.net_take(out[0], mut body)
-    let status = out[1].to_i64()
-    let .Some(ix) = sh.by_id.lookup(out[0]) else { return Outcome { node: 0, status: 0, downloaded: 0, unpacked: 0, err: "unexpected response ${out[0]}" } }
-    let it = sh.items[ix]
-    if status != 200 { return Outcome { node: it.node, status, downloaded: 0, unpacked: 0, err: "" } }
-    let (n, err) = unpack(it, body, sh, g)
-    Outcome { node: it.node, status: 200, downloaded: body.len(), unpacked: n, err }
-}
-
-priv fn build_plan(e: Engine) -> (Vec<str>, Vec<bool>) needs { bnpm.sys.Native } {
-    if !e.cfg.global { return ([], []) }
+priv fn build_plan(e: Engine) -> Plan needs { bnpm.sys.Native } {
+    if !e.cfg.global { return Plan { g: Graph {} } }
     for n in e.g.nodes {
-        if n.has_install_script && e.cfg.trusted.contains(n.name) { return ([], []) }
+        if n.has_install_script && e.cfg.trusted.contains(n.name) { return Plan { g: Graph {} } }
     }
     let hashes = bnpm.gvs.closure_hashes(e.g)
     let owner: Vec<bool> = []
     let seen: Set<str> = []
     for n in e.g.nodes { owner.push(seen.insert(n.integrity.clone())) }
-    (hashes, owner)
+    Plan { g: e.g.clone(), hashes, owner }
 }
 
-priv fn pipeline(mut e: Engine) needs { std.tasks.Tasks, std.sys.Fs, bnpm.sys.Native } {
-    let (hashes, owner) = build_plan(e)
+/// One extraction worker: takes finished tarball downloads straight from the network engine,
+/// verifies and unpacks them, retries failed downloads on a fresh connection, and exits when
+/// the resolver has sealed the queue and everything has arrived.
+priv fn extract_worker(store: str, plan: Plan) -> Vec<Outcome> needs { std.sys.Fs, bnpm.sys.Native } {
+    let outs: Vec<Outcome> = []
+    let meta: Vec<u64> = [0, 0, 0, 0]
     loop {
-        let items: Vec<Item> = []
-        let ready = std.mem.take(mut e.jobs)
-        for j in move ready {
-            let found = e.g.find(j.key)
-            items.push(Item { id: 0, node: found ?? 0, has_node: found.is_some(), job: j })
+        let w = bnpm.sys.Native.net_wait_kind(1, 500, mut meta)
+        if w == 2 { break }
+        if w != 1 { continue }
+        let id = meta[0]
+        let status = meta[1].to_i64()
+        let payload: Vec<u8> = Vec.filled(meta[3], 0u8)
+        let _ = bnpm.sys.Native.net_payload(id, mut payload)
+        let body: Vec<u8> = Vec.filled(meta[2], 0u8)
+        let _ = bnpm.sys.Native.net_take(id, mut body)
+        let .Some(j) = decode_job(payload) else {
+            outs.push(Outcome { node: 0, status: 0, downloaded: 0, unpacked: 0, err: "internal: unreadable download job" })
+            continue
         }
-        let n_ready = items.len()
-        let by_id: Map<u64, u64> = []
-        let reqs = std.mem.take(mut e.req_tar)
-        for kv in reqs.into_entries() {
-            let (id, i) = kv
-            if job_for(e, i, []) is .Some(j) {
-                by_id.insert(id, items.len())
-                items.push(Item { id, node: i, job: j })
+        if status != 200 {
+            if (status < 0 || status >= 500 || status == 429) && j.attempt < 3 {
+                let retry = Job { attempt: j.attempt + 1, ..j.clone() }
+                // a retry id outside the resolver's range; 0x100 asks for a fresh connection
+                let nid = id | (1u64 << 62) | ((j.attempt + 1) << 54)
+                let _ = bnpm.sys.Native.net_submit_job(nid, j.url, 257, encode_job(retry))
+                continue
+            }
+            let err = if j.optional { "" } else { "cannot download ${j.key} (status $status)" }
+            outs.push(Outcome { node: j.node, status, downloaded: 0, unpacked: 0, err })
+            continue
+        }
+        let n = try {
+            let integ = bnpm.store.Integrity.parse(j.integrity)?
+            bnpm.store.add_tarball(store, j.store_key, integ, body, j.bins)?
+        } catch {
+            bnpm.store.StoreError { what } => {
+                outs.push(Outcome { node: j.node, status: 200, downloaded: body.len(), unpacked: 0, err: "${j.key}: $what" })
+                continue
             }
         }
-        if items.is_empty() { return }
-        let slots: Vec<u64> = []
-        for k in 0..items.len() { slots.push(k) }
-        let sh = Shared { store: e.cfg.store.clone(), by_id, items, hashes: hashes.clone(), owner: owner.clone() }
-        let g = e.g.clone()
-        let results = std.tasks.par_map_dynamic(slots, 1) { k => work_slot(k, sh, g, n_ready) }
-        for r in move results {
-            e.stats.unpacked_bytes += r.unpacked
-            if r.downloaded > 0 {
-                e.stats.tarballs += 1
-                e.stats.tarball_bytes += r.downloaded
-            }
-            if !r.err.is_empty() { e.errors.push(r.err) }
-            if r.status != 200 && r.status != 0 {
-                let key = e.g.nodes[r.node].key.clone()
-                let tries = (e.attempts.lookup(key) ?? 0) + 1
-                e.attempts.insert(key.clone(), tries)
-                if (r.status < 0 || r.status >= 500 || r.status == 429) && tries < 4 {
-                    let nid = submit(mut e, e.g.nodes[r.node].tarball.clone(), 257)
-                    e.req_tar.insert(nid, r.node)
-                } else if !e.g.nodes[r.node].optional {
-                    e.errors.push("cannot download $key (status ${r.status})")
-                }
-            }
+        let err = ""
+        if !plan.hashes.is_empty() {
+            let (_, e2) = bnpm.gvs.build_one(store, plan.g, plan.hashes, j.node, plan.owner[j.node])
+            err = e2
         }
+        outs.push(Outcome { node: j.node, status: 200, downloaded: body.len(), unpacked: n, err })
+    }
+    outs
+}
+
+/// The resolver: processes wants and metadata responses until nothing is left to resolve.
+priv fn resolve(mut e: Engine) needs { std.tasks.Tasks, std.sys.Fs, bnpm.sys.Native } {
+    loop {
+        while drain(mut e, 0) == 1 {}
+        if !e.work.is_empty() {
+            let batch = std.mem.take(mut e.work)
+            for w in batch { process_want(mut e, w) }
+            continue
+        }
+        if !e.meta_jobs.is_empty() {
+            let tm = bnpm.sys.Native.now_ms()
+            run_meta_jobs(mut e)
+            e.stats.meta_ms += bnpm.sys.Native.now_ms() - tm
+            continue
+        }
+        if e.req_meta.is_empty() && e.req_libc.is_empty() {
+            // nothing left to resolve unless peers add work
+            if !resolve_peers(mut e) { break }
+            continue
+        }
+        let tw = bnpm.sys.Native.now_ms()
+        let _ = drain(mut e, 20)
+        e.stats.wait_ms += bnpm.sys.Native.now_ms() - tw
     }
 }
 
@@ -730,8 +681,6 @@ priv fn drain(mut e: Engine, timeout_ms: i32) -> i32 needs { std.sys.Fs, bnpm.sy
         on_meta(mut e, id, status, move body)
     } else if e.req_libc.contains(id) {
         on_libc(mut e, id, status, body)
-    } else {
-        on_tarball(mut e, id, status, move body)
     }
     1
 }
@@ -757,40 +706,41 @@ pub fn run(cfg: Config, wants: Vec<bnpm.meta.Dep>, wants_optional: Vec<bnpm.meta
         let (real, spec) = split_alias(m.dep.name, m.dep.spec)
         e.work.push(Want { parent: "$IMPORTER${m.path}", alias: m.dep.name.clone(), name: real, spec, optional: m.optional })
     }
-    // Phase 1: resolve. Unpack opportunistically while metadata round-trips are in flight.
-    loop {
-        while drain(mut e, 0) == 1 {}
-        if !e.work.is_empty() {
-            let batch = std.mem.take(mut e.work)
-            for w in batch { process_want(mut e, w) }
-            continue
+    let store = cfg.store.clone()
+    let slots: Vec<u64> = []
+    for k in 0..std.tasks.Tasks.width() { slots.push(k) }
+    let results: Vec<Vec<Outcome>> = []
+    if cfg.lock_fresh {
+        // A fresh lockfile resolves in milliseconds without the network; resolve first so the
+        // workers can publish global-store entries as each package lands.
+        resolve(mut e)
+        e.stats.resolved_at = bnpm.sys.Native.now_ms() - e.now_ms
+        bnpm.sys.Native.net_seal()
+        let plan = build_plan(e)
+        results = std.tasks.par_map_dynamic(slots, 1) { k => extract_worker(store, plan) }
+    } else {
+        // Extraction runs on pool threads from the start; the resolver on this thread only
+        // ever waits on metadata, never on disk.
+        let none = Plan { g: Graph {} }
+        results = scope {
+            let t = fork { std.tasks.par_map_dynamic(slots, 1) { k => extract_worker(store, none) } }
+            resolve(mut e)
+            e.stats.resolved_at = bnpm.sys.Native.now_ms() - e.now_ms
+            bnpm.sys.Native.net_seal()
+            std.tasks.Task.join_ok(move t)
         }
-        if !e.meta_jobs.is_empty() {
-            let tm = bnpm.sys.Native.now_ms()
-            run_meta_jobs(mut e)
-            e.stats.meta_ms += bnpm.sys.Native.now_ms() - tm
-            continue
-        }
-        if e.req_meta.is_empty() && e.req_libc.is_empty() {
-            // nothing left to resolve unless peers add work
-            if !resolve_peers(mut e) { break }
-            continue
-        }
-        if has_small_job(e) {
-            run_jobs(mut e)
-            continue
-        }
-        let tw = bnpm.sys.Native.now_ms()
-        let _ = drain(mut e, 20)
-        e.stats.wait_ms += bnpm.sys.Native.now_ms() - tw
     }
-    // Phase 2: every remaining tarball is known. One work-stealing pass where each worker
-    // waits for its own download and unpacks it, so no thread waits on another's package.
-    let tp = bnpm.sys.Native.now_ms()
-    e.stats.resolved_at = tp - e.now_ms
-    pipeline(mut e)
     e.stats.done_at = bnpm.sys.Native.now_ms() - e.now_ms
-    e.stats.unpack_ms += bnpm.sys.Native.now_ms() - tp
+    for rs in move results {
+        for r in move rs {
+            e.stats.unpacked_bytes += r.unpacked
+            if r.downloaded > 0 {
+                e.stats.tarballs += 1
+                e.stats.tarball_bytes += r.downloaded
+            }
+            if !r.err.is_empty() { e.errors.push(r.err) }
+        }
+    }
     if !e.errors.is_empty() {
         let msg = std.text.join(e.errors, "\n  ")
         fail InstallError { what: msg }
