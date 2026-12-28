@@ -8,11 +8,19 @@ warm installs, or a hoisted (npm-style) layout. Integrity checks are strict, and
 scripts are blocked by default. It reads `package.json`, `.npmrc` and `pnpm-workspace.yaml`,
 so existing projects work as they are.
 
+> [!WARNING]
+> **Experimental: not for production use.** bnpm is pre-release software, and so is
+> [Blood](https://github.com/anomalyco/blood), the language it is written in: Blood's
+> compiler, standard library and toolchain are early pre-alpha and change between
+> releases. Neither has had a security audit. bnpm downloads and unpacks code from the
+> internet and can run install scripts, so use it on projects and machines where a bug
+> would not hurt you, and keep npm, pnpm or Bun for production builds and CI.
+
 ```console
 $ bnpm install
 Packages: 336 (336 downloaded, 0 from store)
 Done in 1003ms
-$ rm -rf node_modules && bnpm install      # warm: everything is already in the store
+$ rm -rf node_modules && bnpm install --global-store   # warm, shared global store
 Done in 18ms
 ```
 
@@ -21,8 +29,8 @@ Done in 18ms
   layout hard-links every file into the project, which every bundler can read; that is
   close to Bun's default mode.
 - **Competitive cold installs.** Cold installs are close to Bun, the fastest other tool:
-  bnpm leads on six of the ten projects without a lockfile, and its losses are mostly under
-  100 ms. See [benchmarks](docs/benchmarks.md).
+  bnpm leads clearly on Next.js and Vue, and most other differences are within run-to-run
+  noise. See [benchmarks](docs/benchmarks.md).
 - **Secure by default.** HTTPS only. SHA-512 integrity is checked before anything is
   unpacked. Path-traversing tar entries are refused. Dependency lifecycle scripts run only
   for packages you trust. Registry tokens are sent only to their own registry.
@@ -138,8 +146,10 @@ More in [docs/architecture.md](docs/architecture.md), and the security model in
 
 ## Status
 
-bnpm is young, and so is Blood. It has been tested on macOS (arm64) and Linux (x86-64 and
-arm64) with the projects above, a Turborepo monorepo, and the repository's own test suite.
+**Experimental: not for production use.** bnpm and Blood are both pre-release and unaudited
+(see the warning at the top). bnpm has been tested on macOS (arm64) and Linux (x86-64 and
+arm64) with the projects above, large real-world dependency trees, a Turborepo monorepo,
+and the repository's own test suite. That is not the same as years of production use.
 Known gaps:
 
 - No per-peer-dependency package variants.
