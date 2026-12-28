@@ -23,7 +23,7 @@ Package {
         linux: Link {
             c_sources: ["native/bnpm.c"]
             c_flags: ["-std=c11", "-O2", "-Wall"]
-            libs: ["curl", "crypto", "pthread"]
+            libs: ["crypto", "pthread", "dl"]
         }
     }
 }

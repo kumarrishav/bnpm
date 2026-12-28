@@ -8,6 +8,7 @@
 // 3. Filesystem fast paths: clonefile (APFS copy-on-write directory clone),
 //    symlink, write-file-with-mode, hard link.
 #define _GNU_SOURCE
+#define CURL_DISABLE_TYPECHECK
 #include <curl/curl.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -43,6 +44,50 @@ static int cpath(char *dst, const uint8_t *p, size_t n) {
     return 0;
 }
 
+// ---------------------------------------------------------------- libcurl binding
+//
+// On Linux, distribution libcurl drags in ~30 shared libraries (LDAP, Kerberos, SSH, GnuTLS,
+// ...). Loading them costs several milliseconds at every process start, so libcurl is opened
+// with dlopen the first time the network is actually needed; repeat and warm installs never
+// load it. macOS links it directly (it lives in the shared cache and costs nothing).
+#ifdef __linux__
+#include <dlfcn.h>
+#define CURL_FNS(X) X(curl_global_init) X(curl_multi_init) X(curl_share_init) X(curl_share_setopt) \
+    X(curl_multi_setopt) X(curl_multi_add_handle) X(curl_multi_perform) X(curl_multi_info_read) \
+    X(curl_easy_getinfo) X(curl_multi_remove_handle) X(curl_easy_cleanup) X(curl_multi_poll) \
+    X(curl_easy_init) X(curl_easy_setopt) X(curl_slist_append) X(curl_multi_wakeup)
+#define DECL(f) static __typeof__(f) *p_##f;
+CURL_FNS(DECL)
+#undef DECL
+static int load_curl(void) {
+    void *h = dlopen("libcurl.so.4", RTLD_NOW | RTLD_LOCAL);
+    if (!h) h = dlopen("libcurl.so", RTLD_NOW | RTLD_LOCAL);
+    if (!h) return -1;
+#define LOAD(f) if (!(p_##f = (__typeof__(f) *)dlsym(h, #f))) return -1;
+    CURL_FNS(LOAD)
+#undef LOAD
+    return 0;
+}
+#define curl_global_init (*p_curl_global_init)
+#define curl_multi_init (*p_curl_multi_init)
+#define curl_share_init (*p_curl_share_init)
+#define curl_share_setopt (*p_curl_share_setopt)
+#define curl_multi_setopt (*p_curl_multi_setopt)
+#define curl_multi_add_handle (*p_curl_multi_add_handle)
+#define curl_multi_perform (*p_curl_multi_perform)
+#define curl_multi_info_read (*p_curl_multi_info_read)
+#define curl_easy_getinfo (*p_curl_easy_getinfo)
+#define curl_multi_remove_handle (*p_curl_multi_remove_handle)
+#define curl_easy_cleanup (*p_curl_easy_cleanup)
+#define curl_multi_poll (*p_curl_multi_poll)
+#define curl_easy_init (*p_curl_easy_init)
+#define curl_easy_setopt (*p_curl_easy_setopt)
+#define curl_slist_append (*p_curl_slist_append)
+#define curl_multi_wakeup (*p_curl_multi_wakeup)
+#else
+static int load_curl(void) { return 0; }
+#endif
+
 // ---------------------------------------------------------------- HTTP engine
 
 typedef struct Req {
@@ -62,7 +107,8 @@ typedef struct Done {
 } Done;
 
 static struct {
-    int started;
+    int started, configured;
+    int max_conns;
     CURLM *multi;
     CURLSH *share;
     pthread_t thread;
@@ -141,12 +187,43 @@ static void *engine(void *arg) {
     return NULL;
 }
 
-// max_conns: total connections; with HTTP/2 a handful carries hundreds of streams.
+static pthread_mutex_t start_mu = PTHREAD_MUTEX_INITIALIZER;
+static int engine_start(void);
+
+// Records the engine configuration. The engine (and libcurl) starts on the first request,
+// so installs that never touch the network never pay for it.
 int32_t bn_net_start(int32_t max_conns, const uint8_t *auth, size_t auth_len) {
+    pthread_mutex_lock(&start_mu);
+    if (!G.configured) {
+        pthread_mutex_init(&G.mu, NULL);
+        pthread_cond_init(&G.cv, NULL);
+        G.max_conns = max_conns;
+        G.auth[0] = 0;
+        if (auth_len > 0 && auth_len < 400) {
+            memcpy(G.auth, "Authorization: Bearer ", 22);
+            memcpy(G.auth + 22, auth, auth_len);
+            G.auth[22 + auth_len] = 0;
+        }
+        G.configured = 1;
+    }
+    pthread_mutex_unlock(&start_mu);
+    return 0;
+}
+
+static int ensure_started(void) {
     if (G.started) return 0;
+    pthread_mutex_lock(&start_mu);
+    int rc = 0;
+    if (!G.started) rc = engine_start();
+    pthread_mutex_unlock(&start_mu);
+    return rc;
+}
+
+static int engine_start(void) {
+    int32_t max_conns = G.max_conns;
+    if (!G.configured) return -5;
+    if (load_curl() != 0) return -4;
     if (curl_global_init(CURL_GLOBAL_DEFAULT) != 0) return -1;
-    pthread_mutex_init(&G.mu, NULL);
-    pthread_cond_init(&G.cv, NULL);
     G.multi = curl_multi_init();
     G.share = curl_share_init();
     curl_share_setopt(G.share, CURLSHOPT_SHARE, CURL_LOCK_DATA_DNS);
@@ -162,12 +239,6 @@ int32_t bn_net_start(int32_t max_conns, const uint8_t *auth, size_t auth_len) {
     curl_multi_setopt(G.multi, CURLMOPT_MAX_HOST_CONNECTIONS, (long)max_conns);
     curl_multi_setopt(G.multi, CURLMOPT_MAX_CONCURRENT_STREAMS, streams);
     snprintf(G.user_agent, sizeof G.user_agent, "bnpm/0.1 (blood)");
-    G.auth[0] = 0;
-    if (auth_len > 0 && auth_len < 400) {
-        memcpy(G.auth, "Authorization: Bearer ", 22);
-        memcpy(G.auth + 22, auth, auth_len);
-        G.auth[22 + auth_len] = 0;
-    }
     if (pthread_create(&G.thread, NULL, engine, NULL) != 0) return -2;
     pthread_detach(G.thread);
     G.started = 1;
@@ -176,7 +247,8 @@ int32_t bn_net_start(int32_t max_conns, const uint8_t *auth, size_t auth_len) {
 
 // kind 0 = packument (abbreviated metadata, gzip), 1 = tarball, 2 = full version document.
 int32_t bn_net_submit(uint64_t id, const uint8_t *url, size_t url_len, uint32_t kind) {
-    if (!G.started || url_len == 0 || url_len > 4096) return -1;
+    if (url_len == 0 || url_len > 4096) return -1;
+    if (ensure_started() != 0) return -2;
     char u[4097];
     memcpy(u, url, url_len);
     u[url_len] = 0;
@@ -224,6 +296,7 @@ int32_t bn_net_submit(uint64_t id, const uint8_t *url, size_t url_len, uint32_t 
 // Returns 1 when a completion was written, 0 on timeout, 2 when nothing is in flight.
 int32_t bn_net_wait(int32_t timeout_ms, uint64_t *out, size_t out_len) {
     if (out_len < 3) return -1;
+    if (!G.started) return 2;
     pthread_mutex_lock(&G.mu);
     if (!G.done_head && G.inflight == 0) { pthread_mutex_unlock(&G.mu); return 2; }
     if (!G.done_head && timeout_ms > 0) {

@@ -24,6 +24,7 @@ priv fn parse_args(args: Vec<str>) -> Opts fails { CliError } {
         else if a == "--prefer-offline" || a == "--offline" { o.prefer_offline = true }
         else if a == "--ignore-scripts" { o.ignore_scripts = true }
         else if a == "--no-optional" { o.no_optional = true }
+        else if a == "--version" || a == "-V" { o.cmd = "version" }
         else if a == "-v" || a == "--verbose" { o.verbose = true }
         else if a == "--no-global-store" { o.local_store = true }
         else if a == "-D" || a == "--save-dev" || a == "--dev" { o.add_dev = true }
@@ -235,17 +236,35 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
     0
 }
 
+/// The repeat-install fast path, checked before any thread pool exists: node_modules already
+/// matches the lockfile, which matches package.json.
+priv fn up_to_date(o: Opts) -> bool needs { std.sys.Fs, std.sys.Stdio, bnpm.sys.Native } {
+    let t0 = now()
+    let root = try { std.sys.Fs.resolve(".")? } catch { std.sys.IoError { .. } => return false }
+    let state = read_text("$root/node_modules/.bnpm/.state") ?? return false
+    let lock_text = read_text("$root/bnpm-lock.json") ?? return false
+    if state != lock_text { return false }
+    let pj_text = read_text("$root/package.json") ?? return false
+    let project = try { bnpm.lock.read_project(pj_text)? } catch { bnpm.lock.LockError { .. } => return false }
+    let lockfile = try { bnpm.lock.read(lock_text)? } catch { bnpm.lock.LockError { .. } => return false }
+    if lockfile.specs != bnpm.lock.spec_lines(project, !o.prod) { return false }
+    std.sys.Stdio.write_out("Already up to date (${now() - t0}ms)\n") ?? ()
+    true
+}
+
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
-    provide { std.tasks.PoolTasks, bnpm.sys.Native } {
+    provide { bnpm.sys.Native } {
         try {
             let o = parse_args(std.os.args())?
             if o.cmd == "install" || o.cmd == "add" {
                 if o.cmd == "add" && o.adds.is_empty() { fail CliError { what: "usage: bnpm add <pkg>[@range] [-D]" } }
-                install(o)?
+                if o.cmd == "install" && up_to_date(o) { return 0 }
+                // worker threads start only when there is real work
+                provide { std.tasks.PoolTasks } { install(o)? }
             } else if o.cmd == "store" {
                 std.sys.Stdio.write_out("${store_root()}\n") ?? ()
                 0
-            } else if o.cmd == "--version" || o.cmd == "version" {
+            } else if o.cmd == "version" {
                 std.sys.Stdio.write_out("bnpm 0.1.0 (blood)\n") ?? ()
                 0
             } else {

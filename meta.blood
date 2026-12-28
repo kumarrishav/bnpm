@@ -287,12 +287,29 @@ pub fn decode_cache(move bytes: Vec<u8>, blob_path: str) -> (i64, Packument) fai
     }
     let nv = num(next_line(bytes, mut at)?)?
     let versions: Vec<VersionAt> = Vec.with_capacity(nv)
+    // `version<TAB>start<TAB>len<LF>`, scanned in place: no per-line allocations besides the
+    // (inline, <= 23 byte) version text.
     for _ in 0..nv {
-        let l = next_line(bytes, mut at)?
-        let parts = l.split("\t")
-        if parts.len() != 3 { fail BadMeta { what: "bad version line" } }
-        let v = try { bnpm.semver.Version.parse_fast(parts[0])? } catch { bnpm.semver.BadSemver { .. } => fail BadMeta { what: "bad cached version" } }
-        versions.push(VersionAt { v, text: parts[0].clone(), start: num(parts[1])?, len: num(parts[2])? })
+        let s = at
+        while at < bytes.len() && bytes[at] != '\t' { at += 1 }
+        if at >= bytes.len() { fail BadMeta { what: "truncated cache" } }
+        let text = std.text.from_utf8_slice(bytes[s..at]) ?? fail BadMeta { what: "bad cache text" }
+        at += 1
+        let start: u64 = 0
+        while at < bytes.len() && bytes[at] != '\t' {
+            start = start * 10 + (bytes[at] - '0').to_u64()
+            at += 1
+        }
+        at += 1
+        let len: u64 = 0
+        while at < bytes.len() && bytes[at] != '\n' {
+            len = len * 10 + (bytes[at] - '0').to_u64()
+            at += 1
+        }
+        if at >= bytes.len() { fail BadMeta { what: "truncated cache" } }
+        at += 1
+        let v = try { bnpm.semver.Version.parse_fast(text)? } catch { bnpm.semver.BadSemver { .. } => fail BadMeta { what: "bad cached version" } }
+        versions.push(VersionAt { v, text, start, len })
     }
     (ts, Packument { name, blob_path: blob_path.clone(), tags, versions })
 }
