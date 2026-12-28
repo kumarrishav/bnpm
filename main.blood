@@ -181,6 +181,17 @@ priv fn run_scripts(root: str, g: bnpm.install.Graph, dirs: Vec<str>, p: bnpm.lo
         if bnpm.sys.Native.kind("$dir/.bnpm-built") == 2 { continue }
         let text = read_text("$dir/package.json") ?? ""
         let pj = try { bnpm.lock.read_project(text)? } catch { bnpm.lock.LockError { .. } => continue }
+        // the package's own dependencies' binaries (node-gyp-build, prebuild-install, ...) on
+        // its scripts' PATH, as pnpm provides
+        let bindir = "$dir/node_modules/.bin"
+        for d in n.deps {
+            let .Some(di) = g.find(d.spec) else { continue }
+            for b in g.nodes[di].bins {
+                if bnpm.sys.Native.kind(bindir) == 0 { let _ = try { std.sys.Fs.make_dir_all(bindir)? } catch { std.sys.IoError { .. } => () } }
+                let target = std.path.normalize("${dirs[di]}/${b.spec}")
+                let _ = bnpm.sys.Native.symlink(target, "$bindir/${b.name}")
+            }
+        }
         for stage in ["preinstall", "install", "postinstall"] {
             for s in pj.scripts {
                 if s.name == stage {
