@@ -197,6 +197,9 @@ priv struct Engine {
     next_id: u64 = 1
     work: Vec<Want> = []
     meta_jobs: Vec<MetaJob> = []
+    /// Packuments fetched this run (indices into `packs`), cached after resolution.
+    fresh_packs: Vec<u64> = []
+    tar_submitted: u64 = 0
     errors: Vec<str> = []
     warnings: Vec<str> = []
     stats: Stats = Stats {}
@@ -218,11 +221,8 @@ priv fn packument_url(cfg: Config, name: str) -> str { "${cfg.registry}/${escape
 priv fn meta_work(j: MetaJob, cfg: Config, now_ms: i64) -> MetaResult needs { std.sys.Fs, bnpm.sys.Native } {
     if !j.body.is_empty() {
         return try {
+            // parse only: the cache is written after resolution, off the critical path
             let p = bnpm.meta.parse_packument(j.body.clone())?
-            // blob first, then the index that points into it
-            let mp = meta_path(cfg, j.name)
-            let ok = try { std.sys.Fs.write_atomic("$mp.blob", p.blob)?; true } catch { std.sys.IoError { .. } => false }
-            if ok { let _ = try { std.sys.Fs.write_atomic(mp, bnpm.meta.encode_cache(p, now_ms))? } catch { std.sys.IoError { .. } => () } }
             MetaResult { name: j.name.clone(), pack: .Some(p), from_cache: false, err: "" }
         } catch {
             bnpm.meta.BadMeta { what } => MetaResult { name: j.name.clone(), pack: .None, from_cache: false, err: what }
@@ -236,6 +236,22 @@ priv fn meta_work(j: MetaJob, cfg: Config, now_ms: i64) -> MetaResult needs { st
     MetaResult { name: j.name.clone(), pack: .Some(p), from_cache: true, err: "" }
 }
 
+/// Writes this run's fetched packuments to the metadata cache: blob first, then the index
+/// that points into it. Runs after resolution, in parallel, while downloads finish.
+priv fn persist_meta(e: Engine) needs { std.tasks.Tasks, std.sys.Fs, bnpm.sys.Native } {
+    if e.fresh_packs.is_empty() { return }
+    let cfg = e.cfg.clone()
+    let now_ms = e.now_ms
+    let packs = e.packs.clone()
+    let _ = std.tasks.par_map_dynamic(e.fresh_packs.clone(), 8) { i =>
+        let p = packs[i]
+        let mp = meta_path(cfg, p.name)
+        let ok = try { std.sys.Fs.write_atomic("$mp.blob", p.blob)?; true } catch { std.sys.IoError { .. } => false }
+        if ok { let _ = try { std.sys.Fs.write_atomic(mp, bnpm.meta.encode_cache(p, now_ms))? } catch { std.sys.IoError { .. } => () } }
+        0u64
+    }
+}
+
 priv fn run_meta_jobs(mut e: Engine) needs { std.tasks.Tasks, std.sys.Fs, bnpm.sys.Native } {
     let jobs = std.mem.take(mut e.meta_jobs)
     let cfg = e.cfg.clone()
@@ -243,7 +259,10 @@ priv fn run_meta_jobs(mut e: Engine) needs { std.tasks.Tasks, std.sys.Fs, bnpm.s
     let results = std.tasks.par_map_dynamic(jobs, 1) { j => meta_work(j, cfg, now_ms) }
     for r in move results {
         if r.pack is .Some(p) {
-            if r.from_cache { e.stats.meta_cache_hits += 1 } else { e.stats.packuments += 1 }
+            if r.from_cache { e.stats.meta_cache_hits += 1 } else {
+                e.stats.packuments += 1
+                e.fresh_packs.push(e.packs.len())
+            }
             add_pack(mut e, r.name, p.clone())
         } else if r.from_cache {
             let id = submit(mut e, packument_url(e.cfg, r.name), 0)
@@ -317,6 +336,7 @@ priv fn want_tarball(mut e: Engine, i: u64) needs { bnpm.sys.Native } {
     let job = Job { node: i, key: key.clone(), store_key: sk, integrity: e.g.nodes[i].integrity.clone(), optional: e.g.nodes[i].optional, attempt: 0, url: e.g.nodes[i].tarball.clone(), bins }
     let id = e.next_id
     e.next_id += 1
+    e.tar_submitted += 1
     let rc = bnpm.sys.Native.net_submit_job(id, job.url, 1, encode_job(job))
     if rc != 0 { e.errors.push("cannot request ${job.url} (rc $rc)") }
 }
@@ -644,8 +664,11 @@ priv fn extract_worker(store: str, plan: Plan) -> Vec<Outcome> needs { std.sys.F
 }
 
 /// The resolver: processes wants and metadata responses until nothing is left to resolve.
-priv fn resolve(mut e: Engine) needs { std.tasks.Tasks, std.sys.Fs, bnpm.sys.Native } {
+/// With `until_tarball`, returns as soon as the first tarball has been requested, so the
+/// caller can start the extraction workers.
+priv fn resolve(mut e: Engine, until_tarball: bool) needs { std.tasks.Tasks, std.sys.Fs, bnpm.sys.Native } {
     loop {
+        if until_tarball && e.tar_submitted > 0 { return }
         while drain(mut e, 0) == 1 {}
         if !e.work.is_empty() {
             let batch = std.mem.take(mut e.work)
@@ -713,7 +736,7 @@ pub fn run(cfg: Config, wants: Vec<bnpm.meta.Dep>, wants_optional: Vec<bnpm.meta
     if cfg.lock_fresh {
         // A fresh lockfile resolves in milliseconds without the network; resolve first so the
         // workers can publish global-store entries as each package lands.
-        resolve(mut e)
+        resolve(mut e, false)
         e.stats.resolved_at = bnpm.sys.Native.now_ms() - e.now_ms
         bnpm.sys.Native.net_seal()
         let plan = build_plan(e)
@@ -721,13 +744,27 @@ pub fn run(cfg: Config, wants: Vec<bnpm.meta.Dep>, wants_optional: Vec<bnpm.meta
     } else {
         // Extraction runs on pool threads from the start; the resolver on this thread only
         // ever waits on metadata, never on disk.
+        // Half the pool extracts (unpacking is kernel-bound and gains little past a few
+        // threads); the rest stays free for the resolver's metadata parsing.
         let none = Plan { g: Graph {} }
-        results = scope {
-            let t = fork { std.tasks.par_map_dynamic(slots, 1) { k => extract_worker(store, none) } }
-            resolve(mut e)
+        let half: Vec<u64> = []
+        for k in 0..std.num.max(2u64, std.tasks.Tasks.width() / 2) { half.push(k) }
+        // Workers start with the first tarball request; an install with everything already in
+        // the store never starts them.
+        resolve(mut e, true)
+        if e.tar_submitted == 0 {
             e.stats.resolved_at = bnpm.sys.Native.now_ms() - e.now_ms
             bnpm.sys.Native.net_seal()
-            std.tasks.Task.join_ok(move t)
+            persist_meta(e)
+        } else {
+            results = scope {
+                let t = fork { std.tasks.par_map_dynamic(half, 1) { k => extract_worker(store, none) } }
+                resolve(mut e, false)
+                e.stats.resolved_at = bnpm.sys.Native.now_ms() - e.now_ms
+                bnpm.sys.Native.net_seal()
+                persist_meta(e)
+                std.tasks.Task.join_ok(move t)
+            }
         }
     }
     e.stats.done_at = bnpm.sys.Native.now_ms() - e.now_ms

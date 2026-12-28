@@ -130,6 +130,7 @@ static struct {
     Req *tar_head, *tar_tail;
     uint64_t tar_active;   // tarballs in libcurl or finished but not yet taken
     uint64_t tar_window;
+    uint64_t tar_window_resolving;
     Done *done_head[2], *done_tail[2];
     Done *taken;           // completions handed to Blood, awaiting take
     uint64_t inflight[2];
@@ -137,7 +138,7 @@ static struct {
     char user_agent[64];
     char auth[512];        // optional "Authorization: Bearer ..."
     int http1;
-} G;
+} G = { .mu = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER };
 
 static size_t on_body(char *data, size_t sz, size_t nm, void *ud) {
     Req *r = (Req *)ud;
@@ -200,7 +201,10 @@ static void *engine(void *arg) {
         Req *p = G.meta_head;
         G.meta_head = G.meta_tail = NULL;
         Req *t = NULL, **tt = &t;
-        while (G.tar_head && G.tar_active < G.tar_window) {
+        // While the resolver is still fetching metadata, tarballs get a small window so they
+        // don't crowd out its latency-critical requests; once resolution is sealed, open it up.
+        uint64_t window = G.tar_sealed ? G.tar_window : G.tar_window_resolving;
+        while (G.tar_head && G.tar_active < window) {
             Req *x = G.tar_head;
             G.tar_head = x->next;
             if (!G.tar_head) G.tar_tail = NULL;
@@ -249,8 +253,6 @@ static int engine_start(void);
 int32_t bn_net_start(int32_t max_conns, const uint8_t *auth, size_t auth_len) {
     pthread_mutex_lock(&start_mu);
     if (!G.configured) {
-        pthread_mutex_init(&G.mu, NULL);
-        pthread_cond_init(&G.cv, NULL);
         G.max_conns = max_conns;
         G.auth[0] = 0;
         if (auth_len > 0 && auth_len < 400) {
@@ -295,6 +297,8 @@ static int engine_start(void) {
     snprintf(G.user_agent, sizeof G.user_agent, "bnpm/0.2 (blood)");
     const char *ew = getenv("BNPM_TARBALL_WINDOW");
     G.tar_window = (ew && atoi(ew) > 0) ? (uint64_t)atoi(ew) : 64;
+    const char *er = getenv("BNPM_TARBALL_WINDOW_RESOLVING");
+    G.tar_window_resolving = (er && atoi(er) > 0) ? (uint64_t)atoi(er) : 12;
     if (pthread_create(&G.thread, NULL, engine, NULL) != 0) return -2;
     pthread_detach(G.thread);
     G.started = 1;
@@ -320,11 +324,11 @@ int32_t bn_net_preconnect(const uint8_t *url, size_t url_len) {
 
 // No more tarballs will be submitted by the resolver (workers may still retry their own).
 void bn_net_seal(void) {
-    if (!G.started) return;
     pthread_mutex_lock(&G.mu);
     G.tar_sealed = 1;
     pthread_cond_broadcast(&G.cv);
     pthread_mutex_unlock(&G.mu);
+    if (G.started) curl_multi_wakeup(G.multi);
 }
 
 static int32_t submit_job(uint64_t id, const uint8_t *url, size_t url_len, uint32_t kind, const uint8_t *payload, size_t payload_len) {
@@ -360,6 +364,8 @@ static int32_t submit_job(uint64_t id, const uint8_t *url, size_t url_len, uint3
     kind &= 0xff;
     r->kind = kind;
     curl_easy_setopt(e, CURLOPT_PIPEWAIT, h1 ? 0L : 1L);
+    // HTTP/2 priorities: metadata (on the resolver's critical path) far above tarballs
+    if (!h1 && getenv("BNPM_H2_PRIORITY")) curl_easy_setopt(e, CURLOPT_STREAM_WEIGHT, (kind & 0xff) == 1 ? 1L : 256L);
     curl_easy_setopt(e, CURLOPT_SHARE, G.share);
     curl_easy_setopt(e, CURLOPT_USERAGENT, G.user_agent);
     curl_easy_setopt(e, CURLOPT_FOLLOWLOCATION, 1L);
@@ -400,7 +406,7 @@ static int32_t submit_job(uint64_t id, const uint8_t *url, size_t url_len, uint3
 // 2 when the class is finished (metadata: nothing in flight; tarballs: sealed and drained).
 int32_t bn_net_wait_kind(uint32_t cls, int32_t timeout_ms, uint64_t *out, size_t out_len) {
     if (out_len < 4 || cls > 1) return -1;
-    if (!G.started) return cls == 1 && !G.tar_sealed ? 0 : 2;
+    if (!G.started && cls == 0) return 2;
     pthread_mutex_lock(&G.mu);
     struct timespec ts;
     clock_gettime(CLOCK_REALTIME, &ts);
