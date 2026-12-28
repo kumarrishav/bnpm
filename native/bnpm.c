@@ -56,7 +56,8 @@ static int cpath(char *dst, const uint8_t *p, size_t n) {
 #define CURL_FNS(X) X(curl_global_init) X(curl_multi_init) X(curl_share_init) X(curl_share_setopt) \
     X(curl_multi_setopt) X(curl_multi_add_handle) X(curl_multi_perform) X(curl_multi_info_read) \
     X(curl_easy_getinfo) X(curl_multi_remove_handle) X(curl_easy_cleanup) X(curl_multi_poll) \
-    X(curl_easy_init) X(curl_easy_setopt) X(curl_slist_append) X(curl_multi_wakeup)
+    X(curl_easy_init) X(curl_easy_setopt) X(curl_slist_append) X(curl_multi_wakeup) \
+    X(curl_easy_perform)
 #define DECL(f) static __typeof__(f) *p_##f;
 CURL_FNS(DECL)
 #undef DECL
@@ -78,6 +79,7 @@ static int load_curl(void) {
 #define curl_multi_perform (*p_curl_multi_perform)
 #define curl_multi_info_read (*p_curl_multi_info_read)
 #define curl_easy_getinfo (*p_curl_easy_getinfo)
+#define curl_easy_perform (*p_curl_easy_perform)
 #define curl_multi_remove_handle (*p_curl_multi_remove_handle)
 #define curl_easy_cleanup (*p_curl_easy_cleanup)
 #define curl_multi_poll (*p_curl_multi_poll)
@@ -1132,4 +1134,67 @@ int64_t bn_big_read(uint64_t at, uint8_t *out, size_t out_len) {
     size_t n = tl_big_len - at < out_len ? tl_big_len - at : out_len;
     memcpy(out, tl_big + at, n);
     return (int64_t)n;
+}
+
+// ---------------------------------------------------------------- one-shot JSON POST (audit)
+//
+// A blocking HTTPS POST for commands that need one request (audit's bulk advisory query), kept
+// apart from the GET engine. The response stays here until bn_http_take copies it out.
+static uint8_t *post_buf;
+static size_t post_len, post_cap;
+
+static size_t on_post_body(char *d, size_t sz, size_t nm, void *ud) {
+    (void)ud;
+    size_t n = sz * nm;
+    if (post_len + n > post_cap) {
+        size_t c = post_cap ? post_cap * 2 : 65536;
+        while (c < post_len + n) c *= 2;
+        uint8_t *b = realloc(post_buf, c);
+        if (!b) return 0;
+        post_buf = b;
+        post_cap = c;
+    }
+    memcpy(post_buf + post_len, d, n);
+    post_len += n;
+    return n;
+}
+
+// Returns the HTTP status (negative on transport failure); the body length via bn_http_len.
+int64_t bn_http_post(const uint8_t *url, size_t ul, const uint8_t *body, size_t bl) {
+    if (ul == 0 || ul > 4096) return -1;
+#ifndef __APPLE__
+    if (load_curl() != 0) return -4;
+#endif
+    char u[4097];
+    memcpy(u, url, ul);
+    u[ul] = 0;
+    if (strncmp(u, "https://", 8) != 0) return -3;
+    post_len = 0;
+    CURL *e = curl_easy_init();
+    if (!e) return -2;
+    struct curl_slist *h = curl_slist_append(NULL, "Content-Type: application/json");
+    h = curl_slist_append(h, "Accept: application/json");
+    curl_easy_setopt(e, CURLOPT_URL, u);
+    curl_easy_setopt(e, CURLOPT_HTTPHEADER, h);
+    curl_easy_setopt(e, CURLOPT_POSTFIELDS, (const char *)body);
+    curl_easy_setopt(e, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)bl);
+    curl_easy_setopt(e, CURLOPT_WRITEFUNCTION, on_post_body);
+    curl_easy_setopt(e, CURLOPT_USERAGENT, "bnpm/0.2 (blood)");
+    curl_easy_setopt(e, CURLOPT_PROTOCOLS_STR, "https");
+    curl_easy_setopt(e, CURLOPT_SSL_VERIFYPEER, 1L);
+    curl_easy_setopt(e, CURLOPT_SSL_VERIFYHOST, 2L);
+    curl_easy_setopt(e, CURLOPT_TIMEOUT_MS, 60000L);
+    curl_easy_setopt(e, CURLOPT_ACCEPT_ENCODING, "");
+    long status = -5;
+    if (curl_easy_perform(e) == CURLE_OK) curl_easy_getinfo(e, CURLINFO_RESPONSE_CODE, &status);
+    curl_easy_cleanup(e);
+    return (int64_t)status;
+}
+
+int64_t bn_http_len(void) { return (int64_t)post_len; }
+
+int32_t bn_http_take(uint8_t *out, size_t out_len) {
+    if (out_len < post_len) return -1;
+    if (post_len) memcpy(out, post_buf, post_len);
+    return 0;
 }

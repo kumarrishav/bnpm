@@ -232,6 +232,107 @@ priv fn load_lock(root: str) -> bnpm.install.Graph needs { std.sys.Fs } fails { 
 
 priv fn rc_u8(rc: i32) -> u8 { if rc < 0 { 1 } else if rc > 255 { 255 } else { rc.to_u8() } }
 
+// ------------------------------------------------------------------ audit
+
+priv fn sev_rank(s: str) -> u64 {
+    if s == "critical" { 4 } else if s == "high" { 3 } else if s == "moderate" { 2 } else if s == "low" { 1 } else { 0 }
+}
+
+priv fn json_q(s: str) -> str {
+    let out = "\""
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == '"' || c == '\\' { out.push("\\") }
+        out.push(s[i..i + 1].clone())
+    }
+    out.push("\"")
+    out
+}
+
+priv struct Advisory {
+    name: str
+    severity: str
+    title: str
+    url: str
+    range: str
+}
+
+/// `bnpm audit`: every installed name@version (from the lockfile) against the registry's bulk
+/// advisory endpoint, as npm, pnpm and bun do. Exits 1 at or above --audit-level.
+priv fn cmd_audit(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, bnpm.sys.Native } fails { CliError } {
+    let root = project_root(o)?
+    let g = load_lock(root)?
+    let names: Vec<str> = []
+    let vers: Map<str, Vec<str>> = []
+    for n in g.nodes {
+        if n.skip || !n.source.is_empty() { continue }
+        let list = vers.remove(n.name) ?? []
+        if list.is_empty() { names.push(n.name.clone()) }
+        if !list.contains(n.version) { list.push(n.version.clone()) }
+        vers.insert(n.name.clone(), move list)
+    }
+    names.sort()
+    let body = "{"
+    for k in 0..names.len() {
+        if k > 0 { body.push(",") }
+        body.push(json_q(names[k]))
+        body.push(":[")
+        let vs = vers.lookup(names[k]) ?? []
+        for j in 0..vs.len() {
+            if j > 0 { body.push(",") }
+            body.push(json_q(vs[j]))
+        }
+        body.push("]")
+    }
+    body.push("}")
+    let reg = std.sys.Env.var("BNPM_REGISTRY") ?? "https://registry.npmjs.org"
+    let status = bnpm.sys.Native.http_post("$reg/-/npm/v1/security/advisories/bulk", body)
+    if status != 200 { fail CliError { what: "audit request failed (status $status)" } }
+    let n = bnpm.sys.Native.http_len()
+    let out: Vec<u8> = Vec.filled(n.to_u64(), 0u8)
+    let _ = bnpm.sys.Native.http_take(mut out)
+    if o.json {
+        std.sys.Stdio.write_out(std.text.from_utf8_slice(out) ?? "{}") ?? ()
+        std.sys.Stdio.write_out("\n") ?? ()
+    }
+    let advs: Vec<Advisory> = []
+    try {
+        let it = std.json.Cursor.new(out)
+        while it.next_field()? is .Some(f) {
+            let name = std.json.key_str(f.key_raw)?
+            if f.value.kind()? != .Array { continue }
+            let arr = f.value
+            while arr.next_elem()? is .Some(a) {
+                advs.push(Advisory { name: name.clone(), severity: a.str_or("severity", "")?, title: a.str_or("title", "")?, url: a.str_or("url", "")?, range: a.str_or("vulnerable_versions", "")? })
+            }
+        }
+    } catch {
+        std.json.Bad { .. } => fail CliError { what: "unreadable audit response" }
+    }
+    let counts: Vec<u64> = [0, 0, 0, 0, 0]
+    let worst: u64 = 0
+    let text = ""
+    for rank in [4u64, 3, 2, 1, 0] {
+        for a in advs {
+            if sev_rank(a.severity) != rank { continue }
+            counts[rank] += 1
+            if rank > worst { worst = rank }
+            let installed = std.text.join(vers.lookup(a.name) ?? [], ", ")
+            text.push("${a.severity.upper()}  ${a.name}  ${a.title}\n    vulnerable: ${a.range}   installed: $installed\n    ${a.url}\n")
+        }
+    }
+    if !o.json {
+        if advs.is_empty() {
+            text.push("No known vulnerabilities found (${names.len()} packages checked).\n")
+        } else {
+            text.push("\n${advs.len()} vulnerabilities (${counts[4]} critical, ${counts[3]} high, ${counts[2]} moderate, ${counts[1]} low) in ${names.len()} packages checked.\n")
+        }
+        std.sys.Stdio.write_out(text) ?? ()
+    }
+    let level = sev_rank(o.audit_level)
+    if !advs.is_empty() && worst >= std.num.max(level, 1u64) { 1 } else { 0 }
+}
+
 // ------------------------------------------------------------------ workspaces: -r / --filter
 
 /// Whether `name` matches a pattern with `*` wildcards.
@@ -657,6 +758,7 @@ priv fn dispatch(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, 
     if c == "exec" { return cmd_exec(o)? }
     if c == "list" { return cmd_list(o)? }
     if c == "why" { return cmd_why(o)? }
+    if c == "audit" { return cmd_audit(o)? }
     if c == "outdated" { return cmd_outdated(o)? }
     if c == "init" { return cmd_init(o)? }
     if c == "store" { return cmd_store(o)? }
