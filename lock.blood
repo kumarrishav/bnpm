@@ -184,7 +184,7 @@ priv fn put_list(mut out: str, key: str, items: Vec<str>) {
 }
 
 pub fn write(g: bnpm.install.Graph, specs: Vec<str>) -> str {
-    let out = "{\n  \"lockfileVersion\": 2,\n  \"specs\": ["
+    let out = "{\n  \"lockfileVersion\": 1,\n  \"specs\": ["
     for i in 0..specs.len() {
         if i > 0 { out.push(",") }
         out.push("\n    ")
@@ -274,11 +274,10 @@ pub fn read_specs(text: str) -> Vec<str> fails { LockError } {
 pub fn read(text: str) -> Lockfile fails { LockError } {
     try {
         let lf = Lockfile {}
+        // "lockfileVersion" is 1 (0.3.1 to 0.3.3 wrote the same format as 2); nothing reads it yet
         let it = std.json.Cursor.new(text)
         while it.next_field()? is .Some(f) {
-            if f.key_eq("lockfileVersion") {
-                lf.graph.opt_info = f.value.as_u64()? >= 2
-            } else if f.key_eq("specs") {
+            if f.key_eq("specs") {
                 str_list(f.value, mut lf.specs)?
             } else if f.key_eq("importers") {
                 str_map(f.value, mut lf.graph.root_deps)?

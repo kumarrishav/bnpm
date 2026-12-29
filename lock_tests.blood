@@ -1,0 +1,12 @@
+namespace bnpm.lock
+
+test "lockfiles are written as version 1" {
+    let out = write(bnpm.install.Graph {}, [])
+    assert out.contains("\"lockfileVersion\": 1,")
+}
+
+test "optionalNames are read back from the lockfile" {
+    let lf = try { read(r#"{"lockfileVersion": 1, "packages": {"a@1.0.0": {"name": "a", "version": "1.0.0", "dependencies": {"f": "f@2.0.0"}, "optionalNames": ["f"]}, "f@2.0.0": {"name": "f", "version": "2.0.0", "optional": true}}}"#)? } catch { LockError { .. } => Lockfile {} }
+    assert lf.graph.nodes.len() == 2
+    assert lf.graph.nodes[0].opt_names == ["f"]
+}

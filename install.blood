@@ -219,8 +219,6 @@ pub struct Graph {
     pub root_deps: Vec<bnpm.meta.Dep> = []
     /// workspace members (empty outside a workspace)
     pub importers: Vec<Importer> = []
-    /// Nodes know which of their edges are optional (lockfile v2, or a fresh resolution).
-    pub opt_info: bool = true
 }
 
 pub fn Graph.find(g: Graph, key: str) -> Option<u64> { g.index.lookup(key) }
@@ -1013,7 +1011,6 @@ priv fn dep_names(ds: Vec<bnpm.meta.Dep>) -> Vec<str> {
 /// to it from a required root dependency goes through an optional edge (optionalDependencies
 /// or an optional peer).
 priv fn fix_optional(mut e: Engine) {
-    if !e.g.opt_info || (!e.lock.nodes.is_empty() && !e.lock.opt_info) { return }
     let required: Set<u64> = []
     let queue: Vec<u64> = []
     for d in e.g.root_deps {
