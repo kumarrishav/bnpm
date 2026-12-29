@@ -52,7 +52,7 @@ priv fn cmd_audit(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio,
         body.push("]")
     }
     body.push("}")
-    let arc = load_npmrc(root)
+    let arc = load_npmrc(root, o.registry)
     let reg = effective_registry(arc)
     apply_http_policy(arc)
     check_registry("$reg/", "registry")?

@@ -30,6 +30,8 @@ priv fn workspace_route(o: Opts) -> Opts needs { std.sys.Fs, bnpm.sys.Native } f
     if c != "install" && c != "add" && c != "remove" && c != "update" { return o.clone() }
     let dir = try { std.sys.Fs.resolve(o.dir)? } catch { std.sys.IoError { .. } => return o.clone() }
     let (root, here) = enclosing_workspace(dir) ?? (dir.clone(), "")
+    // -w / --workspace-root: edit the root package.json even from inside a member (pnpm)
+    if o.workspace_root && !o.recursive { return Opts { dir: root, ..o.clone() } }
     if !o.recursive {
         if here.is_empty() { return o.clone() }
         if c == "install" { return Opts { dir: root, ..o.clone() } }
@@ -406,6 +408,8 @@ priv fn cmd_recursive(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.St
     let root = project_root(o)?
     let p = load_project(root)?
     let ms = topo_members(select_members(members(root, p), o.filters))
+    // --include-workspace-root: the root runs first, like a member with no dependencies
+    if o.include_root { ms.insert(0, Member { path: ".", project: p.clone() }) ?? () }
     if ms.is_empty() {
         std.sys.Stdio.write_out("No workspace members selected.\n") ?? ()
         return 0

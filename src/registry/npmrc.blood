@@ -14,6 +14,8 @@ pub struct NpmRc {
     /// This machine (localhost, 127.0.0.1, [::1]) is always allowed, and tokens never go over
     /// plain http to any other host.
     pub allow_http: Vec<str> = []
+    /// Set by --registry: `registry` then wins over BNPM_REGISTRY too.
+    pub forced: bool = false
 }
 
 /// Expands `${NAME}` references from the environment, as npm does.

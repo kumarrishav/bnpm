@@ -157,7 +157,10 @@ priv fn cmd_run(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, b
             found = true
         }
     }
-    if !found { fail CliError { what: "missing script: $name" } }
+    if !found {
+        if o.if_present { return 0 }
+        fail CliError { what: "missing script: $name" }
+    }
     let path = "$root/node_modules/.bin"
     for s in p.scripts {
         if s.name == "pre$name" {

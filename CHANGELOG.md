@@ -5,6 +5,16 @@ a minor or patch release may contain breaking changes, which are listed under **
 
 ## Unreleased
 
+### Added
+
+- npm and pnpm flags that scripts commonly use ([#51](https://github.com/kumarrishav/bnpm/issues/51)):
+  `add -E/--save-exact`, `-O/--save-optional`, `--save-peer`, `--save-prefix <p>`,
+  `--save-prod`, `-w/--workspace-root`; `--registry <url>`, `--omit dev|optional`,
+  `-C/--dir/--prefix <dir>`, `--loglevel silent`, `--reporter silent`,
+  `--no-frozen-lockfile`, `--prefer-frozen-lockfile`; `run --if-present`;
+  `--include-workspace-root` and npm's `--workspace <name>` for recursive commands; and
+  `--flag=value` for every flag that takes a value.
+
 ## 0.3.4 — 2026-12-29
 
 ### Security
