@@ -308,6 +308,9 @@ priv fn workspace_specs(p: bnpm.lock.Project, ms: Vec<Member>, include_dev: bool
     let lines = bnpm.lock.spec_lines(p, include_dev)
     for m in ms {
         for l in bnpm.lock.spec_lines(m.project, include_dev) { lines.push("ws ${m.path} $l") }
+        for d in m.project.peer_deps {
+            if !m.project.peer_optional.contains(d.name) { lines.push("ws ${m.path} peer ${d.name} ${d.spec}") }
+        }
     }
     lines.sort()
     lines
@@ -379,7 +382,9 @@ pub fn node_gyp_bin() -> str needs { std.sys.Fs, std.sys.Env, bnpm.sys.Native } 
     let cur = "$dir/node-gyp"
     if (read_text(cur) ?? "") == sh { return dir }
     let _ = try { std.sys.Fs.make_dir_all(dir)? } catch { std.sys.IoError { .. } => () }
-    if bnpm.sys.Native.write_file(cur, sh, 493) != 0 { return "" }
+    // replaced when npm moved (Native.write_file only creates new files)
+    let ok = try { std.sys.Fs.write_atomic(cur, sh)?; true } catch { std.sys.IoError { .. } => false }
+    if !ok || bnpm.sys.Native.chmod(cur, 493) != 0 { return "" }
     dir
 }
 
@@ -990,6 +995,12 @@ priv fn cmd_why(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { CliEr
     let seen: Set<u64> = []
     for d in g.root_deps {
         if g.find(d.spec) is .Some(i) { queue.push((i, d.spec.clone())) }
+    }
+    // workspace members' dependencies too: a package only a member needs is still installed
+    for im in g.importers {
+        for d in im.deps {
+            if g.find(d.spec) is .Some(i) { queue.push((i, "${im.path} > ${d.spec}")) }
+        }
     }
     let head: u64 = 0
     while head < queue.len() && shown < 20 {

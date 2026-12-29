@@ -9,6 +9,10 @@ pub struct Project {
     pub deps: Vec<bnpm.meta.Dep> = []
     pub dev_deps: Vec<bnpm.meta.Dep> = []
     pub optional_deps: Vec<bnpm.meta.Dep> = []
+    /// `peerDependencies`, and the names `peerDependenciesMeta` marks optional: a workspace
+    /// member's required peers are installed for it, as npm, pnpm and bun do.
+    pub peer_deps: Vec<bnpm.meta.Dep> = []
+    pub peer_optional: Vec<str> = []
     /// Packages allowed to run lifecycle scripts (`trustedDependencies` /
     /// `pnpm.onlyBuiltDependencies`).
     pub trusted: Vec<str> = []
@@ -83,6 +87,13 @@ pub fn read_project(text: str) -> Project fails { LockError } {
             else if f.key_eq("dependencies") { str_map(f.value, mut p.deps)? }
             else if f.key_eq("devDependencies") { str_map(f.value, mut p.dev_deps)? }
             else if f.key_eq("optionalDependencies") { str_map(f.value, mut p.optional_deps)? }
+            else if f.key_eq("peerDependencies") { str_map(f.value, mut p.peer_deps)? }
+            else if f.key_eq("peerDependenciesMeta") && f.value.kind()? == .Object {
+                let pit = f.value
+                while pit.next_field()? is .Some(pf) {
+                    if pf.value.kind()? == .Object && pf.value.bool_or("optional", false)? { p.peer_optional.push(std.json.key_str(pf.key_raw)?) }
+                }
+            }
             else if f.key_eq("trustedDependencies") { str_list(f.value, mut p.trusted)? }
             else if f.key_eq("patchedDependencies") { str_map(f.value, mut p.patches)? }
             else if f.key_eq("scripts") { str_map(f.value, mut p.scripts)? }

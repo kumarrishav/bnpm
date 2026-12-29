@@ -565,6 +565,13 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
         for d in m.project.deps { all.push((d.clone(), false)) }
         if include_dev { for d in m.project.dev_deps { all.push((d.clone(), false)) } }
         for d in m.project.optional_deps { all.push((d.clone(), true)) }
+        // required peers the member doesn't already list, as npm installs them for workspaces
+        for d in m.project.peer_deps {
+            if m.project.peer_optional.contains(d.name) { continue }
+            let listed = false
+            for x in all { if x.0.name == d.name { listed = true } }
+            if !listed { all.push((d.clone(), false)) }
+        }
         for pair in move all {
             let (d, optional) = pair
             if member_target(root, ms, d) is .Some(t) {
@@ -673,8 +680,9 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
         let (path, d) = ml
         link_locals("$root/$path", [d.clone()])?
     }
-    let _ = bnpm.sys.Native.write_file("$root/node_modules/.bnpm/.layout", if hoisted { "hoisted" } else { "isolated" }, 420)
-    let _ = bnpm.sys.Native.write_file(links_path, links, 420)
+    // replaced on every install (Native.write_file only creates new files)
+    let _ = try { std.sys.Fs.write_atomic("$root/node_modules/.bnpm/.layout", if hoisted { "hoisted" } else { "isolated" })? } catch { std.sys.IoError { .. } => () }
+    let _ = try { std.sys.Fs.write_atomic(links_path, links)? } catch { std.sys.IoError { .. } => () }
     apply_patches(root, cfg.store, g, ls.dirs, project)?
     let t_linked = now()
     let scripts = run_scripts(root, g, ls.dirs, project, o)?
