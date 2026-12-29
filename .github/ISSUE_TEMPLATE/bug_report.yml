@@ -1,0 +1,39 @@
+name: Bug report
+description: Something bnpm does wrong or differently from npm
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you ran, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: A package.json (or a public repository) and the exact commands. Smaller is better.
+      render: shell
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: bnpm version
+      description: Output of `bnpm --version`
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system and Node.js version
+      placeholder: macOS 15 arm64, Node 22.12
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output
+      description: Full output, with tokens and private registry URLs removed.
+      render: text
