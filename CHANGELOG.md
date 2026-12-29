@@ -5,6 +5,8 @@ a minor or patch release may contain breaking changes, which are listed under **
 
 ## Unreleased
 
+## 0.3.4 — 2026-12-29
+
 ### Security
 
 - A dependency alias (or lockfile entry) named like `../../x` made bnpm create links, and
@@ -42,6 +44,8 @@ a minor or patch release may contain breaking changes, which are listed under **
 - Contributor guide, security policy, code of conduct, issue and pull request templates.
 - Sources moved under `src/` by area; CI runs lint, end-to-end and sanitizer checks.
 - The docs site is published when a release is published, not on every merge.
+- Merging a version bump releases it: Linux and macOS binaries are built, tested and
+  attached, then the release is published and the docs site deployed. CI also runs on macOS.
 
 ## 0.3.3 — 2026-12-28
 

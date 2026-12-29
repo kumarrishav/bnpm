@@ -22,7 +22,7 @@ Then check that it works:
 
 ```console
 $ bnpm --version
-bnpm 0.3.3 (blood)
+bnpm 0.3.4 (blood)
 ```
 
 ### Platforms
@@ -39,7 +39,7 @@ There is no Windows or Intel Mac build. On older Linux distributions, [build fro
 | Variable | Effect |
 |---|---|
 | `BNPM_INSTALL` | The folder to install into. The default is `~/.bnpm/bin`. |
-| `BNPM_VERSION` | A release tag to install, such as `v0.3.3`. The default is the latest release. |
+| `BNPM_VERSION` | A release tag to install, such as `v0.3.4`. The default is the latest release. |
 
 To upgrade, run the installer again. To uninstall, delete `~/.bnpm` and the [store](/cli/store).
 

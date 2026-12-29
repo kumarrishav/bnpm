@@ -1,15 +1,56 @@
 name: release
-# On a version tag: build, test and attach the Linux binaries to the GitHub release.
-# (The macOS binary is built and attached by hand; hosted macOS runners are not available.)
+# When a merge to main changes the version in package.blood, releases that version:
+#   1. a draft release v<version> with its CHANGELOG section as notes (drafts are invisible:
+#      install.sh and "latest" keep serving the previous release),
+#   2. Linux x64, Linux arm64 and macOS arm64 binaries, each built, tested (unit + e2e) and
+#      attached with its .sha256, then a combined SHA256SUMS,
+#   3. publishes it (which creates the tag) only when every platform succeeded, and deploys
+#      the docs site from the same commit.
+# If any build fails the draft stays unpublished; fix and run this workflow again by hand.
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
+    paths: ["package.blood"]
+  workflow_dispatch:
 permissions:
   contents: write
 env:
   BLOOD_VERSION: "0.0.26"
+concurrency:
+  group: release
+  cancel-in-progress: false
 jobs:
-  linux:
+  prepare:
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      build: ${{ steps.v.outputs.build }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - id: v
+        name: Version and draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ver=$(sed -n 's/^    version: "\(.*\)"/\1/p' package.blood)
+          tests/check-version.sh "v$ver"
+          echo "tag=v$ver" >> "$GITHUB_OUTPUT"
+          state=$(gh release view "v$ver" --json isDraft --jq 'if .isDraft then "draft" else "published" end' 2>/dev/null || echo none)
+          echo "release v$ver: $state"
+          if [ "$state" = published ]; then echo "build=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if [ "$state" = none ]; then
+            awk -v v="$ver" '$0 ~ "^## "v"( |$)" {f=1; next} /^## / && f {exit} f' CHANGELOG.md > notes.md
+            [ -s notes.md ] || { echo "CHANGELOG.md has no section for $ver" >&2; exit 1; }
+            printf '\nInstall: `curl -fsSL https://raw.githubusercontent.com/kumarrishav/bnpm/main/install.sh | sh`\n' >> notes.md
+            gh release create "v$ver" --draft --target "$GITHUB_SHA" --title "bnpm $ver" --notes-file notes.md
+          else
+            # a re-run after a fix: the tag must be created on the commit being built now
+            gh release edit "v$ver" --target "$GITHUB_SHA"
+          fi
+          echo "build=true" >> "$GITHUB_OUTPUT"
+  build:
+    needs: prepare
+    if: needs.prepare.outputs.build == 'true'
     strategy:
       matrix:
         include:
@@ -17,27 +58,49 @@ jobs:
             target: linux-x64
           - runner: ubuntu-24.04-arm
             target: linux-arm64
+          - runner: macos-15
+            target: macos-arm64
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - run: sudo apt-get update && sudo apt-get install -y clang lld libcurl4-openssl-dev libssl-dev zlib1g-dev
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y clang lld libcurl4-openssl-dev libssl-dev zlib1g-dev
       - name: Install Blood
         run: |
           curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh" | sh
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-      - run: tests/check-version.sh "$GITHUB_REF_NAME"
       - run: blood pkg fetch
       - run: blood test
       - run: blood build bnpm.main -o bnpm
-      - name: Smoke test
-        run: |
-          mkdir -p /tmp/smoke && cd /tmp/smoke
-          echo '{"name":"smoke","dependencies":{"chalk":"^4"}}' > package.json
-          "$GITHUB_WORKSPACE/bnpm" install && node -e "require('chalk')"
-      - name: Package and upload
+      - run: tests/e2e.sh ./bnpm
+      - name: Package and upload to the draft
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
         run: |
-          tar -czf bnpm-${{ matrix.target }}.tar.gz bnpm README.md LICENSE THIRD_PARTY_NOTICES.md
-          sha256sum bnpm-${{ matrix.target }}.tar.gz > bnpm-${{ matrix.target }}.tar.gz.sha256
-          gh release upload "$GITHUB_REF_NAME" bnpm-${{ matrix.target }}.tar.gz bnpm-${{ matrix.target }}.tar.gz.sha256 --clobber
+          f=bnpm-${{ matrix.target }}.tar.gz
+          tar -czf "$f" bnpm README.md LICENSE THIRD_PARTY_NOTICES.md
+          shasum -a 256 "$f" > "$f.sha256"
+          gh release upload "$TAG" "$f" "$f.sha256" --clobber
+  publish:
+    needs: [prepare, build]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: SHA256SUMS and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p '*.tar.gz.sha256' -D sums
+          cat sums/*.sha256 | sort -k2 > SHA256SUMS
+          [ "$(wc -l < SHA256SUMS)" -eq 3 ] || { cat SHA256SUMS; echo "expected 3 platforms" >&2; exit 1; }
+          cat SHA256SUMS
+          gh release upload "$TAG" SHA256SUMS -R "$GITHUB_REPOSITORY" --clobber
+          gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --draft=false --latest
+  docs:
+    needs: publish
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/docs.yml

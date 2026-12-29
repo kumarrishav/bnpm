@@ -116,6 +116,10 @@ Average time, lower is faster:
   `--global-store`, 202 ms by default and 221 ms for Bun.
 - Bun is still faster at adding packages, and at first installs on four of the seven projects.
 
+The tool itself is small: bnpm is a 1.6 MB binary that starts in under a millisecond, against
+143 MB for Bun, 58 MB for pnpm 12 and 12.5 MB for npm plus Node.js (228 MB). See
+[size of each tool](docs/benchmarks.md#size-of-each-tool).
+
 [docs/benchmarks.md](docs/benchmarks.md) has every project and scenario, and
 [bench/vlt/run2](bench/vlt/run2) has the raw results. The older 0.3.1 results on ten starter apps are in
 [docs/benchmarks-starter-apps.md](docs/benchmarks-starter-apps.md), and their harness is in [`bench/`](bench).

@@ -1,11 +1,12 @@
 name: docs
-# Builds docs/ with VitePress. Pull requests only build it; the site on GitHub Pages is
-# published when a release is published, from that release's tag, so it always describes a
-# version people can install. Run it by hand (Actions > docs > Run workflow, on main) to
-# publish a docs-only correction between releases.
+# Builds docs/ with VitePress. Pull requests only build it. The site on GitHub Pages is
+# published by the release workflow (release.yml calls this) or when a maintainer publishes
+# a release, so it always describes a version people can install. Run it by hand (Actions >
+# docs > Run workflow, on main) to publish a docs-only correction between releases.
 # Needs Settings > Pages > Source set to "GitHub Actions", and the github-pages environment
 # must allow main and v* tags.
 on:
+  workflow_call:
   release:
     types: [published]
   pull_request:
