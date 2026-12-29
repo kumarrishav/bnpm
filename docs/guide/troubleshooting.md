@@ -24,9 +24,10 @@ Its install script was probably skipped. Look for `Ignored build scripts` in the
 The bundler may refuse files outside the project. Install without it:
 
 ```sh
-rm -rf node_modules
 bnpm install --no-global-store
 ```
+
+On bnpm 0.3.3 and earlier, run `rm -rf node_modules` first, or the switch has no effect.
 
 ## "GLIBC_2.38 not found" on Linux
 

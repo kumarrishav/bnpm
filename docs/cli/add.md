@@ -18,7 +18,14 @@ bnpm add my-lib@github:owner/repo#v1.0.0
 bnpm add my-lib@file:../my-lib
 ```
 
-In a workspace, read [how to add to a member](/guide/workspaces#add-a-dependency-to-a-member) first.
+In a workspace, choose members with `--filter`, or run the command in a member's folder. bnpm edits that member's `package.json` and keeps one lockfile at the root:
+
+```sh
+bnpm --filter web add zod
+bnpm --filter web remove zod
+```
+
+See [add a dependency to a member](/guide/workspaces#add-a-dependency-to-a-member).
 
 ## bnpm remove
 

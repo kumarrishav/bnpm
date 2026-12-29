@@ -26,7 +26,10 @@ curl -fsSL "$url" -o "$tmp/bnpm.tar.gz"
 tar -xzf "$tmp/bnpm.tar.gz" -C "$tmp"
 mv "$tmp/bnpm" "$dest/bnpm"
 chmod +x "$dest/bnpm"
-echo "Installed $("$dest/bnpm" --version) to $dest/bnpm"
+# bnpx: shorthand for `bnpm dlx`, like bunx and pnpx
+printf '#!/bin/sh\nexec "$(dirname "$0")/bnpm" dlx "$@"\n' > "$dest/bnpx"
+chmod +x "$dest/bnpx"
+echo "Installed $("$dest/bnpm" --version) to $dest/bnpm (and bnpx)"
 case ":$PATH:" in
   *":$dest:"*) ;;
   *) echo "Add it to your PATH:  export PATH=\"$dest:\$PATH\"" ;;

@@ -60,14 +60,27 @@ Quote selectors that contain `*` or `!`, so your shell leaves them alone.
 
 ## Add a dependency to a member
 
-Edit the member's `package.json`, then install from the root:
+Select the member with `--filter`, from anywhere in the workspace:
 
 ```sh
-bnpm install
+bnpm --filter web add zod
+bnpm --filter web remove zod
+bnpm --filter "./apps/*" update
 ```
 
-::: warning Don't use `--filter` with `add` or `remove`
-In bnpm 0.3.3, `bnpm --filter web add zod` ignores the filter and changes the root `package.json`. Running `bnpm add` inside a member's folder updates the right file, but also creates a second `bnpm-lock.json` there.
+Or run the command in the member's folder:
+
+```sh
+cd apps/web
+bnpm add zod
+```
+
+Either way bnpm edits the member's `package.json` and installs from the root, so the workspace keeps one `bnpm-lock.json`. `-r` selects every member. A filter that matches no member is an error and changes nothing.
+
+`update` in a member without package names updates that member's dependencies only.
+
+::: warning bnpm 0.3.3 and earlier
+`--filter` was ignored by `add` and `remove`, which changed the root `package.json`, and `bnpm add` in a member's folder created a second `bnpm-lock.json` there. Edit the member's `package.json` and run `bnpm install` at the root on those versions.
 :::
 
 ## Catalogs

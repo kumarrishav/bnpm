@@ -12,7 +12,7 @@ bnpm is experimental. Try it on projects where a bug would not hurt you.
 curl -fsSL https://raw.githubusercontent.com/kumarrishav/bnpm/main/install.sh | sh
 ```
 
-The script puts `bnpm` in `~/.bnpm/bin`. Add that folder to your `PATH`:
+The script puts `bnpm` and `bnpx` (short for `bnpm dlx`) in `~/.bnpm/bin`. Add that folder to your `PATH`:
 
 ```sh
 export PATH="$HOME/.bnpm/bin:$PATH"
