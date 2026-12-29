@@ -43,6 +43,9 @@ jobs:
             [ -s notes.md ] || { echo "CHANGELOG.md has no section for $ver" >&2; exit 1; }
             printf '\nInstall: `curl -fsSL https://raw.githubusercontent.com/kumarrishav/bnpm/main/install.sh | sh`\n' >> notes.md
             gh release create "v$ver" --draft --target "$GITHUB_SHA" --title "bnpm $ver" --notes-file notes.md
+          else
+            # a re-run after a fix: the tag must be created on the commit being built now
+            gh release edit "v$ver" --target "$GITHUB_SHA"
           fi
           echo "build=true" >> "$GITHUB_OUTPUT"
   build:

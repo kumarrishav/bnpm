@@ -106,7 +106,7 @@ A release is a merged version-bump pull request; GitHub Actions does the rest.
 
 If a build fails, the release stays a draft and nothing changes for users. Fix the cause in
 a pull request, merge it, then run the workflow by hand: Actions > release > Run workflow on
-`main`. It reuses the draft and replaces its files.
+`main`. It reuses the draft, points it at the current commit and replaces its files.
 
 The docs site only changes with a release. To publish a docs-only correction in between,
 run Actions > docs > Run workflow on `main`.
