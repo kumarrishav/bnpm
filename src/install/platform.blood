@@ -89,3 +89,14 @@ priv fn meta_path(cfg: Config, name: str) -> str { "${cfg.store}/meta/${reg_dir(
 
 /// Cache file for one exact version's document: kept apart from the package's full packument.
 priv fn pinned_path(cfg: Config, name: str, ver: str) -> str { "${cfg.store}/meta/${reg_dir(cfg, name)}/${escape_name(name)}@$ver.bnm" }
+
+/// The metadata cache's full packument for `name` and when it was fetched (ms, the clock of
+/// `bnpm.sys.Native.now_ms`), when it has one: what install would reuse for the next 5 minutes.
+/// Version-only and `latest`-only documents don't count: they lack the version list and tags.
+pub fn cached_full(cfg: Config, name: str) -> Option<(i64, bnpm.meta.Packument)> needs { std.sys.Fs, bnpm.sys.Native } {
+    let mp = meta_path(cfg, name)
+    let bytes = try { std.sys.Fs.read(mp)? } catch { std.sys.IoError { .. } => return .None }
+    let (ts, p) = try { bnpm.meta.decode_cache(move bytes, "$mp.blob")? } catch { bnpm.meta.BadMeta { .. } => return .None }
+    if p.lite || p.pinned { return .None }
+    .Some((ts, p))
+}

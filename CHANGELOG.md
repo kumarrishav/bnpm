@@ -5,6 +5,13 @@ a minor or patch release may contain breaking changes, which are listed under **
 
 ## Unreleased
 
+### Performance
+
+- `bnpm outdated` is about 2.4 times faster (Next.js app: 465 → 194 ms with a recent install,
+  490 → 278 ms with an empty cache). It reuses packuments install cached in the last 5 minutes,
+  revalidates older ones with their ETag, and asks for the registry's few-KB `/latest` document
+  instead of a multi-MB packument for exact pins and for ranges that `latest` satisfies.
+
 ## 0.3.4 — 2026-12-29
 
 ### Security
