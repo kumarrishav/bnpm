@@ -52,7 +52,7 @@ registry. Tokens are never sent over plain HTTP to another host.
 | `BNPM_LOW_MEMORY` | `0` | `1`: very large packages unpack one at a time (about 20% less peak memory on Next.js, about 5% slower) |
 | `BNPM_TRACE` | | With `-v`, print a per-request resolution timeline |
 
-Network tuning knobs (`BNPM_NETWORK_CONNECTIONS`, `BNPM_STREAMS_PER_CONNECTION`,
+Network tuning knobs (`BNPM_PIN_RACE`, `BNPM_NETWORK_CONNECTIONS`, `BNPM_STREAMS_PER_CONNECTION`,
 `BNPM_TARBALL_WINDOW`, `BNPM_PINNED_DOCS`, `BNPM_PARALLEL_LATEST`, `BNPM_META_ENCODING`)
 exist for experiments. Their defaults are the measured best.
 
