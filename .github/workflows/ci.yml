@@ -1,5 +1,14 @@
 name: ci
-on: [push, pull_request]
+# Pull requests, and main after each merge. (Not every branch push: a push to a pull
+# request's branch would run everything twice.)
+on:
+  pull_request:
+  push:
+    branches: [main]
+# a newer push to the same pull request cancels the older run
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
 permissions:
   contents: read
 env:
