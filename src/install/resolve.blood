@@ -116,7 +116,12 @@ priv fn process_want(mut e: Engine, w0: Want) needs { std.sys.Fs, bnpm.sys.Nativ
         // origin in ~130 ms), so they keep the packument, unless their parent was itself
         // pinned: then they belong to the same release train (next -> @next/swc-*) and their
         // packuments are large too.
-        if e.cfg.pinned_docs && !e.exact.contains(w.name) && is_exact_version(w.spec) && (!w.optional || parent_pinned(e, w.parent)) && pin_worthy(e, w) { e.exact.insert(w.name.clone(), w.spec.trim().clone()) }
+        if e.cfg.pinned_docs && !e.exact.contains(w.name) && is_exact_version(w.spec) && (!w.optional || parent_pinned(e, w.parent)) && pin_worthy(e, w) {
+            e.exact.insert(w.name.clone(), w.spec.trim().clone())
+            // the project's own exact pins race the package document (see fetch_meta); pins
+            // deep in the tree don't, so a cold install doesn't download documents twice
+            if w.parent.is_empty() || w.parent.starts_with(IMPORTER) { let _ = e.race_names.insert(w.name.clone()) }
+        }
         let list = e.waiting.remove(w.name) ?? []
         list.push(w.clone())
         e.waiting.insert(w.name.clone(), move list)
@@ -276,6 +281,7 @@ priv fn resolve_peers(mut e: Engine) -> bool {
 /// With `until_tarball`, returns as soon as the first tarball has been requested, so the
 /// caller can start the extraction workers.
 priv fn resolve(mut e: Engine, until_tarball: bool) needs { std.tasks.Tasks, std.sys.Fs, bnpm.sys.Native } {
+    let stalls: u64 = 0
     loop {
         if until_tarball && e.tar_submitted > 0 { return }
         while drain(mut e, 0) == 1 {}
@@ -299,8 +305,25 @@ priv fn resolve(mut e: Engine, until_tarball: bool) needs { std.tasks.Tasks, std
             continue
         }
         let tw = bnpm.sys.Native.now_ms()
-        let _ = drain(mut e, 20)
+        let dr = drain(mut e, 20)
         e.stats.wait_ms += bnpm.sys.Native.now_ms() - tw
+        // 2: no metadata request is in flight. If packages still wait for metadata, nothing
+        // would ever answer them: ask again for what they wait for (a request that was
+        // dropped), and give up with an error rather than spin if that keeps happening.
+        if dr == 2 && e.work.is_empty() && e.meta_jobs.is_empty() && !e.waiting.is_empty() {
+            stalls += 1
+            let names: Vec<str> = []
+            for n in e.waiting.keys_view() { names.push(n.clone()) }
+            if stalls > 3 {
+                e.errors.push("resolution stalled waiting for metadata of ${std.text.join(names, ", ")}")
+                break
+            }
+            for n in names {
+                let _ = e.full_pending.remove(n)
+                let _ = e.need_full.insert(n.clone())
+                fetch_meta(mut e, n)
+            }
+        }
     }
 }
 

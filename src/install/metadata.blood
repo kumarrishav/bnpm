@@ -111,7 +111,7 @@ priv fn fetch_meta(mut e: Engine, name: str) needs { bnpm.sys.Native } {
         let _ = e.req_lite.insert(id)
         let _ = e.req_pinned.insert(id)
         e.stats.pinned_requests += 1
-        if e.cfg.pin_race && !e.full_pending.contains(name) {
+        if e.cfg.pin_race && e.race_names.contains(name) && !e.full_pending.contains(name) {
             let fid = submit(mut e, packument_url(e.cfg, name), 0)
             e.req_meta.insert(fid, name.clone())
             let _ = e.req_race.insert(fid)
@@ -283,7 +283,9 @@ priv fn on_meta(mut e: Engine, id: u64, status: i64, move body: Vec<u8>, etag: s
         let _ = e.full_pending.remove(name)
         // lost the race: the version document already resolved this name, so the (possibly
         // huge) packument is not parsed; a later need for other versions fetches it again
-        if e.pack_index.contains(name) {
+        // ... unless someone now waits for the full document (they need versions the version
+        // document does not have, and their request waited for this one)
+        if e.pack_index.contains(name) && e.waiting.get_view(name).is_none() {
             e.stats.race_lost += 1
             return
         }

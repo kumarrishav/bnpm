@@ -225,6 +225,8 @@ priv struct Engine {
     /// Full-packument requests racing an exact-version document: whichever arrives first is
     /// used, and a late full packument is dropped unparsed. Resolution never waits for them.
     req_race: Set<u64> = []
+    /// Names whose exact-version request races the package document: direct dependencies.
+    race_names: Set<str> = []
     /// name -> the exact version first asked for. Packages that depend on each other by exact
     /// version (monorepo families like @typescript-eslint/*) then need a few-KB version
     /// document instead of a multi-MB packument, on resolution's critical path.
