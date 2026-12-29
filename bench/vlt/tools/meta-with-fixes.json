@@ -1,0 +1,46 @@
+{
+ "title": "vltpkg/benchmarks with bnpm (fixes applied to bnpm only)",
+ "runDate": "2026-12-29",
+ "machine": "AWS EC2 m7i-flex.large (2 vCPU, 8 GB, x86-64, Ubuntu 24.04)",
+ "disclosure": "this run was set up by bnpm's author, and bnpm is one of the tools it measures. The suite is vlt's own (vltpkg/benchmarks at 23314b3) with bnpm added the way upm is; every result file is in bench/vlt/results.",
+ "versions": {
+  "npm": "12.2.3",
+  "vlt": "1.10.1",
+  "yarn": "1.22.22",
+  "berry": "4.19.0",
+  "zpm": "6.0.0-rc.25",
+  "pnpm": "12.31.0",
+  "bun": "1.5.0",
+  "deno": "2.9.10",
+  "aube": "2.14.0",
+  "upm": "1.5.1",
+  "bnpm": "0.3.1 @ 54244c3 (mixed, see caveats)"
+ },
+ "caveats": [
+  "This view is not a single run. Every tool except bnpm is the main run unchanged. bnpm is the main run (c44f8b4) except: all 13 Babylon.js scenarios from machine m9 and node_modules on the other six fixtures from machine m10, both at 54244c3 (workspace and hidden-lockfile fixes), on the same machine type and tool versions. m9 and m10 re-ran bun, aube, pnpm, deno and upm next to bnpm as calibration; see README.md.",
+  "Total time is the measurement. Per-package time and relative-to-npm are derived from it.",
+  "Hardware differs from benchmarks.vlt.io: 2-vCPU x86-64 EC2 machines here, 4-core arm64 GitHub runners there. Every tool ran on identical machines, so rankings compare; absolute times do not match the site.",
+  "vlt ran against registry.npmjs.org like every other tool. Its published numbers use vlt's own registry, which needs vlt's token.",
+  "In the cache scenario bnpm can reuse a resolution it cached for the same package.json within five minutes (its default behaviour, so it was left on).",
+  "Babylon.js scenarios were split across machines m2, m3 and helpers m11-m13, all on the same image, commits and tool versions; each scenario's result comes from one machine.",
+  "zpm is the then-current canary (6.0.0-rc.25); vlt's workflow pins 6.0.0-rc.20."
+ ],
+ "method": "Each tool is configured to behave as much like its peers as possible, but standardisation has limits: tools differ in what they install by default, and in which security checks and validations they run. So the suite counts the packages each tool actually installed, after installation, and both figures are published: total install time, and time per package. Every timed command runs with install scripts disabled. hyperfine runs 2 warmups and 5 timed runs per tool (1 and 3 on Large and Babylon.js); between runs the suite's clean-helpers.sh resets the cache, lockfiles and node_modules to the scenario's starting state.",
+ "environment": [
+  "Machine: AWS EC2 `m7i-flex.large`, region us-east-2",
+  "VM: `Linux (Ubuntu 24.04)`, kernel 7.0",
+  "Architecture: `x86_64`",
+  "Processor (CPU): `2 vCPU`",
+  "Memory (RAM): `8 GB`",
+  "Storage: `60 GB gp3`",
+  "Node.js `v26.15.1`, hyperfine `1.19.0`"
+ ],
+ "sources": [
+  "Raw results: bench/vlt/results/<fixture>/<scenario>/benchmarks.json and package-count.json",
+  "Suite: https://github.com/vltpkg/benchmarks at 23314b3c28e5b9509a59b5b3542dfb77279dd60f",
+  "Patch adding bnpm to the suite: bench/vlt/add-bnpm.pl",
+  "Machine setup and run scripts: bench/vlt/aws/",
+  "Methodology: https://github.com/vltpkg/benchmarks/blob/main/docs/METHODOLOGY.md",
+  "Site format reproduced from: https://benchmarks.vlt.io/package-managers/average.md"
+ ]
+}
