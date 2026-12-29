@@ -145,6 +145,7 @@ static struct {
     int tar_sealed;        // the resolver will submit no more tarballs
     char user_agent[64];
     int http1;
+    int ca_path;           // Linux: verify with /etc/ssl/certs' hashed links (see ca_dir_usable)
 } G = { .mu = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER };
 
 // Captures the ETag of metadata responses so the cache can revalidate with If-None-Match.
@@ -450,11 +451,41 @@ static int ensure_started(void) {
     return rc;
 }
 
+#ifndef __APPLE__
+// Whether TLS should look certificates up in /etc/ssl/certs by hash instead of loading the
+// whole bundle file: on AWS (Ubuntu 24.04, OpenSSL 3.0) this measured about 15 ms faster per
+// add and 90 ms per clean install. Only when the folder really has OpenSSL's hash links
+// (Debian, Ubuntu, Alpine; not Fedora's /etc/pki layout), and never when the user points
+// OpenSSL elsewhere (SSL_CERT_FILE / SSL_CERT_DIR) or sets BNPM_CA=bundle.
+static int ca_dir_usable(void) {
+    const char *e = getenv("BNPM_CA");
+    if (e && !strcmp(e, "bundle")) return 0;
+    if (getenv("SSL_CERT_FILE") || getenv("SSL_CERT_DIR")) return 0;
+    DIR *d = opendir("/etc/ssl/certs");
+    if (!d) return 0;
+    int found = 0;
+    struct dirent *de;
+    while (!found && (de = readdir(d))) {
+        const char *n = de->d_name;
+        size_t l = strlen(n);
+        if (l < 10 || n[8] != '.') continue;
+        int hex = 1;
+        for (int i = 0; i < 8; i++) if (!isxdigit((unsigned char)n[i])) hex = 0;
+        if (hex && isdigit((unsigned char)n[9])) found = 1;
+    }
+    closedir(d);
+    return found;
+}
+#endif
+
 static int engine_start(void) {
     int32_t max_conns = G.max_conns;
     if (!G.configured) return -5;
     if (load_curl() != 0) return -4;
     if (curl_global_init(CURL_GLOBAL_DEFAULT) != 0) return -1;
+#ifndef __APPLE__
+    G.ca_path = ca_dir_usable();
+#endif
     G.multi = curl_multi_init();
     G.share = curl_share_init();
     curl_share_setopt(G.share, CURLSHOPT_SHARE, CURL_LOCK_DATA_DNS);
@@ -566,6 +597,10 @@ static int32_t submit_job(uint64_t id, const uint8_t *url, size_t url_len, uint3
     curl_easy_setopt(e, CURLOPT_PROTOCOLS_STR, "https,http"); // URL checked above
     curl_easy_setopt(e, CURLOPT_SSL_VERIFYPEER, 1L);
     curl_easy_setopt(e, CURLOPT_SSL_VERIFYHOST, 2L);
+    if (G.ca_path) {
+        curl_easy_setopt(e, CURLOPT_CAINFO, (char *)NULL);
+        curl_easy_setopt(e, CURLOPT_CAPATH, "/etc/ssl/certs");
+    }
     curl_easy_setopt(e, CURLOPT_CONNECTTIMEOUT_MS, 10000L);
     curl_easy_setopt(e, CURLOPT_LOW_SPEED_LIMIT, 1L);
     curl_easy_setopt(e, CURLOPT_LOW_SPEED_TIME, 10L);
