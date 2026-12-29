@@ -50,11 +50,11 @@ static int cpath(char *dst, const uint8_t *p, size_t n) {
 
 // ---------------------------------------------------------------- libcurl binding
 //
-// On Linux, distribution libcurl drags in ~30 shared libraries (LDAP, Kerberos, SSH, GnuTLS,
-// ...). Loading them costs several milliseconds at every process start, so libcurl is opened
-// with dlopen the first time the network is actually needed; repeat and warm installs never
-// load it. macOS links it directly (it lives in the shared cache and costs nothing).
-#ifdef __linux__
+// libcurl drags in many shared libraries (Linux: LDAP, Kerberos, SSH, GnuTLS, ...; macOS: the
+// Security, Kerberos and LDAP frameworks). Loading them costs milliseconds at every process
+// start (macOS: about 3.5 ms, an empty program linked with and without -lcurl), so libcurl is
+// opened with dlopen the first time the network is actually needed; `run`, `exec`, `ls`,
+// `why` and repeat installs never load it.
 #include <dlfcn.h>
 #define CURL_FNS(X) X(curl_global_init) X(curl_multi_init) X(curl_share_init) X(curl_share_setopt) \
     X(curl_multi_setopt) X(curl_multi_add_handle) X(curl_multi_perform) X(curl_multi_info_read) \
@@ -65,8 +65,12 @@ static int cpath(char *dst, const uint8_t *p, size_t n) {
 CURL_FNS(DECL)
 #undef DECL
 static int load_curl(void) {
+#ifdef __APPLE__
+    void *h = dlopen("/usr/lib/libcurl.4.dylib", RTLD_NOW | RTLD_LOCAL);
+#else
     void *h = dlopen("libcurl.so.4", RTLD_NOW | RTLD_LOCAL);
     if (!h) h = dlopen("libcurl.so", RTLD_NOW | RTLD_LOCAL);
+#endif
     if (!h) return -1;
 #define LOAD(f) if (!(p_##f = (__typeof__(f) *)dlsym(h, #f))) return -1;
     CURL_FNS(LOAD)
@@ -91,9 +95,6 @@ static int load_curl(void) {
 #define curl_slist_append (*p_curl_slist_append)
 #define curl_multi_wakeup (*p_curl_multi_wakeup)
 #define curl_slist_free_all (*p_curl_slist_free_all)
-#else
-static int load_curl(void) { return 0; }
-#endif
 
 // ---------------------------------------------------------------- HTTP engine
 
