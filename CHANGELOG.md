@@ -5,6 +5,14 @@ a minor or patch release may contain breaking changes, which are listed under **
 
 ## Unreleased
 
+### Performance
+
+- Linux: TLS certificates are looked up by hash in `/etc/ssl/certs` instead of loading the
+  whole CA bundle, when that folder has OpenSSL's hash links (Debian, Ubuntu, Alpine). On AWS
+  (Ubuntu 24.04) this saved about 15 ms per `add` and 90 ms per clean install.
+  `SSL_CERT_FILE` / `SSL_CERT_DIR` are still honoured, and `BNPM_CA=bundle` restores the
+  bundle.
+
 ## 0.3.4 — 2026-12-29
 
 ### Security
