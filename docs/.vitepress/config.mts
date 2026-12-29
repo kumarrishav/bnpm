@@ -52,7 +52,8 @@ export default defineConfig({
         { text: 'Configuration', link: '/configuration' },
         { text: 'Security model', link: '/security' },
         { text: 'Architecture', link: '/architecture' },
-        { text: 'Benchmarks', link: '/benchmarks' }
+        { text: 'Benchmarks', link: '/benchmarks' },
+        { text: 'Older benchmarks (0.3.1)', link: '/benchmarks-starter-apps' }
       ] }
     ],
     outline: [2, 3],

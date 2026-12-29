@@ -1,0 +1,14 @@
+{
+  "pnpm": {
+    "count": 2
+  },
+  "bun": {
+    "count": 1
+  },
+  "aube": {
+    "count": 2
+  },
+  "bnpm": {
+    "count": 1
+  }
+}

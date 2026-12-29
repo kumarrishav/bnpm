@@ -25,12 +25,13 @@ Done in 18ms
 ```
 
 - **Fast warm installs.** With `--global-store` (opt-in, like pnpm's global virtual store),
-  a warm install is a few thousand symlinks: 10–30 ms on our benchmark projects. The default
+  a warm install is a few thousand symlinks: under 50 ms on six of our seven
+  benchmark projects. The default
   layout hard-links every file into the project, which every bundler can read; that is
   close to Bun's default mode.
-- **Competitive cold installs.** Cold installs are close to Bun, the fastest other tool:
-  bnpm leads clearly on Next.js and Vue, and most other differences are within run-to-run
-  noise. See [benchmarks](docs/benchmarks.md).
+- **Competitive cold installs.** First installs are close to Bun, the fastest other tool. On vlt's
+  suite bnpm led on Next.js and Babylon.js, Vue was a tie, and Bun led on the other four. See
+  [benchmarks](docs/benchmarks.md).
 - **Secure by default.** HTTPS, with plain HTTP only to this machine or hosts you list. SHA-512 integrity is checked before anything is
   unpacked. Path-traversing tar entries are refused. Dependency lifecycle scripts run only
   for packages you trust. Registry tokens are sent only to their own registry.
@@ -91,36 +92,37 @@ layouts, minimum release age, trusted scripts) is in [docs/configuration.md](doc
 
 ## Benchmarks
 
-These were measured with bnpm 0.3.1 on AWS EC2 m7i-flex.large (2 vCPU, Ubuntu 24.04),
-using ten freshly scaffolded projects. The tools ran in turns, and each time is the median of
-3–5 rounds, in milliseconds.
+bnpm 0.3.3 on [vlt's benchmark suite](https://github.com/vltpkg/benchmarks): seven projects and
+13 install scenarios, run by bnpm's author on AWS EC2 m7i-flex.large (2 vCPU, Ubuntu 24.04).
+Average time, lower is faster:
 
-Against the other tools' default modes, bnpm's default layout was fastest in **22 of 50**
-cells and within 100 ms in 15 more. With `--global-store`, bnpm was fastest in **36 of 50**
-against every tool's fastest mode. Each cell below shows bnpm's default layout against the
-fastest other tool in any mode, with the winner in bold.
+| # | Tool | Average | Against npm |
+|---|---|---|---|
+| 1 | bnpm `--global-store` | 315 ms | 15.8× faster |
+| 2 | bnpm | 494 ms | 10.1× faster |
+| 3 | Bun | 649 ms | 7.7× faster |
+| 4 | Deno | 810 ms | 6.1× faster |
+| 5 | Aube | 910 ms | 5.5× faster |
+| 6 | pnpm | 1.10 s | 4.5× faster |
+| 7 | upm | 1.25 s | 4.0× faster |
+| 8 | vlt | 1.29 s | 3.9× faster |
+| 9 | Yarn 6 (rc) | 2.48 s | 2.0× faster |
+| 10 | npm | 4.97 s | baseline |
+| 11 | Yarn 4 | 5.76 s | 1.2× slower |
+| 12 | Yarn 1 | 11.1 s | 2.2× slower |
 
-| Project | Packages | Cold | Cold + lockfile | Warm | Warm + lockfile | No-op |
-|---|---|---|---|---|---|---|
-| Vite React | 173 | **806** vs 882 (Bun) | 317 vs **289** (Bun) | 45 vs **39** (Bun global store) | 45 vs **12** (Bun global store) | **4** vs 6 (Bun) |
-| Next.js 15 | 331 | **1,920** vs 2,771 (Bun) | **1,630** vs 2,948 (Bun) | 131 vs **117** (Bun global store) | 131 vs **74** (Bun global store) | **5** vs 6 (Aube) |
-| NestJS | 636 | 1,998 vs **1,498** (Bun) | 1,338 vs **1,088** (Bun) | 220 vs **71** (Bun global store) | 210 vs **37** (Bun global store) | **5** vs 12 (Bun) |
-| Astro | 188 | 895 vs **760** (Bun) | 700 vs **571** (Bun) | 76 vs **29** (Bun global store) | 75 vs **20** (Bun global store) | **4** vs 6 (Bun global store) |
-| SvelteKit | 52 | 1,054 vs **972** (Bun global store) | 879 vs **828** (Bun) | **623** vs 626 (Bun) | 626 vs **611** (Bun) | **3** vs 8 (Aube) |
-| Angular | 503 | 1,861 vs **1,729** (Bun) | 1,295 vs **1,094** (Bun) | 246 vs **155** (Bun global store) | 235 vs **117** (Aube) | **6** vs 11 (Bun) |
-| Vue | 336 | **1,079** vs 1,174 (Bun) | 819 vs **680** (Bun) | 79 vs **46** (Bun global store) | 79 vs **18** (Bun global store) | **5** vs 8 (Bun) |
-| React Router | 185 | 833 vs **785** (Bun) | 447 vs **365** (Bun) | 50 vs **34** (Bun global store) | 49 vs **14** (Bun global store) | **4** vs 7 (Bun) |
-| Docusaurus | 1176 | 4,342 vs **2,966** (Bun) | 2,937 vs **1,849** (Bun) | 279 vs **144** (Bun global store) | 287 vs **78** (Bun global store) | **8** vs 17 (pnpm global store) |
-| Expo | 444 | 2,173 vs **2,126** (Bun) | 1,807 vs **1,698** (Bun) | 308 vs **124** (Bun global store) | 211 vs **100** (Bun global store) | **5** vs 6 (Aube) |
+- `--global-store` is opt-in, because some bundlers don't work with it.
+- One very large project, Babylon.js, weighs heavily. Without it, the averages are 159 ms with
+  `--global-store`, 202 ms by default and 221 ms for Bun.
+- Bun is still faster at adding packages, and at first installs on four of the seven projects.
 
-The full tables, with CPU, memory and disk use and the method, are in
-[docs/benchmarks.md](docs/benchmarks.md). The interactive report is
-[bench/report.html](bench/report.html), and the harness is in [`bench/`](bench) if you want
-to reproduce the numbers.
+[docs/benchmarks.md](docs/benchmarks.md) has every project and scenario, and
+[bench/vlt/run2](bench/vlt/run2) has the raw results. The older 0.3.1 results on ten starter apps are in
+[docs/benchmarks-starter-apps.md](docs/benchmarks-starter-apps.md), and their harness is in [`bench/`](bench).
 
 ## How it works
 
-bnpm is about 5,400 lines of Blood (plus 300 lines of tests) and a 1,300-line C layer that binds the operating system:
+bnpm is about 6,100 lines of Blood (plus 400 lines of tests) and a 1,500-line C layer that binds the operating system:
 libcurl (HTTP/2 and TLS), libdeflate and zlib, SHA-512, and file-system calls.
 
 1. **Resolution.** The resolver runs on the main thread and only ever waits for metadata.
