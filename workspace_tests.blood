@@ -1,0 +1,86 @@
+namespace bnpm
+
+/// A workspace with members apps/web (depends on ms) and apps/api, plus tools/solo (a project
+/// the workspace does not list), under a fresh temp folder; "" when it cannot be made.
+priv fn make_workspace(base: str) -> str needs { std.sys.Fs } {
+    try { workspace_at(base)? } catch { std.sys.IoError { .. } => "" }
+}
+
+priv fn workspace_at(base: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let root = std.sys.Fs.resolve(base)?
+    std.sys.Fs.make_dir_all("$root/tools/solo")?
+    std.sys.Fs.write_atomic("$root/tools/solo/package.json", "{\"name\":\"solo\"}")?
+    std.sys.Fs.make_dir_all("$root/apps/web")?
+    std.sys.Fs.make_dir_all("$root/apps/api")?
+    std.sys.Fs.write_atomic("$root/package.json", "{\"name\":\"mono\",\"private\":true,\"workspaces\":[\"apps/*\"]}")?
+    std.sys.Fs.write_atomic("$root/apps/web/package.json", "{\"name\":\"web\",\"version\":\"1.0.0\",\"dependencies\":{\"ms\":\"^2\"}}")?
+    std.sys.Fs.write_atomic("$root/apps/api/package.json", "{\"name\":\"api\",\"version\":\"1.0.0\"}")?
+    root
+}
+
+priv fn route(o: Opts) -> Result<Opts, str> needs { std.sys.Fs, bnpm.sys.Native } {
+    try { Result.Ok(workspace_route(o)?) } catch { CliError { what } => Result.Err(what) }
+}
+
+test "--filter add targets the selected member and runs at the root" {
+    provide { std.sys.Host, bnpm.sys.Native } {
+        let t = std.r#test.TempDir.with_prefix("bnpm")?
+        let root = make_workspace(t.path())
+        let r = route(Opts { cmd: "add", adds: ["nanoid"], recursive: true, filters: ["web"], dir: root.clone() })
+        assert r is .Ok(_)
+        if r is .Ok(o) {
+            assert o.dir == root
+            assert o.targets == ["apps/web"]
+            assert !o.recursive
+        }
+        std.r#test.TempDir.close(move t)?
+    }
+}
+
+test "a filter that matches no member fails instead of editing the root" {
+    provide { std.sys.Host, bnpm.sys.Native } {
+        let t = std.r#test.TempDir.with_prefix("bnpm")?
+        let root = make_workspace(t.path())
+        let r = route(Opts { cmd: "add", adds: ["picocolors"], recursive: true, filters: ["nope"], dir: root.clone() })
+        assert r is .Err(_)
+        assert !(read_text("$root/package.json") ?? "dependencies").contains("dependencies")
+        std.r#test.TempDir.close(move t)?
+    }
+}
+
+test "add inside a member folder runs at the workspace root" {
+    provide { std.sys.Host, bnpm.sys.Native } {
+        let t = std.r#test.TempDir.with_prefix("bnpm")?
+        let root = make_workspace(t.path())
+        let r = route(Opts { cmd: "add", adds: ["nanoid"], dir: "$root/apps/web" })
+        assert r is .Ok(_)
+        if r is .Ok(o) {
+            assert o.dir == root
+            assert o.targets == ["apps/web"]
+        }
+        // install in a member installs the workspace, editing nothing
+        let i = route(Opts { cmd: "install", dir: "$root/apps/api" })
+        if i is .Ok(o) {
+            assert o.dir == root
+            assert o.targets.is_empty()
+        }
+        // a folder the workspace does not list stays a project of its own
+        let s = route(Opts { cmd: "add", adds: ["ms"], dir: "$root/tools/solo" })
+        assert s is .Ok(_)
+        if s is .Ok(o) {
+            assert o.dir == "$root/tools/solo"
+            assert o.targets.is_empty()
+        }
+        std.r#test.TempDir.close(move t)?
+    }
+}
+
+test "the global store is recorded as its own layout" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bnpm")?
+        assert requested_layout(t.path(), Opts { global_store: true }) == "global"
+        assert requested_layout(t.path(), Opts { local_store: true }) == "isolated"
+        assert requested_layout(t.path(), Opts { global_store: true, linker: "hoisted" }) == "hoisted"
+        std.r#test.TempDir.close(move t)?
+    }
+}

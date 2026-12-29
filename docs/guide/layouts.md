@@ -52,9 +52,11 @@ node-linker=hoisted
 
 ## Switch layouts
 
-Delete `node_modules` before you turn the global store on or off. Otherwise bnpm 0.3.3 reports "Already up to date" and keeps the old layout.
+Install again with the new setting. bnpm records the layout it was asked for and relinks when it changes, whether the setting comes from a flag, `.npmrc`, `BNPM_GLOBAL_STORE` or `pnpm-workspace.yaml`:
 
 ```sh
-rm -rf node_modules
-bnpm install --global-store
+bnpm install --global-store      # into the global store
+bnpm install --no-global-store   # back to the project-local layout
 ```
+
+In bnpm 0.3.3 and earlier, turning the global store on or off did nothing while `node_modules` existed. Delete `node_modules` first on those versions.
