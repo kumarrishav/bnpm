@@ -15,7 +15,7 @@ hero:
       link: /commands
 features:
   - title: Fast when the cache is warm
-    details: With --global-store, most starter apps install in 12 to 50 ms. When nothing has changed, bnpm install returns in a few milliseconds.
+    details: With --global-store, six of seven test projects installed in under 50 ms. When nothing has changed, bnpm install returns in a few milliseconds.
     link: /benchmarks
     linkText: See the numbers
   - title: Careful with what it downloads
@@ -44,4 +44,4 @@ This works on macOS (Apple Silicon) and Linux (x86-64 and arm64). See [Getting s
 
 <BenchBars />
 
-These are sums of median times from bnpm 0.3.1, with each tool in its fastest mode. For bnpm that is `--global-store`, which is opt-in. In default mode, Bun is ahead on many of these tests. The [benchmarks page](/benchmarks) has every project, mode and caveat.
+This is bnpm 0.3.3 on [vlt's benchmark suite](https://github.com/vltpkg/benchmarks), run by bnpm's author. `--global-store` is opt-in. One very large project weighs heavily in both charts: on first installs, Bun is faster on four of the seven projects. The [benchmarks page](/benchmarks) has every project and scenario.
