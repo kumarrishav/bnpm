@@ -341,7 +341,7 @@ pub fn script_env(dir: str, event: str, command: str) -> str needs { std.sys.Fs,
         let n = bnpm.sys.Native.readlink("/proc/self/exe", mut buf)
         if n > 0 { exe = std.text.from_utf8_slice(buf[0..n.to_u64()]) ?? exe }
     }
-    let ua = "bnpm/0.3.2 npm/? node/? ${bnpm.install.host_os()} ${bnpm.install.host_cpu()} workspaces/false"
+    let ua = "bnpm/0.3.3 npm/? node/? ${bnpm.install.host_os()} ${bnpm.install.host_cpu()} workspaces/false"
     // npm's bundled node-gyp for native addons (`node-gyp rebuild`), behind the scripts' own bins
     let gyp_dir = node_gyp_bin()
     let gyp = if gyp_dir.is_empty() { "" } else { " npm_config_node_gyp=${shq(bundled_node_gyp())} PATH=\"$${PATH}:\"${shq(gyp_dir)}" }
@@ -1147,7 +1147,7 @@ priv fn dispatch(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, 
     if c == "store" { return cmd_store(o)? }
     if c == "cache" { return cmd_cache(o)? }
     if c == "version" {
-        std.sys.Stdio.write_out("bnpm 0.3.2 (blood)\n") ?? ()
+        std.sys.Stdio.write_out("bnpm 0.3.3 (blood)\n") ?? ()
         return 0
     }
     if c == "help" {
