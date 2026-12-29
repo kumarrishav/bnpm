@@ -1,0 +1,16 @@
+{
+  "pnpm": {
+    "count": 1787
+  },
+  "bun": {
+    "count": 1688
+  },
+  "aube": {
+    "count": 1624,
+    "minCount": 1622,
+    "maxCount": 1630
+  },
+  "bnpm": {
+    "count": 1627
+  }
+}

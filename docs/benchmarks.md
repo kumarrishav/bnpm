@@ -37,6 +37,25 @@ Times are in milliseconds and are medians. In each summary cell the fastest tool
 > limitation. bnpm 0.3.0 used the global store by default, which is why its report showed
 > faster warm times.
 
+## On vlt's benchmark suite
+
+The same tools plus Deno, vlt, upm and three Yarns, on vlt's own suite
+([vltpkg/benchmarks](https://github.com/vltpkg/benchmarks), the data behind
+[benchmarks.vlt.io](https://benchmarks.vlt.io)): seven fixtures including the Babylon.js
+monorepo, 13 scenarios, vlt's settings, on 2-vCPU x86 EC2 machines. Full pages, raw data and
+method in [bench/vlt/](../bench/vlt/README.md).
+
+- **As measured** (bnpm c44f8b4): bnpm failed every Babylon.js scenario (workspace bugs), so by
+  the site's rules it is unranked. On the six fixtures it completed it averages 274 ms, second
+  to Bun's 230 ms, ahead of Aube, Deno and pnpm.
+- **With the two fixes the run found** (workspace globs and semver linking; a hidden lockfile in
+  node_modules, 54244c3): bnpm has the best average, 0.578 s against Bun's 0.650 s (0.59 s after
+  correcting for the re-run machines being 5.5% faster), and the best average on all seven
+  fixtures. Fastest in 33 of 91 cells, Bun in 43.
+- **Still behind:** adding a package (about 2x Bun), no-op installs in workspaces (the
+  up-to-date shortcut is skipped when there are workspace links) and warm installs with a
+  lockfile, where Aube's default global store only creates symlinks.
+
 ## Why bnpm is fast
 
 **Compared with pnpm and npm,** most of the difference is the runtime and the pipeline.
