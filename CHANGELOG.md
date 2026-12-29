@@ -5,6 +5,14 @@ a minor or patch release may contain breaking changes, which are listed under **
 
 ## Unreleased
 
+### Fixed
+
+- `bnpm pack` and `bnpm publish` left out `bundleDependencies`. Bundled dependencies and what
+  they depend on are now packed under `node_modules/`, as npm packs them
+  ([#24](https://github.com/kumarrishav/bnpm/issues/24)).
+- A trusted package with a `binding.gyp` and no `install` or `preinstall` script was not built.
+  It now gets npm's implicit `node-gyp rebuild` ([#38](https://github.com/kumarrishav/bnpm/issues/38)).
+
 ## 0.3.4 — 2026-12-29
 
 ### Security

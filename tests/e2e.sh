@@ -46,6 +46,13 @@ echo '{"name":"esc","dependencies":{"../../escaped":"npm:ms@2.1.3"}}' > package.
 if "$bin" install >/dev/null 2>&1; then fail "expected an error"; fi
 [ ! -e "$work/esc/escaped" ] && [ ! -L "$work/esc/escaped" ] || fail "a link was created outside the project"; ok
 
+step "pack includes bundleDependencies and their dependencies"
+mkdir -p "$work/bundle"; cd "$work/bundle"
+echo '{"name":"bundle","version":"1.0.0","dependencies":{"debug":"4.3.4"},"bundleDependencies":["debug"]}' > package.json
+"$bin" install >/dev/null; "$bin" pack >/dev/null
+tar -tzf bundle-1.0.0.tgz > "$work/bundle.list"
+has "$work/bundle.list" 'package/node_modules/debug/package.json'; has "$work/bundle.list" 'package/node_modules/ms/package.json'; ok
+
 # --- a workspace ------------------------------------------------------------------------
 w="$work/ws"; mkdir -p "$w/apps/web" "$w/apps/api"; cd "$w"
 echo '{"name":"ws","private":true,"workspaces":["apps/*"]}' > package.json

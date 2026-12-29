@@ -132,6 +132,93 @@ pub fn select(root: str, pj: [u8]) -> Vec<str> needs { std.sys.Fs } fails { Pack
     out
 }
 
+/// `bundleDependencies` / `bundledDependencies`: the names listed, or every dependency for
+/// `true`.
+priv fn bundled_names(pj: [u8]) -> Vec<str> fails { PackError } {
+    let out: Vec<str> = []
+    try {
+        let c = std.json.Cursor.new(pj)
+        let all_deps: Vec<str> = []
+        if c.opt_field("dependencies")? is .Some(d) {
+            if d.kind()? == .Object {
+                let it = d
+                while it.next_field()? is .Some(f) { all_deps.push(std.json.key_str(f.key_raw)?) }
+            }
+        }
+        for key in ["bundleDependencies", "bundledDependencies"] {
+            let .Some(b) = c.opt_field(key)? else { continue }
+            let k = b.kind()?
+            if k == .Bool && b.as_bool()? {
+                for n in all_deps { if !out.contains(n) { out.push(n.clone()) } }
+            } else if k == .Array {
+                let it = b
+                while it.next_elem()? is .Some(x) {
+                    if x.kind()? == .Str {
+                        let n = x.as_str()?
+                        if !out.contains(n) { out.push(n) }
+                    }
+                }
+            }
+        }
+    } catch {
+        std.json.Bad { .. } => fail PackError { what: "package.json is not valid JSON" }
+    }
+    out
+}
+
+/// The installed folder of `name` as seen from package folder `from` (its own node_modules,
+/// then the node_modules it sits in), with symlinks resolved; "" when it is not installed.
+priv fn installed_dir(name: str, from: str) -> str needs { std.sys.Fs, bnpm.sys.Native } {
+    let cands: Vec<str> = ["$from/node_modules/$name"]
+    let nm = from.rfind("/node_modules/") ?? from.len()
+    if nm < from.len() { cands.push("${from[0..nm]}/node_modules/$name") }
+    for c in cands {
+        if bnpm.sys.Native.kind("$c/package.json") != 0 {
+            return try { std.sys.Fs.resolve(c)? } catch { std.sys.IoError { .. } => c.clone() }
+        }
+    }
+    ""
+}
+
+/// The files of bundled dependencies and everything they depend on, as (path in the package,
+/// file on disk), placed flat under `node_modules/` the way npm ships them. Optional
+/// dependencies that are not installed are left out; a missing required one is an error.
+priv fn bundled_files(root: str, pj: [u8]) -> Vec<(str, str)> needs { std.sys.Fs, bnpm.sys.Native } fails { PackError } {
+    let out: Vec<(str, str)> = []
+    let todo: Vec<(str, str, bool)> = []
+    for n in bundled_names(pj)? { todo.push((n.clone(), root.clone(), false)) }
+    let placed: Set<str> = []
+    let i: u64 = 0
+    while i < todo.len() {
+        let (name, from, optional) = todo[i].clone()
+        i += 1
+        if placed.contains(name) { continue }
+        let dir = installed_dir(name, from)
+        if dir.is_empty() {
+            if optional { continue }
+            fail PackError { what: "bundled dependency $name is not installed (run bnpm install first)" }
+        }
+        let _ = placed.insert(name.clone())
+        let files: Vec<str> = []
+        walk(dir, "", mut files)
+        files.sort()
+        for f in files { out.push(("node_modules/$name/$f", "$dir/$f")) }
+        let text = try { std.sys.Fs.read("$dir/package.json")? } catch { std.sys.IoError { .. } => fail PackError { what: "cannot read $dir/package.json" } }
+        try {
+            let c = std.json.Cursor.new(text)
+            for (key, opt) in [("dependencies", false), ("optionalDependencies", true)] {
+                let .Some(d) = c.opt_field(key)? else { continue }
+                if d.kind()? != .Object { continue }
+                let it = d
+                while it.next_field()? is .Some(f) { todo.push((std.json.key_str(f.key_raw)?, dir.clone(), opt)) }
+            }
+        } catch {
+            std.json.Bad { .. } => fail PackError { what: "$dir/package.json is not valid JSON" }
+        }
+    }
+    out
+}
+
 /// Builds the tarball in memory.
 pub fn pack(root: str) -> Packed needs { std.sys.Fs, bnpm.sys.Native } fails { PackError } {
     let pj = try { std.sys.Fs.read("$root/package.json")? } catch { std.sys.IoError { .. } => fail PackError { what: "no package.json in $root" } }
@@ -142,14 +229,20 @@ pub fn pack(root: str) -> Packed needs { std.sys.Fs, bnpm.sys.Native } fails { P
         std.json.Bad { .. } => fail PackError { what: "package.json is not valid JSON" }
     }
     if name.is_empty() || version.is_empty() { fail PackError { what: "package.json needs a name and a version to pack" } }
-    let files = select(root, pj)?
+    // the package's own files, then bundled dependencies: (path in the package, file on disk)
+    let entries: Vec<(str, str)> = []
+    for rel in select(root, pj)? { entries.push((rel.clone(), "$root/$rel")) }
+    for b in bundled_files(root, pj)? { entries.push(b.clone()) }
+    let files: Vec<str> = []
+    for en in entries { files.push(en.0.clone()) }
     let w = tar.Writer.new()
     let tarb: Vec<u8> = []
     let unpacked: u64 = 0
     try {
-        for rel in files {
-            let data = try { std.sys.Fs.read("$root/$rel")? } catch { std.sys.IoError { .. } => fail PackError { what: "cannot read $rel" } }
-            let mode: u32 = if bnpm.sys.Native.is_exec_raw("$root/$rel") == 1 { 493 } else { 420 }
+        for en in entries {
+            let (rel, src) = en.clone()
+            let data = try { std.sys.Fs.read(src)? } catch { std.sys.IoError { .. } => fail PackError { what: "cannot read $rel" } }
+            let mode: u32 = if bnpm.sys.Native.is_exec_raw(src) == 1 { 493 } else { 420 }
             let h = tar.Header { path: "package/$rel", size: data.len(), mode, mtime: MTIME }
             w.write_entry(h, data, mut tarb)?
             unpacked += data.len()
