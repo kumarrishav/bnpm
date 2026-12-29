@@ -1,0 +1,21 @@
+namespace bnpm.lock
+
+priv fn opt_info(text: str) -> bool {
+    try { read(text)?.graph.opt_info } catch { LockError { .. } => false }
+}
+
+test "lockfiles are written as version 1" {
+    let out = write(bnpm.install.Graph {}, [])
+    assert out.contains("\"lockfileVersion\": 1,")
+}
+
+test "optional flags are recomputed only when the lockfile records optionalNames" {
+    // 0.3.0: optional package, no optionalNames -> keep the stored flags
+    assert !opt_info(r#"{"lockfileVersion": 1, "packages": {"a@1.0.0": {"name": "a", "version": "1.0.0", "dependencies": {"f": "f@2.0.0"}}, "f@2.0.0": {"name": "f", "version": "2.0.0", "optional": true}}}"#)
+    // with optionalNames
+    assert opt_info(r#"{"lockfileVersion": 1, "packages": {"a@1.0.0": {"name": "a", "version": "1.0.0", "dependencies": {"f": "f@2.0.0"}, "optionalNames": ["f"]}, "f@2.0.0": {"name": "f", "version": "2.0.0", "optional": true}}}"#)
+    // nothing optional: nothing to lose
+    assert opt_info(r#"{"lockfileVersion": 1, "packages": {"a@1.0.0": {"name": "a", "version": "1.0.0"}}}"#)
+    // written by 0.3.1 to 0.3.3
+    assert opt_info(r#"{"lockfileVersion": 2, "packages": {"f@2.0.0": {"name": "f", "version": "2.0.0", "optional": true}}}"#)
+}
