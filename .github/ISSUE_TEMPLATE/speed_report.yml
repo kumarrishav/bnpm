@@ -1,0 +1,38 @@
+name: Speed report
+description: bnpm is slower than another package manager on your project
+labels: [performance]
+body:
+  - type: textarea
+    id: project
+    attributes:
+      label: Project
+      description: A public repository or the package.json (and lockfile, if any) you measured.
+    validations:
+      required: true
+  - type: dropdown
+    id: scenario
+    attributes:
+      label: Scenario
+      options:
+        - Cold (no cache, no lockfile, no node_modules)
+        - Cold with lockfile
+        - Warm cache, no node_modules
+        - Everything present (no-op install)
+        - add / remove / update
+        - Other (describe below)
+    validations:
+      required: true
+  - type: textarea
+    id: timings
+    attributes:
+      label: Timings
+      description: Medians over several runs for bnpm and the tool you compared with, and how you ran them (bench/bench.mjs, hyperfine, ...).
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Machine and network
+      placeholder: 2 vCPU cloud VM, Linux x64, bnpm 0.3.3
+    validations:
+      required: true

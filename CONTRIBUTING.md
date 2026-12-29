@@ -1,12 +1,88 @@
-# Contributing
+# Contributing to bnpm
 
-1. Install [Blood](https://github.com/anomalyco/blood). On Linux you also need `clang`,
-   `libcurl4-openssl-dev`, `libssl-dev` and `zlib1g-dev`.
-2. Run `blood check` and `blood test` after each change. Before opening a pull request,
-   build with `blood build bnpm.main -o bnpm`.
-3. Changes that affect speed need numbers. Run `bench/bench.mjs` before and after on the
-   same machine, interleaved, and include the medians.
-4. Changes that touch extraction, the network layer, tokens or scripts need a test in
-   `security_tests.blood` or `store_tests.blood`.
+Thanks for helping. bnpm aims to be the fastest npm-compatible package manager without
+giving up correctness or security, so every change is judged on all three.
 
-Report security issues privately (see [docs/security.md](docs/security.md)).
+bnpm is pre-release. Breaking changes (CLI flags, lockfile contents, store layout) are
+allowed until 1.0.0, but each one goes in [CHANGELOG.md](CHANGELOG.md) under
+**Breaking**. Format versions such as `lockfileVersion` change only in a deliberate,
+maintainer-approved bump.
+
+## Setup
+
+1. Install [Blood](https://github.com/anomalyco/blood) at the version CI uses (see
+   `.github/workflows/ci.yml`, currently 0.0.26) and put `~/.blood/bin` on your `PATH`.
+2. On Linux, also install `clang`, `lld`, `libcurl4-openssl-dev`, `libssl-dev` and
+   `zlib1g-dev`. macOS needs only the Xcode command-line tools.
+3. Fetch Blood dependencies and build:
+
+   ```sh
+   blood pkg fetch
+   blood build bnpm.main -o bnpm
+   ./bnpm --version
+   ```
+
+## Before you open a pull request
+
+```sh
+blood check          # type and effect checks
+blood test           # unit tests
+blood lint           # no new warnings (CI compares against .github/lint-baseline.txt)
+tests/e2e.sh ./bnpm  # end-to-end installs against the public registry
+```
+
+Then:
+
+- Keep one topic per pull request and describe what changed and how you checked it.
+- Add or update a test. A bug fix comes with a test that fails without it.
+- Update the docs site (`docs/`) and `CHANGELOG.md` (under **Unreleased**) when behaviour
+  a user can see changes.
+
+## Rules the project holds to
+
+- **No package-name special cases.** Behaviour never depends on a package being called
+  `next`, `esbuild` or anything else. If a package needs different handling, find the
+  general rule, or put the behaviour behind a flag or setting that applies to any package.
+- **Speed claims need numbers.** A change meant to make bnpm faster, or one that touches the
+  install pipeline, needs before/after medians from `bench/bench.mjs` (see
+  [bench/README.md](bench/README.md)), run interleaved on the same machine. Laptop and
+  home-network runs are noisy: differences under about 10% need a quiet cloud machine.
+- **Security-sensitive code needs a test.** Changes to extraction, integrity checks, the
+  network layer, tokens or lifecycle scripts need a test under `src/store/` (see
+  `security_tests.blood`) or next to the code they change. Read
+  [docs/security.md](docs/security.md) first.
+- **Policy lives in Blood.** `native/bnpm.c` only binds operating-system facilities
+  (libcurl, hashing, inflate, file and process calls). Decisions such as what to download,
+  what to trust and where to write belong in Blood.
+- **Errors are not dropped silently.** Use `?` or report the failure. Cleanup that may fail
+  harmlessly (removing a temp folder) goes through `best_effort`, which says so.
+
+## Where things live
+
+See [docs/architecture.md](docs/architecture.md) for the install pipeline. In short:
+
+| Path | What it holds |
+|---|---|
+| `src/main.blood` | Entry point and command dispatch |
+| `src/cli/` | Argument parsing and help text |
+| `src/commands/` | One file per group of commands (install, run, publish, info, store) |
+| `src/install/` | Resolver, fetch pipeline and extraction workers |
+| `src/registry/` | Packument parsing, version picking, metadata cache, `.npmrc` |
+| `src/store/` | Integrity checks, extraction into the content-addressed store, global store |
+| `src/link/` | `node_modules` layouts (isolated, project-local, hoisted) |
+| `src/lockfile/` | `bnpm-lock.json` |
+| `src/manifest/`, `src/semver/`, `src/pack/` | `package.json` edits, semver ranges, `bnpm pack` |
+| `native/` | The C layer and vendored libdeflate |
+| `tests/` | End-to-end script and test fixtures |
+| `perf/` | Opt-in micro-benchmarks (`BNPM_PERF_*` variables) |
+| `bench/` | Benchmark harness and published results |
+| `docs/` | The documentation site (VitePress) |
+
+Unit tests sit next to the code as `*_tests.blood` files in the same namespace.
+
+## Reporting bugs and security issues
+
+- Bugs and speed reports: open an issue using one of the templates.
+- Security vulnerabilities: report privately, see [SECURITY.md](SECURITY.md).
+
+Everyone taking part follows the [code of conduct](CODE_OF_CONDUCT.md).

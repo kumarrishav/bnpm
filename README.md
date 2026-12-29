@@ -160,7 +160,9 @@ Known gaps:
 - Lifecycle scripts get the common `npm_*` variables, not npm's full `npm_config_*`
   environment.
 
-Issues and pull requests are welcome.
+Issues and pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md), and report
+security problems privately as described in [SECURITY.md](SECURITY.md). Changes are listed
+in [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
