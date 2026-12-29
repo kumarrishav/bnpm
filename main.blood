@@ -471,10 +471,7 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
     let from_hidden = false
     if lock_text.is_empty() && !o.update && !o.frozen {
         if read_text("$root/node_modules/.bnpm/.state") is .Some(h) {
-            let matches = try {
-                let hl = bnpm.lock.read(h)?
-                hl.specs == specs
-            } catch { bnpm.lock.LockError { .. } => false }
+            let matches = try { bnpm.lock.read_specs(h)? == specs } catch { bnpm.lock.LockError { .. } => false }
             if matches {
                 lock_text = h
                 from_hidden = true
@@ -483,7 +480,8 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
     }
     // Resolution memo: with no lockfile, reuse the resolution of these exact inputs when it is
     // as fresh as cached metadata may be (5 minutes) - the same answer a resolution would give.
-    let memo_path = "${store_root()}/memo/${memo_key(root, specs, project, include_dev)}"
+    // (the key reads every member again, so it is only computed when there is no lockfile)
+    let memo_path = if lock_text.is_empty() { "${store_root()}/memo/${memo_key(root, specs, project, include_dev)}" } else { "" }
     let from_memo = false
     // (A minimum release age changes which versions are allowed, so it never uses the memo.)
     if lock_text.is_empty() && !o.update && !o.frozen && min_release_age_ms(root, o) == 0 && (std.sys.Env.var("BNPM_RESOLUTION_MEMO") ?? "1") != "0" {
@@ -496,10 +494,11 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
             }
         }
     }
-    let lockfile = if lock_text.is_empty() { bnpm.lock.Lockfile {} } else {
-        try { bnpm.lock.read(lock_text)? } catch { bnpm.lock.LockError { what } => fail CliError { what } }
+    // the graph is parsed only when an install actually happens (below the up-to-date check)
+    let lock_specs: Vec<str> = if lock_text.is_empty() { [] } else {
+        try { bnpm.lock.read_specs(lock_text)? } catch { bnpm.lock.LockError { what } => fail CliError { what } }
     }
-    let fresh = !lock_text.is_empty() && lockfile.specs == specs && !o.update
+    let fresh = !lock_text.is_empty() && lock_specs == specs && !o.update
     if o.frozen && !fresh {
         fail CliError { what: "bnpm-lock.json is missing or out of date with package.json (--frozen-lockfile)" }
     }
@@ -600,14 +599,21 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
     // Fast path: node_modules already matches this exact lockfile.
     let state_path = "$root/node_modules/.bnpm/.state"
     let same_layout = (read_text("$root/node_modules/.bnpm/.layout") ?? "isolated") == requested_layout(root, o)
-    if fresh && !from_memo && same_layout && (read_text(state_path) ?? "") == lock_text && locals.is_empty() && member_locals.is_empty() {
+    // local and workspace links are symlinks, so with the same lockfile and the same links in
+    // place there is nothing to do here either (a monorepo used to reinstall every time)
+    let links_path = "$root/node_modules/.bnpm/.links"
+    let links = links_record(root, locals, member_locals)
+    let links_ok = links.is_empty() || ((read_text(links_path) ?? "") == links && links_intact(links))
+    if fresh && !from_memo && same_layout && (read_text(state_path) ?? "") == lock_text && links_ok {
         if from_hidden {
             let _ = try { std.sys.Fs.write_atomic(lock_path, lock_text)? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot write bnpm-lock.json" } }
         }
         if !o.quiet { std.sys.Stdio.write_out("Already up to date (${now() - t0}ms)\n") ?? () }
         return 0
     }
-    let lock_graph = if fresh || !lock_text.is_empty() { lockfile.graph } else { bnpm.install.Graph {} }
+    let lock_graph = if lock_text.is_empty() { bnpm.install.Graph {} } else {
+        try { bnpm.lock.read(lock_text)?.graph } catch { bnpm.lock.LockError { what } => fail CliError { what } }
+    }
     let t_resolve = now()
     let (g, stats, warnings) = try {
         bnpm.install.run(cfg, wants, opt_wants, member_wants, move lock_graph)?
@@ -630,7 +636,8 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
     let new_lock = bnpm.lock.write(g, specs)
     if !from_memo && !fresh && bumped.is_empty() && min_release_age_ms(root, o) == 0 {
         let _ = try { std.sys.Fs.make_dir_all("${store_root()}/memo")? } catch { std.sys.IoError { .. } => () }
-        let _ = try { std.sys.Fs.write_atomic(memo_path, "${now()}\n$new_lock")? } catch { std.sys.IoError { .. } => () }
+        let mp = if memo_path.is_empty() { "${store_root()}/memo/${memo_key(root, specs, project, include_dev)}" } else { memo_path.clone() }
+        let _ = try { std.sys.Fs.write_atomic(mp, "${now()}\n$new_lock")? } catch { std.sys.IoError { .. } => () }
     }
     // --frozen-lockfile / ci never rewrite the lockfile (it already matched package.json)
     if new_lock != disk_lock && !o.frozen {
@@ -667,6 +674,7 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
         link_locals("$root/$path", [d.clone()])?
     }
     let _ = bnpm.sys.Native.write_file("$root/node_modules/.bnpm/.layout", if hoisted { "hoisted" } else { "isolated" }, 420)
+    let _ = bnpm.sys.Native.write_file(links_path, links, 420)
     apply_patches(root, cfg.store, g, ls.dirs, project)?
     let t_linked = now()
     let scripts = run_scripts(root, g, ls.dirs, project, o)?
@@ -700,9 +708,9 @@ priv fn up_to_date(o: Opts) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Std
     if state != lock_text { return false }
     let pj_text = read_text("$root/package.json") ?? return false
     let project = try { bnpm.lock.read_project(pj_text)? } catch { bnpm.lock.LockError { .. } => return false }
-    let lockfile = try { bnpm.lock.read(lock_text)? } catch { bnpm.lock.LockError { .. } => return false }
+    let lock_specs = try { bnpm.lock.read_specs(lock_text)? } catch { bnpm.lock.LockError { .. } => return false }
     let ms = members(root, project)
-    if lockfile.specs != workspace_specs(project, ms, !o.prod) { return false }
+    if lock_specs != workspace_specs(project, ms, !o.prod) { return false }
     // a different node_modules layout was asked for than the one on disk
     let layout = read_text("$root/node_modules/.bnpm/.layout") ?? "isolated"
     if layout != requested_layout(root, o) { return false }
@@ -730,4 +738,29 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
             }
         }
     }
+}
+
+/// The local and workspace links an install makes, one "link<TAB>target" line each, sorted:
+/// recorded in node_modules/.bnpm/.links so the up-to-date check can see they are unchanged.
+priv fn links_record(root: str, locals: Vec<bnpm.meta.Dep>, member_locals: Vec<(str, bnpm.meta.Dep)>) -> str {
+    let lines: Vec<str> = []
+    for d in locals { lines.push("$root/node_modules/${d.name}\t${local_target(root, d.spec)}") }
+    for ml in member_locals {
+        let (path, d) = ml
+        lines.push("$root/$path/node_modules/${d.name}\t${local_target("$root/$path", d.spec)}")
+    }
+    lines.sort()
+    std.text.join(lines, "\n")
+}
+
+/// Whether every recorded link is still a symlink to its recorded target.
+priv fn links_intact(record: str) -> bool needs { bnpm.sys.Native } {
+    for line in record.split("\n") {
+        let tab = line.find("\t") ?? return false
+        let buf: Vec<u8> = Vec.filled(4096, 0u8)
+        let n = bnpm.sys.Native.readlink(line[0..tab], mut buf)
+        if n <= 0 { return false }
+        if !std.slice.eq(buf[0..n.to_u64()], std.bytes.of_str(line[tab + 1..])) { return false }
+    }
+    true
 }

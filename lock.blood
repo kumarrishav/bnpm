@@ -241,6 +241,25 @@ pub struct Lockfile {
     pub graph: bnpm.install.Graph = bnpm.install.Graph {}
 }
 
+/// Only the lockfile's "specs" (the package.json ranges it was resolved from), without
+/// parsing the graph: enough for the up-to-date check, which on a large monorepo lockfile is
+/// most of the cost of a no-op install. "specs" is written first, so this stops early.
+pub fn read_specs(text: str) -> Vec<str> fails { LockError } {
+    try {
+        let out: Vec<str> = []
+        let it = std.json.Cursor.new(text)
+        while it.next_field()? is .Some(f) {
+            if f.key_eq("specs") {
+                str_list(f.value, mut out)?
+                return out
+            }
+        }
+        out
+    } catch {
+        std.json.Bad { .. } => fail LockError { what: "bnpm-lock.json is not valid JSON" }
+    }
+}
+
 pub fn read(text: str) -> Lockfile fails { LockError } {
     try {
         let lf = Lockfile {}

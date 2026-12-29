@@ -174,10 +174,13 @@ priv fn members(root: str, p: bnpm.lock.Project) -> Vec<Member> needs { std.sys.
     }
     let dirs: Vec<str> = []
     let negs: Vec<Vec<str>> = []
+    // package.json and pnpm-workspace.yaml often list the same patterns: walk each once
+    let walked: Set<str> = []
+    let listings: Map<str, Vec<str>> = []
     for pat in pats {
-        if pat.is_empty() { continue }
+        if pat.is_empty() || !walked.insert(pat.clone()) { continue }
         if pat.starts_with("!") { negs.push(glob_segments(pat[1..].clone())); continue }
-        glob_dirs(root, "", glob_segments(pat.clone()), 0, mut dirs, 0)
+        glob_dirs(root, "", glob_segments(pat.clone()), 0, mut dirs, 0, mut listings)
     }
     let out: Vec<Member> = []
     let seen: Set<str> = []
@@ -249,9 +252,33 @@ priv fn glob_match_at(segs: Vec<str>, i: u64, parts: Vec<str>, j: u64) -> bool {
     j < parts.len() && seg_match(segs[i], parts[j]) && glob_match_at(segs, i + 1, parts, j + 1)
 }
 
+/// `subdirs`, read once per directory per glob (`**/*` visits every directory twice).
+priv fn listed(dir: str, mut seen: Map<str, Vec<str>>) -> Vec<str> needs { bnpm.sys.Native } {
+    if seen.lookup(dir) is .Some(v) { return v.clone() }
+    let v = subdirs(dir)
+    seen.insert(dir.clone(), v.clone())
+    v
+}
+
+/// Subdirectory names of `dir` (no dot-folders, no node_modules); empty when it can't be read.
+priv fn subdirs(dir: str) -> Vec<str> needs { bnpm.sys.Native } {
+    let cap: u64 = 16384
+    while true {
+        let buf: Vec<u8> = Vec.filled(cap, 0u8)
+        let n = bnpm.sys.Native.subdirs(dir, mut buf)
+        if n <= 0 { return [] }
+        if n.to_u64() > cap { cap = n.to_u64(); continue }
+        let text = std.text.from_utf8_slice(buf[0..n.to_u64()]) ?? return []
+        let out: Vec<str> = []
+        for l in text.split("\n") { if !l.is_empty() { out.push(l.clone()) } }
+        return out
+    }
+    []
+}
+
 /// Directories under `root` matching a workspace pattern, as npm and pnpm expand them: `*` and
 /// `?` within a segment, `**` across any depth; node_modules and dot-folders are never entered.
-priv fn glob_dirs(root: str, base: str, segs: Vec<str>, i: u64, mut out: Vec<str>, depth: u64) needs { std.sys.Fs } {
+priv fn glob_dirs(root: str, base: str, segs: Vec<str>, i: u64, mut out: Vec<str>, depth: u64, mut seen: Map<str, Vec<str>>) needs { bnpm.sys.Native } {
     if i == segs.len() {
         out.push(base.clone())
         return
@@ -259,23 +286,19 @@ priv fn glob_dirs(root: str, base: str, segs: Vec<str>, i: u64, mut out: Vec<str
     let seg = segs[i].clone()
     let here = if base.is_empty() { root.clone() } else { "$root/$base" }
     if seg == "**" {
-        glob_dirs(root, base, segs, i + 1, mut out, depth)
+        glob_dirs(root, base, segs, i + 1, mut out, depth, mut seen)
         if depth >= 16 { return }
-        let ents = try { std.sys.Fs.list(here)? } catch { std.sys.IoError { .. } => [] }
-        for e in ents {
-            if e.kind is .Dir && !e.name.starts_with(".") && e.name != "node_modules" {
-                glob_dirs(root, if base.is_empty() { e.name.clone() } else { "$base/${e.name}" }, segs, i, mut out, depth + 1)
-            }
+        for name in listed(here, mut seen) {
+            glob_dirs(root, if base.is_empty() { name.clone() } else { "$base/$name" }, segs, i, mut out, depth + 1, mut seen)
         }
     } else if seg.contains("*") || seg.contains("?") {
-        let ents = try { std.sys.Fs.list(here)? } catch { std.sys.IoError { .. } => [] }
-        for e in ents {
-            if e.kind is .Dir && !e.name.starts_with(".") && e.name != "node_modules" && seg_match(seg, e.name) {
-                glob_dirs(root, if base.is_empty() { e.name.clone() } else { "$base/${e.name}" }, segs, i + 1, mut out, depth + 1)
+        for name in listed(here, mut seen) {
+            if seg_match(seg, name) {
+                glob_dirs(root, if base.is_empty() { name.clone() } else { "$base/$name" }, segs, i + 1, mut out, depth + 1, mut seen)
             }
         }
     } else {
-        glob_dirs(root, if base.is_empty() { seg.clone() } else { "$base/$seg" }, segs, i + 1, mut out, depth + 1)
+        glob_dirs(root, if base.is_empty() { seg.clone() } else { "$base/$seg" }, segs, i + 1, mut out, depth + 1, mut seen)
     }
 }
 

@@ -24,6 +24,7 @@ pub shareable extern service Native {
     fn run(cwd: [u8], cmd: [u8], path_prefix: [u8]) -> i32 = "bn_run";
     fn unlink(path: [u8]) -> i32 = "bn_unlink";
     fn readlink(path: [u8], mut out: [u8]) -> i64 = "bn_readlink";
+    fn subdirs(path: [u8], mut out: [u8]) -> i64 = "bn_subdirs";
     fn write_tree(base: [u8], blob: [u8], index: [u64]) -> i64 = "bn_write_tree";
     fn read_at(path: [u8], off: u64, mut out: [u8]) -> i64 = "bn_read_at";
     fn arch(mut out: [u8]) -> i32 = "bn_arch";

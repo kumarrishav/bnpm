@@ -11,6 +11,7 @@
 #define CURL_DISABLE_TYPECHECK
 #include <ctype.h>
 #include <curl/curl.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -1071,6 +1072,33 @@ int32_t bn_unlink(const uint8_t *path, size_t pn) {
 }
 
 // Reads a symlink's target into out; returns the length, or -errno.
+// Names of the subdirectories of path, one per line, skipping dot-entries and node_modules (for
+// workspace globs over large source trees). Returns the bytes needed: when that exceeds cap,
+// nothing usable was written and the caller retries with a bigger buffer; -errno on error.
+int64_t bn_subdirs(const uint8_t *path, size_t pn, uint8_t *out, size_t cap) {
+    char p[PATH_MAX];
+    if (cpath(p, path, pn)) return -EINVAL;
+    DIR *d = opendir(p);
+    if (!d) return -errno;
+    size_t n = 0;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (e->d_name[0] == '.' || strcmp(e->d_name, "node_modules") == 0) continue;
+        int dir = e->d_type == DT_DIR;
+        if (e->d_type == DT_UNKNOWN) {
+            char c[PATH_MAX];
+            struct stat st;
+            if (snprintf(c, sizeof c, "%s/%s", p, e->d_name) < (int)sizeof c && lstat(c, &st) == 0) dir = S_ISDIR(st.st_mode);
+        }
+        if (!dir) continue;
+        size_t l = strlen(e->d_name);
+        if (n + l + 1 <= cap) { memcpy(out + n, e->d_name, l); out[n + l] = '\n'; }
+        n += l + 1;
+    }
+    closedir(d);
+    return (int64_t)n;
+}
+
 int64_t bn_readlink(const uint8_t *path, size_t pn, uint8_t *out, size_t on) {
     char p[PATH_MAX];
     if (cpath(p, path, pn)) return -EINVAL;
