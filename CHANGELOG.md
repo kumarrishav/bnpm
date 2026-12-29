@@ -5,6 +5,11 @@ a minor or patch release may contain breaking changes, which are listed under **
 
 ## Unreleased
 
+### Added
+
+- `BNPM_NET_TRACE=1` prints the phases of every HTTP request (DNS, TCP, TLS, first byte,
+  total), its size and URL, and how long loading libcurl took, for diagnosing slow installs.
+
 ## 0.3.4 — 2026-12-29
 
 ### Security
