@@ -197,7 +197,7 @@ priv fn cmd_dlx(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
         let pj = "{\n  \"name\": \"bnpm-dlx\",\n  \"private\": true,\n  \"dependencies\": {\n    \"$name\": \"$range\"\n  }\n}\n"
         let _ = try { std.sys.Fs.write_atomic("$dir/package.json", pj)? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot write $dir/package.json" } }
     }
-    let io = Opts { cmd: "install", dir: dir.clone(), quiet: true, prefer_offline: o.prefer_offline }
+    let io = Opts { cmd: "install", dir: dir.clone(), quiet: true, prefer_offline: o.prefer_offline, offline: o.offline }
     if !up_to_date(io) { let _ = install(io)? }
     // pick the binary: the only one, else the one named like the package
     let pkg_json = read_text("$dir/node_modules/$name/package.json") ?? fail CliError { what: "$name did not install" }

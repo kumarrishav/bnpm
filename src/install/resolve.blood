@@ -326,7 +326,7 @@ priv fn drain(mut e: Engine, timeout_ms: i32) -> i32 needs { std.sys.Fs, bnpm.sy
             on_remote_body(mut e, url, body)
         } else {
             for w in e.remote_wait.remove(url) ?? [] {
-                if !w.optional { e.errors.push("cannot download ${w.alias} from $url (status $status)") }
+                if !w.optional { e.errors.push(if status == -9 { "${w.alias}: $url is not cached, and --offline forbids the network" } else { "cannot download ${w.alias} from $url (status $status)" }) }
             }
         }
     }

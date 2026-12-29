@@ -46,6 +46,16 @@ echo '{"name":"esc","dependencies":{"../../escaped":"npm:ms@2.1.3"}}' > package.
 if "$bin" install >/dev/null 2>&1; then fail "expected an error"; fi
 [ ! -e "$work/esc/escaped" ] && [ ! -L "$work/esc/escaped" ] || fail "a link was created outside the project"; ok
 
+step "exec --, offline installs, and unsupported flags fail"
+p="$work/single"; cd "$p"
+[ "$("$bin" exec -- node -e 'console.log(1)')" = 1 ] || fail "exec -- should drop the separator"
+rm -rf node_modules; "$bin" install --offline >/dev/null; req . chalk
+mkdir -p "$work/off"; cd "$work/off"; echo '{"name":"off","dependencies":{"left-pad":"1.3.0"}}' > package.json
+if BNPM_STORE="$work/empty-store" "$bin" install --offline >/dev/null 2>&1; then fail "--offline with an empty cache should fail"; fi
+if "$bin" install --dry-run >/dev/null 2>&1; then fail "install --dry-run should be refused"; fi
+[ ! -e bnpm-lock.json ] || fail "a refused command wrote a lockfile"
+if "$bin" version patch >/dev/null 2>&1; then fail "version patch should fail until it is implemented"; fi; ok
+
 # --- a workspace ------------------------------------------------------------------------
 w="$work/ws"; mkdir -p "$w/apps/web" "$w/apps/api"; cd "$w"
 echo '{"name":"ws","private":true,"workspaces":["apps/*"]}' > package.json
