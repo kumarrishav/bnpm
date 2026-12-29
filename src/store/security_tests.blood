@@ -1,7 +1,7 @@
 namespace bnpm.store
 
 priv fn try_add(root: str, file: str, sri: str) -> str needs { std.sys.Fs, bnpm.sys.Native } {
-    let tgz = try { std.sys.Fs.read("testdata/$file")? } catch { std.sys.IoError { .. } => return "missing fixture" }
+    let tgz = try { std.sys.Fs.read("tests/fixtures/$file")? } catch { std.sys.IoError { .. } => return "missing fixture" }
     try {
         let scratch = Scratch {}
         let integ = Integrity.parse(sri)?

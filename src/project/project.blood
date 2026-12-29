@@ -1,0 +1,16 @@
+/// Finding and loading the project: its root, package.json and lockfile.
+namespace bnpm
+
+priv fn project_root(o: Opts) -> str needs { std.sys.Fs } fails { CliError } {
+    try { std.sys.Fs.resolve(o.dir)? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot resolve ${o.dir}" } }
+}
+
+priv fn load_project(root: str) -> bnpm.lock.Project needs { std.sys.Fs } fails { CliError } {
+    let text = read_text("$root/package.json") ?? fail CliError { what: "no package.json in $root (run `bnpm init`)" }
+    try { bnpm.lock.read_project(text)? } catch { bnpm.lock.LockError { what } => fail CliError { what } }
+}
+
+priv fn load_lock(root: str) -> bnpm.install.Graph needs { std.sys.Fs } fails { CliError } {
+    let text = read_text("$root/bnpm-lock.json") ?? fail CliError { what: "no bnpm-lock.json: run `bnpm install` first" }
+    try { bnpm.lock.read(text)?.graph } catch { bnpm.lock.LockError { what } => fail CliError { what } }
+}

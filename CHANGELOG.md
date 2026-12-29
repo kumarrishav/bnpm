@@ -24,6 +24,7 @@ a minor or patch release may contain breaking changes, which are listed under **
 ### Project
 
 - Contributor guide, security policy, code of conduct, issue and pull request templates.
+- Sources moved under `src/` by area; CI runs lint, end-to-end and sanitizer checks.
 
 ## 0.3.3 — 2026-12-28
 

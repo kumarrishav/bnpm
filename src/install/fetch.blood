@@ -1,0 +1,258 @@
+/// Tarball fetching and extraction workers, and `run`, the install entry point.
+namespace bnpm.install
+
+priv fn add_pack(mut e: Engine, name: str, move p: bnpm.meta.Packument) {
+    let i = e.packs.len()
+    e.packs.push(p)
+    e.pack_index.insert(name.clone(), i)
+    let ws = e.waiting.remove(name) ?? []
+    for w in move ws { e.work.push(w) }
+}
+
+priv fn request_pack(mut e: Engine, name: str) needs { std.sys.Fs, bnpm.sys.Native } {
+    if e.requested.contains(name) { return }
+    let _ = e.requested.insert(name.clone())
+    e.meta_jobs.push(MetaJob { name: name.clone(), body: [], pin_ver: e.exact.lookup(name) ?? "" })
+}
+
+priv fn attach(mut e: Engine, parent: str, alias: str, key: str) {
+    if parent.starts_with(IMPORTER) {
+        let path = parent[IMPORTER.len()..].clone()
+        for k in 0..e.g.importers.len() {
+            if e.g.importers[k].path == path {
+                for d in e.g.importers[k].deps {
+                    if d.name == alias { return }
+                }
+                e.g.importers[k].deps.push(bnpm.meta.Dep { name: alias.clone(), spec: key.clone() })
+                return
+            }
+        }
+        e.g.importers.push(Importer { path, deps: [bnpm.meta.Dep { name: alias.clone(), spec: key.clone() }] })
+        return
+    }
+    if parent.is_empty() {
+        for d in e.g.root_deps {
+            if d.name == alias { return }
+        }
+        e.g.root_deps.push(bnpm.meta.Dep { name: alias.clone(), spec: key.clone() })
+        return
+    }
+    let .Some(pi) = e.g.find(parent) else { return }
+    for d in e.g.nodes[pi].deps {
+        if d.name == alias { return }
+    }
+    e.g.nodes[pi].deps.push(bnpm.meta.Dep { name: alias.clone(), spec: key.clone() })
+}
+
+/// Unpacked size above which a tarball jumps the download queue.
+priv const BIG_TARBALL: u64 = 8_388_608
+
+priv fn want_tarball(mut e: Engine, i: u64) needs { std.sys.Fs, bnpm.sys.Native } {
+    if e.g.nodes[i].skip { return }
+    let key = e.g.nodes[i].key.clone()
+    if e.tar_wanted.contains(key) { return }
+    e.tar_wanted.insert(key.clone())
+    let integ = try { bnpm.store.Integrity.parse(e.g.nodes[i].integrity)? } catch {
+        bnpm.store.StoreError { what } => {
+            e.errors.push("$key: $what")
+            return
+        }
+    }
+    let sk = integ.key()
+    let url0 = e.g.nodes[i].tarball.clone()
+    if url0.starts_with("file:") && !bnpm.store.has(e.cfg.store, sk) {
+        let path = local_path(e.cfg, url0)
+        let body = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => { e.errors.push("$key: cannot read $path"); return } }
+        let scratch = bnpm.store.Scratch {}
+        let _ = try { bnpm.store.add_tarball(e.cfg.store, sk, integ, body, [], mut scratch)? } catch { bnpm.store.StoreError { what } => { e.errors.push("$key: $what"); return } }
+    }
+    if bnpm.store.has(e.cfg.store, sk) {
+        e.stats.reused += 1
+        return
+    }
+    let bins: Vec<str> = []
+    for b in e.g.nodes[i].bins { bins.push(b.spec.clone()) }
+    let job = Job { node: i, key: key.clone(), store_key: sk, integrity: e.g.nodes[i].integrity.clone(), optional: e.g.nodes[i].optional, attempt: 0, url: e.g.nodes[i].tarball.clone(), bins }
+    let id = e.next_id
+    e.next_id += 1
+    e.tar_submitted += 1
+    // Big packages go to the front of the download queue so their transfer overlaps all the
+    // small ones instead of finishing alone at the end.
+    let kind: u32 = if e.g.nodes[i].size >= BIG_TARBALL { 513 } else { 1 }
+    let rc = bnpm.sys.Native.net_submit_job(id, job.url, kind, encode_job(job))
+    if rc != 0 { e.errors.push("cannot request ${job.url} (rc $rc)") }
+}
+
+priv fn build_plan(e: Engine) -> Plan needs { bnpm.sys.Native } {
+    if !e.cfg.global { return Plan { g: Graph {} } }
+    for n in e.g.nodes {
+        if n.has_install_script && e.cfg.trusted.contains(n.name) && !n.skip { return Plan { g: Graph {} } }
+    }
+    let hashes = bnpm.gvs.closure_hashes(e.g)
+    let owner: Vec<bool> = []
+    let seen: Set<str> = []
+    for n in e.g.nodes { owner.push(seen.insert(n.integrity.clone())) }
+    Plan { g: e.g.clone(), hashes, owner }
+}
+
+/// One extraction worker: takes finished tarball downloads straight from the network engine,
+/// verifies and unpacks them, retries failed downloads on a fresh connection, and exits when
+/// the resolver has sealed the queue and everything has arrived.
+/// The project-local copy of a freshly unpacked package (the same files `bnpm.link` would
+/// create later, which then finds them in place).
+priv fn early_local_copy(vdir: str, store: str, key: str, store_key: str) needs { std.sys.Fs, bnpm.sys.Native } {
+    let at = if key.starts_with("@") { (key[1..].rfind("@") ?? 0) + 1 } else { key.rfind("@") ?? 0 }
+    if at == 0 { return }
+    let name = key[0..at].clone()
+    let base = "$vdir/${key_dir(key)}/node_modules"
+    let dest = "$base/$name"
+    if bnpm.sys.Native.kind(dest) != 0 { return }
+    let parent = if name.starts_with("@") { "$base/${name[0..(name.find("/") ?? 0)]}" } else { base }
+    let _ = try { std.sys.Fs.make_dir_all(parent)? } catch { std.sys.IoError { .. } => return }
+    let _ = bnpm.sys.Native.clone_tree(bnpm.store.pkg_dir(store, store_key), dest)
+}
+
+priv fn extract_worker(store: str, plan: Plan, vdir: str) -> Vec<Outcome> needs { std.sys.Fs, bnpm.sys.Native } {
+    let outs: Vec<Outcome> = []
+    let meta: Vec<u64> = [0, 0, 0, 0]
+    // Reused across packages: they only grow, so the steady state allocates nothing.
+    let body_buf: Vec<u8> = []
+    let scratch = bnpm.store.Scratch {}
+    loop {
+        let w = bnpm.sys.Native.net_wait_kind(1, 500, mut meta)
+        if w == 2 { break }
+        if w != 1 { continue }
+        let id = meta[0]
+        let status = meta[1].to_i64()
+        let payload: Vec<u8> = Vec.filled(meta[3], 0u8)
+        let _ = bnpm.sys.Native.net_payload(id, mut payload)
+        let blen = meta[2]
+        bnpm.store.ensure_len(mut body_buf, blen)
+        let _ = bnpm.sys.Native.net_take(id, mut body_buf)
+        let body = body_buf[0..blen]
+        let .Some(j) = decode_job(payload) else {
+            outs.push(Outcome { node: 0, status: 0, downloaded: 0, unpacked: 0, err: "internal: unreadable download job" })
+            continue
+        }
+        if status != 200 {
+            if (status < 0 || status >= 500 || status == 429) && j.attempt < 3 {
+                let retry = Job { attempt: j.attempt + 1, ..j.clone() }
+                // a retry id outside the resolver's range; 0x100 asks for a fresh connection
+                let nid = id | (1u64 << 62) | ((j.attempt + 1) << 54)
+                let _ = bnpm.sys.Native.net_submit_job(nid, j.url, 257, encode_job(retry))
+                continue
+            }
+            let err = if j.optional { "" } else { "cannot download ${j.key} (status $status)" }
+            outs.push(Outcome { node: j.node, status, downloaded: 0, unpacked: 0, err })
+            continue
+        }
+        let n = try {
+            let integ = bnpm.store.Integrity.parse(j.integrity)?
+            bnpm.store.add_tarball(store, j.store_key, integ, body, j.bins, mut scratch)?
+        } catch {
+            bnpm.store.StoreError { what } => {
+                outs.push(Outcome { node: j.node, status: 200, downloaded: body.len(), unpacked: 0, err: "${j.key}: $what" })
+                continue
+            }
+        }
+        if !vdir.is_empty() { early_local_copy(vdir, store, j.key, j.store_key) }
+        let err = ""
+        if !plan.hashes.is_empty() {
+            let (_, e2) = bnpm.gvs.build_one(store, plan.g, plan.hashes, j.node, plan.owner[j.node])
+            err = e2
+        }
+        outs.push(Outcome { node: j.node, status: 200, downloaded: body.len(), unpacked: n, err })
+    }
+    outs
+}
+
+/// Resolves `wants` (root deps) against the lockfile and registry, then makes sure every
+/// package is unpacked in the store.
+pub fn run(cfg: Config, wants: Vec<bnpm.meta.Dep>, wants_optional: Vec<bnpm.meta.Dep>, members: Vec<MemberWant>, move lock: Graph) -> (Graph, Stats, Vec<str>) needs { std.tasks.Tasks, std.sys.Fs, bnpm.sys.Native } fails { InstallError } {
+    let e = Engine { cfg: cfg.clone(), g: Graph {}, lock }
+    e.now_ms = bnpm.sys.Native.now_ms()
+    e.stats.tracing = cfg.trace
+    // one metadata folder per registry in use (default and .npmrc scopes)
+    let _ = try { std.sys.Fs.make_dir_all("${cfg.store}/meta/${reg_dir(cfg, "x")}")? } catch { std.sys.IoError { .. } => () }
+    for sc in cfg.npmrc.scopes {
+        let _ = try { std.sys.Fs.make_dir_all("${cfg.store}/meta/${reg_dir(cfg, "${sc.name}/x")}")? } catch { std.sys.IoError { .. } => () }
+    }
+    let _ = try { std.sys.Fs.make_dir_all("${cfg.store}/tmp")? } catch { std.sys.IoError { .. } => () }
+    let _ = try { std.sys.Fs.make_dir_all("${cfg.store}/gvs")? } catch { std.sys.IoError { .. } => () }
+    let _ = try { std.sys.Fs.make_dir_all("${cfg.store}/pkgs")? } catch { std.sys.IoError { .. } => () }
+    for d in wants {
+        let (real, spec) = split_alias(d.name, d.spec)
+        e.work.push(Want { parent: "", alias: d.name.clone(), name: real, spec, optional: false })
+    }
+    for d in wants_optional {
+        let _ = e.root_optional.insert(d.name.clone())
+        let (real, spec) = split_alias(d.name, d.spec)
+        e.work.push(Want { parent: "", alias: d.name.clone(), name: real, spec, optional: true })
+    }
+    for m in members {
+        if m.optional { let _ = e.root_optional.insert("${m.path}\t${m.dep.name}") }
+        let (real, spec) = split_alias(m.dep.name, m.dep.spec)
+        e.work.push(Want { parent: "$IMPORTER${m.path}", alias: m.dep.name.clone(), name: real, spec, optional: m.optional })
+    }
+    let store = cfg.store.clone()
+    let slots: Vec<u64> = []
+    for k in 0..std.tasks.Tasks.width() { slots.push(k) }
+    let results: Vec<Vec<Outcome>> = []
+    if cfg.lock_fresh {
+        // A fresh lockfile resolves in milliseconds without the network; resolve first so the
+        // workers can publish global-store entries as each package lands.
+        resolve(mut e, false)
+        fix_optional(mut e)
+        e.stats.resolved_at = bnpm.sys.Native.now_ms() - e.now_ms
+        bnpm.sys.Native.net_seal()
+        let plan = build_plan(e)
+        let vd = cfg.local_vdir.clone()
+        results = std.tasks.par_map_dynamic(slots, 1) { k => extract_worker(store, plan, vd) }
+    } else {
+        // Extraction runs on pool threads from the start; the resolver on this thread only
+        // ever waits on metadata, never on disk.
+        // Half the pool extracts (unpacking is kernel-bound and gains little past a few
+        // threads); the rest stays free for the resolver's metadata parsing.
+        let none = Plan { g: Graph {} }
+        let half: Vec<u64> = []
+        for k in 0..std.num.max(2u64, std.tasks.Tasks.width() / 2) { half.push(k) }
+        // Workers start with the first tarball request; an install with everything already in
+        // the store never starts them.
+        resolve(mut e, true)
+        if e.tar_submitted == 0 {
+            fix_optional(mut e)
+        e.stats.resolved_at = bnpm.sys.Native.now_ms() - e.now_ms
+            bnpm.sys.Native.net_seal()
+            finish_background(mut e)
+            persist_meta(e)
+        } else {
+            results = scope {
+                let vd = cfg.local_vdir.clone()
+                let t = fork { std.tasks.par_map_dynamic(half, 1) { k => extract_worker(store, none, vd) } }
+                resolve(mut e, false)
+                fix_optional(mut e)
+        e.stats.resolved_at = bnpm.sys.Native.now_ms() - e.now_ms
+                bnpm.sys.Native.net_seal()
+                finish_background(mut e)
+                persist_meta(e)
+                std.tasks.Task.join_ok(move t)
+            }
+        }
+    }
+    e.stats.done_at = bnpm.sys.Native.now_ms() - e.now_ms
+    for rs in move results {
+        for r in move rs {
+            e.stats.unpacked_bytes += r.unpacked
+            if r.downloaded > 0 {
+                e.stats.tarballs += 1
+                e.stats.tarball_bytes += r.downloaded
+            }
+            if !r.err.is_empty() { e.errors.push(r.err) }
+        }
+    }
+    if !e.errors.is_empty() {
+        let msg = std.text.join(e.errors, "\n  ")
+        fail InstallError { what: msg }
+    }
+    (e.g, e.stats, e.warnings.clone())
+}

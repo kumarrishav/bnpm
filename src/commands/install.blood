@@ -1,0 +1,462 @@
+/// install, ci, add, remove and update: manifest edits, the no-op check, resolving and
+/// linking, and the lockfile and layout records.
+namespace bnpm
+
+/// The package.json edits of add (`o.adds`) and remove (`o.removes`), applied to `text`; names
+/// added without a range go into `bumped`, to get the resolved version written back.
+priv fn edit_manifest(text: str, o: Opts, mut bumped: Vec<str>) -> str {
+    let t = text.clone()
+    for r in o.removes { t = remove_from_manifest(t, r) }
+    if !o.adds.is_empty() && o.cmd == "add" {
+        let section = if o.add_dev { "devDependencies" } else { "dependencies" }
+        for a in o.adds {
+            let (n, r) = split_add(a)
+            if r == "latest" && !bumped.contains(n) { bumped.push(n.clone()) }
+            t = add_to_manifest(t, section, n, r)
+        }
+    }
+    t
+}
+
+/// Members as `members` read them from disk, with the edited package.json of each in `edits`.
+priv fn with_edits(mut ms: Vec<Member>, edits: Vec<(str, str, str)>) fails { CliError } {
+    for e in edits {
+        for i in 0..ms.len() {
+            if ms[i].path == e.0 {
+                ms[i].project = try { bnpm.lock.read_project(e.2)? } catch { bnpm.lock.LockError { what } => fail CliError { what: "${e.0}/package.json: $what" } }
+            }
+        }
+    }
+}
+
+/// `update` in members without names updates those members' registry deps, not the whole tree.
+priv fn with_update_names(o: Opts, root: str) -> Opts needs { std.sys.Fs } {
+    if o.cmd != "update" || !o.adds.is_empty() { return o.clone() }
+    let names: Vec<str> = []
+    for t in o.targets {
+        let text = read_text("$root/$t/package.json") ?? continue
+        let p = try { bnpm.lock.read_project(text)? } catch { bnpm.lock.LockError { .. } => continue }
+        for sect in [p.deps.clone(), p.dev_deps.clone(), p.optional_deps.clone()] {
+            for d in sect {
+                if !is_local(d.spec) && !d.spec.starts_with("workspace:") && !names.contains(d.name) { names.push(d.name.clone()) }
+            }
+        }
+    }
+    if names.is_empty() { return o.clone() }
+    Opts { adds: names, ..o.clone() }
+}
+
+priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, bnpm.sys.Native } fails { CliError } {
+    let t0 = now()
+    let root = try { std.sys.Fs.resolve(o.dir)? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot resolve ${o.dir}" } }
+    let pj_path = "$root/package.json"
+    let pj_text = read_text(pj_path) ?? fail CliError { what: "no package.json in $root (run `bnpm init`)" }
+    let original_pj = pj_text.clone()
+    // names whose resolved version is written back as `^x.y.z` (add without a range, --latest)
+    let bumped: Vec<str> = []
+    // the member package.json files this command edits: (path, original, edited)
+    let edits: Vec<(str, str, str)> = []
+    if o.targets.is_empty() {
+        for r in o.removes {
+            if !manifest_has(pj_text, r) { fail CliError { what: "$r is not a dependency of this project" } }
+        }
+        pj_text = edit_manifest(pj_text, o, mut bumped)
+    } else {
+        for r in o.removes {
+            let found = false
+            for t in o.targets { if manifest_has(read_text("$root/$t/package.json") ?? "", r) { found = true } }
+            if !found { fail CliError { what: "$r is not a dependency of ${std.text.join(o.targets, ", ")}" } }
+        }
+        for t in o.targets {
+            let text = read_text("$root/$t/package.json") ?? fail CliError { what: "no package.json in $root/$t" }
+            let edited = edit_manifest(text, o, mut bumped)
+            edits.push((t.clone(), text, edited))
+        }
+    }
+    let project = try { bnpm.lock.read_project(pj_text)? } catch { bnpm.lock.LockError { what } => fail CliError { what } }
+    // `update --latest`: resolve the named (or all) direct deps at their latest version and
+    // write `^<version>` back afterwards.
+    if o.update && o.latest {
+        for sect in [project.deps.clone(), project.dev_deps.clone(), project.optional_deps.clone()] {
+            for d in sect {
+                if (o.adds.is_empty() || o.adds.contains(d.name)) && !is_local(d.spec) && !d.spec.starts_with("npm:") {
+                    bumped.push(d.name.clone())
+                }
+            }
+        }
+        if o.targets.is_empty() { for b in bumped { project = with_spec(project, b, "latest") } }
+    }
+    let include_dev = !o.prod
+    let ms = members(root, project)
+    with_edits(mut ms, edits)?
+    if o.update && o.latest && !edits.is_empty() {
+        // --latest in members: their (named) registry deps resolve at latest
+        for i in 0..ms.len() {
+            if !o.targets.contains(ms[i].path) { continue }
+            let mp = ms[i].project.clone()
+            for sect in [mp.deps.clone(), mp.dev_deps.clone(), mp.optional_deps.clone()] {
+                for d in sect {
+                    if (o.adds.is_empty() || o.adds.contains(d.name)) && !is_local(d.spec) && !d.spec.starts_with("npm:") {
+                        if !bumped.contains(d.name) { bumped.push(d.name.clone()) }
+                        mp = with_spec(mp, d.name, "latest")
+                    }
+                }
+            }
+            ms[i].project = mp
+        }
+    }
+    let specs = workspace_specs(project, ms, include_dev)
+    let lock_path = "$root/bnpm-lock.json"
+    let lock_text = read_text(lock_path) ?? ""
+    // what is on disk (lock_text may come from the resolution memo instead)
+    let disk_lock = lock_text.clone()
+    // The hidden lockfile, as npm keeps node_modules/.package-lock.json: node_modules/.bnpm/.state
+    // is the lockfile of the install that built node_modules. With bnpm-lock.json gone but
+    // node_modules still there, one that matches package.json stands in for it (and is written
+    // back), so nothing is resolved again. Never for --frozen-lockfile / ci, which need the real one.
+    let from_hidden = false
+    if lock_text.is_empty() && !o.update && !o.frozen {
+        if read_text("$root/node_modules/.bnpm/.state") is .Some(h) {
+            let matches = try { bnpm.lock.read_specs(h)? == specs } catch { bnpm.lock.LockError { .. } => false }
+            if matches {
+                lock_text = h
+                from_hidden = true
+            }
+        }
+    }
+    // Resolution memo: with no lockfile, reuse the resolution of these exact inputs when it is
+    // as fresh as cached metadata may be (5 minutes) - the same answer a resolution would give.
+    // (the key reads every member again, so it is only computed when there is no lockfile)
+    let memo_path = if lock_text.is_empty() { "${store_root()}/memo/${memo_key(root, specs, project, include_dev)}" } else { "" }
+    let from_memo = false
+    // (A minimum release age changes which versions are allowed, so it never uses the memo.)
+    if lock_text.is_empty() && !o.update && !o.frozen && min_release_age_ms(root, o) == 0 && (std.sys.Env.var("BNPM_RESOLUTION_MEMO") ?? "1") != "0" {
+        if read_text(memo_path) is .Some(m) {
+            let nl = m.find("\n") ?? 0
+            let ts = std.num.parse_i64(m[0..nl].clone()) ?? 0
+            if nl > 0 && now() - ts < 300_000 {
+                lock_text = m[nl + 1..].clone()
+                from_memo = true
+            }
+        }
+    }
+    // the graph is parsed only when an install actually happens (below the up-to-date check)
+    let lock_specs: Vec<str> = if lock_text.is_empty() { [] } else {
+        try { bnpm.lock.read_specs(lock_text)? } catch { bnpm.lock.LockError { what } => fail CliError { what } }
+    }
+    let fresh = !lock_text.is_empty() && lock_specs == specs && !o.update
+    if o.frozen && !fresh {
+        fail CliError { what: "bnpm-lock.json is missing or out of date with package.json (--frozen-lockfile)" }
+    }
+    let rc = load_npmrc(root)
+    // Known before resolving: will this project get the project-local layout? (Next.js,
+    // patches, --no-global-store.) Then workers copy packages into it as they unpack.
+    let want_global = global_store_requested(root, o) && project.patches.is_empty()
+    let early_local = !hoisted_layout(root, o, rc) && !want_global
+    let default_registry = effective_registry(rc)
+    for t in rc.tokens { add_auth(t.name, t.spec) }
+    let cfg = bnpm.install.Config {
+        root: root.clone(),
+        npmrc: rc.clone(),
+        trace: std.sys.Env.var("BNPM_TRACE").is_some(),
+        // off by default: measured slower on 6 of 6 projects than exact-version documents alone
+        parallel_latest: (std.sys.Env.var("BNPM_PARALLEL_LATEST") ?? "0") == "1",
+        pinned_docs: (std.sys.Env.var("BNPM_PINNED_DOCS") ?? "1") != "0",
+        pin_family: (std.sys.Env.var("BNPM_PIN_FAMILY") ?? "1") != "0",
+        min_age_ms: min_release_age_ms(root, o),
+        catalog: catalogs(root, project),
+        registry: default_registry,
+        store: store_root(),
+        prefer_offline: o.prefer_offline,
+        include_dev,
+        include_optional: !o.no_optional,
+        verbose: o.verbose,
+        global: want_global,
+        local_vdir: if early_local { "$root/node_modules/.bnpm" } else { "" },
+        trusted: if o.ignore_scripts { [] } else { project.trusted.clone() },
+        overrides: project.overrides.clone(),
+        unlocked: if o.update { if o.adds.is_empty() { ["*"] } else { o.adds.clone() } } else { [] },
+        lock_fresh: fresh,
+        lite_first: (std.sys.Env.var("BNPM_LITE_METADATA") ?? "0") == "1",
+    }
+    // NPM_TOKEN authenticates to the default registry only, never to other hosts (tarball
+    // URLs, git archives), the same scoping .npmrc tokens get.
+    let auth = std.sys.Env.var("NPM_TOKEN") ?? ""
+    if !auth.is_empty() { add_auth("${cfg.registry}/", auth) }
+    // Refuse a registry the engine won't fetch from up front, instead of waiting on a request it refused.
+    apply_http_policy(rc)
+    check_registry(cfg.registry, "registry")?
+    for s in rc.scopes { check_registry(s.spec, "registry for ${s.name}")? }
+    if bnpm.sys.Native.net_start(64, "") != 0 { fail CliError { what: "cannot start the HTTP engine" } }
+    let req = requests(root, project, ms, include_dev)
+    let wants = req.wants
+    let opt_wants = req.opt_wants
+    let locals = req.locals
+    let member_wants = req.member_wants
+    let member_locals = req.member_locals
+    // Fast path: node_modules already matches this exact lockfile.
+    let state_path = "$root/node_modules/.bnpm/.state"
+    let same_layout = (read_text("$root/node_modules/.bnpm/.layout") ?? "isolated") == requested_layout(root, o)
+    // local and workspace links are symlinks, so with the same lockfile and the same links in
+    // place there is nothing to do here either (a monorepo used to reinstall every time)
+    let links_path = "$root/node_modules/.bnpm/.links"
+    let links = links_record(root, locals, member_locals)
+    let links_ok = links.is_empty() || ((read_text(links_path) ?? "") == links && links_intact(links))
+    if fresh && !from_memo && same_layout && (read_text(state_path) ?? "") == lock_text && links_ok {
+        if from_hidden {
+            let _ = try { std.sys.Fs.write_atomic(lock_path, lock_text)? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot write bnpm-lock.json" } }
+        }
+        if !o.quiet { std.sys.Stdio.write_out("Already up to date (${now() - t0}ms)\n") ?? () }
+        return 0
+    }
+    let lock_graph = if lock_text.is_empty() { bnpm.install.Graph {} } else {
+        try { bnpm.lock.read(lock_text)?.graph } catch { bnpm.lock.LockError { what } => fail CliError { what } }
+    }
+    let t_resolve = now()
+    let (g, stats, warnings) = try {
+        bnpm.install.run(cfg, wants, opt_wants, member_wants, move lock_graph)?
+    } catch {
+        bnpm.install.InstallError { what } => fail CliError { what: "install failed:\n  $what" }
+    }
+    let t_fetched = now()
+    if !bumped.is_empty() {
+        // write the resolved versions back as caret ranges
+        for b in bumped {
+            if edits.is_empty() {
+                for d in g.root_deps {
+                    if d.name == b {
+                        if g.find(d.spec) is .Some(ni) { pj_text = set_spec_anywhere(pj_text, b, "^${g.nodes[ni].version}") }
+                    }
+                }
+            }
+            for k in 0..edits.len() {
+                for im in g.importers {
+                    if im.path != edits[k].0 { continue }
+                    for d in im.deps {
+                        if d.name == b {
+                            if g.find(d.spec) is .Some(ni) { edits[k].2 = set_spec_anywhere(edits[k].2, b, "^${g.nodes[ni].version}") }
+                        }
+                    }
+                }
+            }
+        }
+        let p2 = try { bnpm.lock.read_project(pj_text)? } catch { bnpm.lock.LockError { what } => fail CliError { what } }
+        let ms2 = members(root, p2)
+        with_edits(mut ms2, edits)?
+        specs = workspace_specs(p2, ms2, include_dev)
+    }
+    let new_lock = bnpm.lock.write(g, specs)
+    if !from_memo && !fresh && bumped.is_empty() && min_release_age_ms(root, o) == 0 {
+        let _ = try { std.sys.Fs.make_dir_all("${store_root()}/memo")? } catch { std.sys.IoError { .. } => () }
+        let mp = if memo_path.is_empty() { "${store_root()}/memo/${memo_key(root, specs, project, include_dev)}" } else { memo_path.clone() }
+        let _ = try { std.sys.Fs.write_atomic(mp, "${now()}\n$new_lock")? } catch { std.sys.IoError { .. } => () }
+    }
+    // --frozen-lockfile / ci never rewrite the lockfile (it already matched package.json)
+    if new_lock != disk_lock && !o.frozen {
+        let _ = try { std.sys.Fs.write_atomic(lock_path, new_lock)? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot write bnpm-lock.json" } }
+    }
+    if pj_text != original_pj && !o.frozen {
+        let _ = try { std.sys.Fs.write_atomic(pj_path, pj_text)? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot write package.json" } }
+    }
+    if !o.frozen {
+        for e in edits {
+            let (path, before, after) = e
+            if after == before { continue }
+            let _ = try { std.sys.Fs.write_atomic("$root/$path/package.json", after)? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot write $path/package.json" } }
+        }
+    }
+    // Packages that run trusted lifecycle scripts mutate their own directory, so a project
+    // with any of them stays project-local instead of writing into shared store entries.
+    let runs_scripts = false
+    if !o.ignore_scripts {
+        for n in g.nodes {
+            if n.has_install_script && project.trusted.contains(n.name) { runs_scripts = true }
+        }
+    }
+    // trusted install scripts and patches rewrite package folders: never in the shared store
+    let global = want_global && !runs_scripts
+    let local_names: Vec<str> = []
+    let hoisted = hoisted_layout(root, o, cfg.npmrc)
+    // leaving a hoisted layout: its real package folders would block the isolated links
+    if !hoisted && (read_text("$root/node_modules/.bnpm/.layout") ?? "") == "hoisted" {
+        let _ = try { std.sys.Fs.remove_tree("$root/node_modules")? } catch { std.sys.IoError { .. } => () }
+    }
+    let ls = if hoisted {
+        try { bnpm.link.link_hoisted(root, cfg.store, g)? } catch { bnpm.link.LinkError { what } => fail CliError { what } }
+    } else {
+        // what the previous install built, by package signature (from node_modules' own lockfile)
+        let unchanged: Set<str> = []
+        if same_layout {
+            if read_text(state_path) is .Some(prev) {
+                if (try { Option.Some(bnpm.lock.read(prev)?.graph) } catch { bnpm.lock.LockError { .. } => Option<bnpm.install.Graph>.None }) is .Some(pg) {
+                    for i in 0..pg.nodes.len() { if !pg.nodes[i].skip { let _ = unchanged.insert(bnpm.link.signature(pg, i)) } }
+                }
+            }
+        }
+        try { bnpm.link.link(root, cfg.store, g, global, local_names, unchanged)? } catch { bnpm.link.LinkError { what } => fail CliError { what } }
+    }
+    link_locals(root, locals)?
+    if !g.importers.is_empty() { let _ = bnpm.link.link_members(root, g, ls.dirs) }
+    for ml in member_locals {
+        let (path, d) = ml
+        link_locals("$root/$path", [d.clone()])?
+    }
+    // replaced on every install (Native.write_file only creates new files)
+    let _ = try { std.sys.Fs.write_atomic("$root/node_modules/.bnpm/.layout", if hoisted { "hoisted" } else if global_store_requested(root, o) { "global" } else { "isolated" })? } catch { std.sys.IoError { .. } => () }
+    let _ = try { std.sys.Fs.write_atomic(links_path, links)? } catch { std.sys.IoError { .. } => () }
+    apply_patches(root, cfg.store, g, ls.dirs, project)?
+    let t_linked = now()
+    let scripts = run_scripts(root, g, ls.dirs, project, o)?
+    let _ = try { std.sys.Fs.write_atomic(state_path, if o.frozen { lock_text.clone() } else { new_lock.clone() })? } catch { std.sys.IoError { .. } => () }
+    for w in warnings { std.sys.Stdio.eprintln("warn: $w") }
+    if o.quiet { return 0 }
+    print_summary(o, g, stats, ls, scripts, Timings { start: t0, resolve: t_resolve, fetched: t_fetched, linked: t_linked })
+    0
+}
+
+
+
+/// When each install phase ended (ms clock), for the summary.
+@derive(Copy) priv struct Timings { start: i64, resolve: i64, fetched: i64, linked: i64 }
+
+/// Prints what an install did: counts, sizes and, with --verbose, phase timings.
+priv fn print_summary(o: Opts, g: bnpm.install.Graph, stats: bnpm.install.Stats, ls: bnpm.link.LinkStats, scripts: u64, t: Timings) needs { std.sys.Stdio, bnpm.sys.Native } {
+    let active: u64 = 0
+    for n in g.nodes { if !n.skip { active += 1 } }
+    let out = "Packages: $active (${stats.tarballs} downloaded, ${stats.reused} from store)\n"
+    out.push("Metadata: ${stats.packuments} fetched, ${stats.meta_cache_hits} cached | Downloaded ${bytes_h(stats.tarball_bytes)}, unpacked ${bytes_h(stats.unpacked_bytes)}\n")
+    out.push("Linked: ${ls.cloned} cloned, ${ls.symlinks} symlinks, ${ls.bins} bins")
+    if scripts > 0 { out.push(", ${scripts} scripts") }
+    out.push("\n")
+    if o.verbose {
+        out.push("timing: prep ${t.resolve - t.start}ms, resolve+fetch+unpack ${t.fetched - t.resolve}ms (network wait ${stats.wait_ms}ms, unpack ${stats.unpack_ms}ms, metadata parse ${stats.meta_ms}ms), link ${t.linked - t.fetched}ms\n")
+        for t in stats.trace { out.push("trace $t\n") }
+        out.push("timeline: first metadata at ${stats.first_meta_at}ms, resolved at ${stats.resolved_at}ms, all tarballs in at ${stats.done_at}ms; latest-first ${stats.lite_requests} requests, ${stats.lite_misses} needed the full packument; ${stats.pinned_requests} exact-version documents; ${stats.revalidated} revalidated (304)\n")
+    }
+    out.push("Done in ${now() - t.start}ms\n")
+    std.sys.Stdio.write_out(out) ?? ()
+}
+
+/// What an install asks the resolver for and what it links in place.
+priv struct Requests {
+    /// registry deps of the root (dependencies, and devDependencies unless --prod)
+    wants: Vec<bnpm.meta.Dep>
+    opt_wants: Vec<bnpm.meta.Dep>
+    /// link:/file:/workspace deps of the root, as link targets
+    locals: Vec<bnpm.meta.Dep>
+    /// registry deps of workspace members (one shared resolution)
+    member_wants: Vec<bnpm.install.MemberWant>
+    /// (member path, link target) for members' local and sibling deps
+    member_locals: Vec<(str, bnpm.meta.Dep)>
+}
+
+/// Sorts the root's and members' dependencies into registry requests and local links.
+priv fn requests(root: str, project: bnpm.lock.Project, ms: Vec<Member>, include_dev: bool) -> Requests {
+    // link:/file: dependencies are symlinked to their folder, not resolved from the registry
+    let locals: Vec<bnpm.meta.Dep> = []
+    let wants: Vec<bnpm.meta.Dep> = []
+    let opt_wants: Vec<bnpm.meta.Dep> = []
+    for d in project.deps {
+        if is_local(d.spec) { locals.push(d.clone()) } else { wants.push(d.clone()) }
+    }
+    if include_dev {
+        for d in project.dev_deps {
+            if is_local(d.spec) { locals.push(d.clone()) } else { wants.push(d.clone()) }
+        }
+    }
+    for d in project.optional_deps {
+        if is_local(d.spec) { locals.push(d.clone()) } else { opt_wants.push(d.clone()) }
+    }
+    // workspace members: registry deps join the one shared resolution; sibling members link
+    let member_wants: Vec<bnpm.install.MemberWant> = []
+    let member_locals: Vec<(str, bnpm.meta.Dep)> = []
+    for m in ms {
+        let all: Vec<(bnpm.meta.Dep, bool)> = []
+        for d in m.project.deps { all.push((d.clone(), false)) }
+        if include_dev { for d in m.project.dev_deps { all.push((d.clone(), false)) } }
+        for d in m.project.optional_deps { all.push((d.clone(), true)) }
+        // required peers the member doesn't already list, as npm installs them for workspaces
+        for d in m.project.peer_deps {
+            if m.project.peer_optional.contains(d.name) { continue }
+            let listed = false
+            for x in all { if x.0.name == d.name { listed = true } }
+            if !listed { all.push((d.clone(), false)) }
+        }
+        for pair in move all {
+            let (d, optional) = pair
+            if member_target(root, ms, d) is .Some(t) {
+                member_locals.push((m.path.clone(), bnpm.meta.Dep { name: d.name.clone(), spec: t }))
+            } else if is_local(d.spec) {
+                member_locals.push((m.path.clone(), bnpm.meta.Dep { name: d.name.clone(), spec: "link:${local_target("$root/${m.path}", d.spec)}" }))
+            } else {
+                member_wants.push(bnpm.install.MemberWant { path: m.path.clone(), dep: d, optional })
+            }
+        }
+    }
+    // the root may depend on members too
+    let root_locals: Vec<bnpm.meta.Dep> = []
+    for d in locals {
+        if d.spec.starts_with("workspace:") {
+            if member_target(root, ms, d) is .Some(t) { root_locals.push(bnpm.meta.Dep { name: d.name.clone(), spec: t }) }
+        } else {
+            root_locals.push(d.clone())
+        }
+    }
+    let wants_ws: Vec<bnpm.meta.Dep> = []
+    for d in wants {
+        // a root dependency a member satisfies links to it, as npm does (workspace: or a range)
+        if member_target(root, ms, d) is .Some(t) {
+            root_locals.push(bnpm.meta.Dep { name: d.name.clone(), spec: t })
+        } else if !d.spec.starts_with("workspace:") {
+            wants_ws.push(d.clone())
+        }
+    }
+    Requests { wants: wants_ws, opt_wants, locals: root_locals, member_wants, member_locals }
+}
+
+/// The repeat-install fast path, checked before any thread pool exists: node_modules already
+/// matches the lockfile, which matches package.json.
+priv fn up_to_date(o: Opts) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, bnpm.sys.Native } {
+    let t0 = now()
+    let root = try { std.sys.Fs.resolve(o.dir)? } catch { std.sys.IoError { .. } => return false }
+    let state = read_text("$root/node_modules/.bnpm/.state") ?? return false
+    let lock_text = read_text("$root/bnpm-lock.json") ?? return false
+    if state != lock_text { return false }
+    let pj_text = read_text("$root/package.json") ?? return false
+    let project = try { bnpm.lock.read_project(pj_text)? } catch { bnpm.lock.LockError { .. } => return false }
+    let lock_specs = try { bnpm.lock.read_specs(lock_text)? } catch { bnpm.lock.LockError { .. } => return false }
+    let ms = members(root, project)
+    if lock_specs != workspace_specs(project, ms, !o.prod) { return false }
+    // a different node_modules layout was asked for than the one on disk
+    let layout = read_text("$root/node_modules/.bnpm/.layout") ?? "isolated"
+    if layout != requested_layout(root, o) { return false }
+    if !ms.is_empty() { return false }
+    for d in project.deps { if is_local(d.spec) || d.spec.starts_with("workspace:") { return false } }
+    if !o.quiet { std.sys.Stdio.write_out("Already up to date (${now() - t0}ms)\n") ?? () }
+    true
+}
+
+/// The local and workspace links an install makes, one "link<TAB>target" line each, sorted:
+/// recorded in node_modules/.bnpm/.links so the up-to-date check can see they are unchanged.
+priv fn links_record(root: str, locals: Vec<bnpm.meta.Dep>, member_locals: Vec<(str, bnpm.meta.Dep)>) -> str {
+    let lines: Vec<str> = []
+    for d in locals { lines.push("$root/node_modules/${d.name}\t${local_target(root, d.spec)}") }
+    for ml in member_locals {
+        let (path, d) = ml
+        lines.push("$root/$path/node_modules/${d.name}\t${local_target("$root/$path", d.spec)}")
+    }
+    lines.sort()
+    std.text.join(lines, "\n")
+}
+
+/// Whether every recorded link is still a symlink to its recorded target.
+priv fn links_intact(record: str) -> bool needs { bnpm.sys.Native } {
+    for line in record.split("\n") {
+        let tab = line.find("\t") ?? return false
+        let buf: Vec<u8> = Vec.filled(4096, 0u8)
+        let n = bnpm.sys.Native.readlink(line[0..tab], mut buf)
+        if n <= 0 { return false }
+        if !std.slice.eq(buf[0..n.to_u64()], std.bytes.of_str(line[tab + 1..])) { return false }
+    }
+    true
+}
