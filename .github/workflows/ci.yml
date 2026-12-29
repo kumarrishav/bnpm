@@ -39,7 +39,29 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: sudo apt-get update && sudo apt-get install -y clang libcurl4-openssl-dev libssl-dev zlib1g-dev
       - run: tests/sanitize.sh
+  # macOS runners take minutes to start, so macOS runs only on version-bump pull requests
+  # (the release workflow builds and tests it again). Test macOS-specific changes locally.
+  version-bump:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    outputs:
+      changed: ${{ steps.v.outputs.changed }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - id: v
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          ver() { sed -n 's/^    version: "\(.*\)"/\1/p'; }
+          now=$(ver < package.blood)
+          before=$(git show "$BASE:package.blood" | ver)
+          echo "version $before -> $now"
+          echo "changed=$([ "$now" != "$before" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
   macos:
+    needs: version-bump
+    if: needs.version-bump.outputs.changed == 'true'
     runs-on: macos-15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

@@ -31,6 +31,10 @@ blood lint           # no new warnings (CI compares against .github/lint-baselin
 tests/e2e.sh ./bnpm  # end-to-end installs against the public registry
 ```
 
+CI runs these on Linux for every pull request. macOS runs only on version-bump pull
+requests and in the release, so test changes that could behave differently on macOS
+(the C layer, file cloning, paths) on a Mac before opening the pull request.
+
 Then:
 
 - Keep one topic per pull request and describe what changed and how you checked it.
