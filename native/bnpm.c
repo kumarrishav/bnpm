@@ -32,6 +32,7 @@
 #else
 #include <dirent.h>
 #include <linux/fs.h>
+#include <sys/statfs.h>
 #include <openssl/sha.h>
 #include <sys/ioctl.h>
 #endif
@@ -731,6 +732,20 @@ int32_t bn_sha1(const uint8_t *p, size_t n, uint8_t *out, size_t out_len) {
 // link() call instead of open/open/ioctl/close/unlink/link.
 static int no_reflink;
 
+// Decides no_reflink up front from the store's filesystem, before the first package is linked:
+// ext2/3/4 and tmpfs never reflink. Without this, the first packages (the largest, such as
+// next with 6,790 files) went through the per-file lstat + reflink attempt + path link()
+// fallback on one thread before the first failed reflink flipped the flag; with a cold page
+// cache that made warm installs about 2x slower than Bun on AWS (ext4).
+static int reflink_probed;
+static void probe_reflink(const char *store_path) {
+    if (__atomic_exchange_n(&reflink_probed, 1, __ATOMIC_ACQ_REL)) return;
+    struct statfs fs;
+    if (statfs(store_path, &fs) != 0) return;
+    if (fs.f_type == 0xEF53 /* ext2/3/4 */ || fs.f_type == 0x01021994 /* tmpfs */)
+        __atomic_store_n(&no_reflink, 1, __ATOMIC_RELAXED);
+}
+
 static int copy_one(const char *s, const char *d, mode_t mode) {
     if (__atomic_load_n(&no_reflink, __ATOMIC_RELAXED)) {
         if (link(s, d) == 0) return 0;
@@ -904,6 +919,7 @@ int32_t bn_clone(const uint8_t *src, size_t sn, const uint8_t *dst, size_t dn) {
 #else
     struct stat st;
     if (lstat(d, &st) == 0) return EEXIST;
+    probe_reflink(s);
     if (__atomic_load_n(&no_reflink, __ATOMIC_RELAXED)) {
         int lr = link_from_list(s, d);
         if (lr == 0) return 0;
