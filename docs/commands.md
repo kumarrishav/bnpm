@@ -52,3 +52,7 @@ Each bnpm command next to its pnpm, Bun and npm equivalent.
 - `!selector`: exclude
 
 Commands run in dependency order. Members without the requested script are skipped.
+Members that do not depend on each other run at the same time, up to 4 at once
+(`--workspace-concurrency <n>`; `1` runs them one by one), and each output line is prefixed
+with the member's name. `--parallel` starts every selected member at once and ignores
+dependency order, for `dev` and `watch` scripts. The first failure stops the run.

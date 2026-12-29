@@ -26,6 +26,10 @@ priv struct Opts {
     /// -r / --recursive: run in every workspace member (or those --filter selects).
     recursive: bool = false
     filters: Vec<str> = []
+    /// -r/--filter: members run at once (`--workspace-concurrency`, pnpm's default 4); 1 runs
+    /// them one by one. `--parallel` starts every member at once, ignoring dependency order.
+    concurrency: u64 = 4
+    parallel: bool = false
     /// audit: --json, --audit-level=<low|moderate|high|critical>
     json: bool = false
     audit_level: str = "low"
@@ -112,6 +116,12 @@ priv fn parse_args(args: Vec<str>) -> Opts fails { CliError } {
             o.filters.push(a[9..].clone())
             o.recursive = true
         }
+        else if a == "--workspace-concurrency" && i < args.len() {
+            o.concurrency = std.num.parse_u64(args[i]) ?? fail CliError { what: "--workspace-concurrency needs a number" }
+            i += 1
+        }
+        else if a.starts_with("--workspace-concurrency=") { o.concurrency = std.num.parse_u64(a[24..].clone()) ?? fail CliError { what: "--workspace-concurrency needs a number" } }
+        else if a == "--parallel" { o.parallel = true }
         else if a.starts_with("-") { fail CliError { what: "unknown flag $a" } }
         else if first {
             o.cmd = if a == "i" { "install" } else if a == "rm" || a == "uninstall" || a == "un" { "remove" } else if a == "up" || a == "upgrade" { "update" } else if a == "ls" { "list" } else if a == "x" || a == "bnpx" { "dlx" } else { a.clone() }

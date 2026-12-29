@@ -5,6 +5,14 @@ a minor or patch release may contain breaking changes, which are listed under **
 
 ## Unreleased
 
+### Changed
+
+- `bnpm -r` and `--filter` run members that do not depend on each other at the same time, up
+  to 4 at once, with each output line prefixed by the member's name, as pnpm does. Five
+  independent one-second builds take about 2 s instead of 5 s. `--workspace-concurrency <n>`
+  sets the limit (`1` restores one-by-one runs), and `--parallel` starts every member at once
+  for `dev` and `watch` scripts ([#59](https://github.com/kumarrishav/bnpm/issues/59)).
+
 ## 0.3.4 — 2026-12-29
 
 ### Security
