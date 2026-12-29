@@ -3,6 +3,7 @@
 # keyed by rule and function (not line numbers), so moving code does not trip the check.
 # `tests/lint-check.sh --update` rewrites the baseline after warnings are fixed.
 set -eu
+export LC_ALL=C  # one sort order on every platform
 root=$(cd "$(dirname "$0")/.." && pwd)
 base="$root/.github/lint-baseline.txt"
 cd "$root"
