@@ -39,22 +39,26 @@ Times are in milliseconds and are medians. In each summary cell the fastest tool
 
 ## On vlt's benchmark suite
 
-The same tools plus Deno, vlt, upm and three Yarns, on vlt's own suite
-([vltpkg/benchmarks](https://github.com/vltpkg/benchmarks), the data behind
-[benchmarks.vlt.io](https://benchmarks.vlt.io)): seven fixtures including the Babylon.js
-monorepo, 13 scenarios, vlt's settings, on 2-vCPU x86 EC2 machines. Full pages, raw data and
-method in [bench/vlt/](../bench/vlt/README.md).
+These are vlt's own benchmarks ([vltpkg/benchmarks](https://github.com/vltpkg/benchmarks), the data behind
+[benchmarks.vlt.io](https://benchmarks.vlt.io)), with bnpm added:
+- 11 other package managers, including Deno, vlt, upm and three Yarns;
+- seven fixtures, including the Babylon.js monorepo;
+- 13 scenarios, run with vlt's settings on 2-vCPU x86 EC2 machines.
 
-- **As measured** (bnpm c44f8b4): bnpm failed every Babylon.js scenario (workspace bugs), so by
-  the site's rules it is unranked. On the six fixtures it completed it averages 274 ms, second
-  to Bun's 230 ms, ahead of Aube, Deno and pnpm.
-- **With the two fixes the run found** (workspace globs and semver linking; a hidden lockfile in
-  node_modules, 54244c3): bnpm has the best average, 0.578 s against Bun's 0.650 s (0.59 s after
-  correcting for the re-run machines being 5.5% faster), and the best average on all seven
-  fixtures. Fastest in 33 of 91 cells, Bun in 43.
-- **Still behind:** adding a package (about 2x Bun), no-op installs in workspaces (the
-  up-to-date shortcut is skipped when there are workspace links) and warm installs with a
-  lockfile, where Aube's default global store only creates symlinks.
+Full pages, raw data and method are in [bench/vlt/](../bench/vlt/README.md).
+
+- **Run 2, bnpm 0.3.3** ([bench/vlt/run2](../bench/vlt/run2/README.md)):
+  - bnpm with `--global-store` has the best average (0.315 s), bnpm's default layout the second
+    (0.494 s), then Bun (0.649 s), Deno, Aube and pnpm. No tool failed a run.
+  - Without the global-store row, bnpm is fastest in 6 of 13 scenarios (`clean`, `lockfile`, and
+    every scenario with `node_modules` present), Bun in 4 (add and remove) and Aube in 3 (warm
+    installs with a lockfile, where its default global store only creates symlinks).
+- **Run 1, bnpm 0.3.1:**
+  - It found two workspace bugs, which made Babylon.js fail, and a missing hidden lockfile, which
+    made the `node_modules` scenario slow. Both are fixed in 0.3.2.
+  - On the six fixtures it completed, bnpm was second to Bun.
+- **Still behind:** adding a package is about three times slower than Bun, mostly the network
+  fetch of the new package.
 
 ## Why bnpm is fast
 

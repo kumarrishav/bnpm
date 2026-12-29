@@ -1,5 +1,7 @@
 # bnpm on vlt's package-manager benchmark
 
+> **Run 2 is in [`run2/`](run2/README.md):** bnpm 0.3.3 with every fix below, plus a bnpm (global store) row. It has the best and second-best averages (0.315 s and 0.494 s, Bun 0.649 s) and no failed runs. This page is run 1.
+
 vlt's benchmark suite ([vltpkg/benchmarks](https://github.com/vltpkg/benchmarks), published at
 [benchmarks.vlt.io](https://benchmarks.vlt.io/package-managers/average)) run with bnpm added as
 one more tool, everything else as vlt runs it: the same seven fixtures, the same 13
