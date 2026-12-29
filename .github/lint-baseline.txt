@@ -1,0 +1,12 @@
+assertless_test bnpm.store.perf: stages (inflate only, inflate+tar parse
+conditional_assert bnpm.meta.perf: parse large packuments
+empty_catch_swallow bnpm.install.on_libc
+empty_catch_swallow bnpm.install.persist_meta
+empty_catch_swallow bnpm.make_workspace
+empty_catch_swallow bnpm.pack.package_at
+empty_catch_swallow bnpm.sys.best_effort_mkdirs
+empty_catch_swallow bnpm.sys.best_effort_remove
+empty_catch_swallow bnpm.sys.best_effort_remove_tree
+empty_catch_swallow bnpm.sys.best_effort_write
+unused_closure_param bnpm.install.run
+unused_closure_param bnpm.install.run

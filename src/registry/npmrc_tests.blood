@@ -26,3 +26,15 @@ test "publish tokens go only to their own registry" {
         assert token_for(rc, "https://evil.example/?r=//npm.acme.dev/") == ""
     }
 }
+
+test "a token key without a trailing slash covers only that host" {
+    provide { std.sys.Env.Test } {
+        let rc = NpmRc {}
+        apply(mut rc, "//corp.example:_authToken=corp\n")
+        assert token_for(rc, "https://corp.example") == "corp"
+        assert token_for(rc, "https://corp.example/sub") == "corp"
+        assert token_for(rc, "https://corp.example.evil.example/") == ""
+        assert token_for(rc, "https://corp.example:8443/") == ""
+        assert token_for(rc, "https://corp.examplex/") == ""
+    }
+}

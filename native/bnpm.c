@@ -36,6 +36,7 @@
 #include <sys/ioctl.h>
 #endif
 #include <sys/utsname.h>
+#include "version.h"
 
 // ---------------------------------------------------------------- utilities
 
@@ -143,7 +144,6 @@ static struct {
     uint64_t inflight[2];
     int tar_sealed;        // the resolver will submit no more tarballs
     char user_agent[64];
-    char *auth;            // optional "Authorization: Bearer ..."
     int http1;
 } G = { .mu = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER };
 
@@ -164,9 +164,14 @@ static size_t on_header(char *data, size_t sz, size_t nm, void *ud) {
     return n;
 }
 
+// Largest response body accepted (metadata or tarball). The biggest npm packuments and
+// tarballs are a few hundred MB; anything past this is a broken or hostile server.
+#define MAX_BODY ((size_t)2 << 30)
+
 static size_t on_body(char *data, size_t sz, size_t nm, void *ud) {
     Req *r = (Req *)ud;
     size_t n = sz * nm;
+    if (n > MAX_BODY - r->len) return 0; // aborts the transfer (CURLE_WRITE_ERROR)
     if (r->cap == 0) {
         // size the buffer once from Content-Length when the server sends it
         curl_off_t cl = -1;
@@ -200,6 +205,7 @@ static void push_done(Req *r, int64_t status) {
         return;
     }
     Done *d = calloc(1, sizeof(Done));
+    if (!d) abort(); // out of memory: no way to report this completion
     d->id = r->id;
     d->kind = r->kind;
     d->status = status;
@@ -210,8 +216,8 @@ static void push_done(Req *r, int64_t status) {
         r->payload = NULL;
         size_t el = strlen(r->etag);
         d->payload = el ? malloc(el) : NULL;
-        if (el) memcpy(d->payload, r->etag, el);
-        d->payload_len = el;
+        if (d->payload) memcpy(d->payload, r->etag, el);
+        d->payload_len = d->payload ? el : 0;
     } else {
         d->payload = r->payload;
         d->payload_len = r->payload_len;
@@ -411,7 +417,10 @@ static const char *auth_for(const char *url) {
     for (int i = 0; i < n_auth; i++) {
         const char *pre = no_scheme(auths[i].prefix);
         size_t plen = strlen(pre);
-        if (plen > best_len && strncmp(rest, pre, plen) == 0) {
+        // the prefix must end at a path boundary: "//npm.acme.dev" (from an .npmrc key with no
+        // trailing slash) must not match "//npm.acme.dev.evil.example/" or "//npm.acme.dev:8443/"
+        if (plen > best_len && strncmp(rest, pre, plen) == 0 &&
+            (pre[plen - 1] == '/' || rest[plen] == '/' || rest[plen] == 0)) {
             best = auths[i].header;
             best_len = plen;
         }
@@ -425,7 +434,7 @@ int32_t bn_net_start(int32_t max_conns, const uint8_t *auth, size_t auth_len) {
     pthread_mutex_lock(&start_mu);
     if (!G.configured) {
         G.max_conns = max_conns;
-        G.auth = bearer_header(auth, auth_len);
+        (void)auth; (void)auth_len; // unused: every token is scoped with bn_net_add_auth
         G.configured = 1;
     }
     pthread_mutex_unlock(&start_mu);
@@ -460,7 +469,7 @@ static int engine_start(void) {
     curl_multi_setopt(G.multi, CURLMOPT_MAX_TOTAL_CONNECTIONS, (long)max_conns);
     curl_multi_setopt(G.multi, CURLMOPT_MAX_HOST_CONNECTIONS, (long)max_conns);
     curl_multi_setopt(G.multi, CURLMOPT_MAX_CONCURRENT_STREAMS, streams);
-    snprintf(G.user_agent, sizeof G.user_agent, "bnpm/0.3.3 (blood)");
+    snprintf(G.user_agent, sizeof G.user_agent, "bnpm/" BNPM_VERSION " (blood)");
     const char *ew = getenv("BNPM_TARBALL_WINDOW");
     G.tar_window = (ew && atoi(ew) > 0) ? (uint64_t)atoi(ew) : 64;
     const char *er = getenv("BNPM_TARBALL_WINDOW_RESOLVING");
@@ -514,14 +523,17 @@ static int32_t submit_job(uint64_t id, const uint8_t *url, size_t url_len, uint3
     u[url_len] = 0;
     if (!url_allowed(u)) return -3; // https, or http to an allowed host
     Req *r = calloc(1, sizeof(Req));
+    if (!r) return -2;
     r->id = id;
     r->kind = kind;
     if (payload_len > 0) {
         r->payload = malloc(payload_len);
+        if (!r->payload) { free(r); return -2; }
         memcpy(r->payload, payload, payload_len);
         r->payload_len = payload_len;
     }
     CURL *e = curl_easy_init();
+    if (!e) { free(r->payload); free(r); return -2; }
     r->easy = e;
     curl_easy_setopt(e, CURLOPT_URL, u);
     curl_easy_setopt(e, CURLOPT_PRIVATE, r);
@@ -570,9 +582,8 @@ static int32_t submit_job(uint64_t id, const uint8_t *url, size_t url_len, uint3
         curl_easy_setopt(e, CURLOPT_ACCEPT_ENCODING, meta_encoding());
         h = curl_slist_append(h, "Accept: application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8, */*");
     }
-    const char *ah = auth_for(u);
+    const char *ah = auth_for(u); // tokens are scoped to their registry prefix, never global
     if (ah) h = curl_slist_append(h, ah);
-    else if (G.auth) h = curl_slist_append(h, G.auth);
     if ((kind & 0xff) != 1 && payload_len > 0 && payload_len < 240) {
         char inm[300];
         snprintf(inm, sizeof inm, "If-None-Match: %.*s", (int)payload_len, (const char *)payload);
@@ -1121,7 +1132,7 @@ int64_t bn_write_tree(const uint8_t *base, size_t bn, const uint8_t *blob, size_
     if (bfd < 0) return errno;
     for (size_t e = 0; e + 6 <= ilen; e += 6) {
         uint64_t kind = idx[e], mode = idx[e + 1], po = idx[e + 2], pl = idx[e + 3], dof = idx[e + 4], dl = idx[e + 5];
-        if (po + pl > blen || dof + dl > blen || pl == 0 || pl >= PATH_MAX) { close(bfd); return ((int64_t)(e / 6) << 32) | EINVAL; }
+        if (po > blen || pl > blen - po || dof > blen || dl > blen - dof || pl == 0 || pl >= PATH_MAX) { close(bfd); return ((int64_t)(e / 6) << 32) | EINVAL; }
         memcpy(rel, blob + po, pl);
         rel[pl] = 0;
         if (rel[0] == '/' || memchr(rel, 0, pl)) { close(bfd); return ((int64_t)(e / 6) << 32) | EINVAL; }
@@ -1227,6 +1238,7 @@ int64_t bn_gz_step(uint64_t h, const uint8_t *in, size_t in_len, uint8_t *out, s
     if (!z || st_len < 2) return -1;
     size_t off = (size_t)state[0];
     if (state[1]) return 0;
+    if (off > in_len) return -1;
     z->next_in = (Bytef *)(in + off);
     z->avail_in = (uInt)(in_len - off);
     z->next_out = out;
@@ -1387,7 +1399,7 @@ int64_t bn_http_post(const uint8_t *url, size_t ul, const uint8_t *body, size_t 
     curl_easy_setopt(e, CURLOPT_POSTFIELDS, (const char *)body);
     curl_easy_setopt(e, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)bl);
     curl_easy_setopt(e, CURLOPT_WRITEFUNCTION, on_post_body);
-    curl_easy_setopt(e, CURLOPT_USERAGENT, "bnpm/0.3.3 (blood)");
+    curl_easy_setopt(e, CURLOPT_USERAGENT, "bnpm/" BNPM_VERSION " (blood)");
     curl_easy_setopt(e, CURLOPT_PROTOCOLS_STR, "https,http"); // URL checked above
     curl_easy_setopt(e, CURLOPT_SSL_VERIFYPEER, 1L);
     curl_easy_setopt(e, CURLOPT_SSL_VERIFYHOST, 2L);
@@ -1396,6 +1408,7 @@ int64_t bn_http_post(const uint8_t *url, size_t ul, const uint8_t *body, size_t 
     long status = -5;
     if (curl_easy_perform(e) == CURLE_OK) curl_easy_getinfo(e, CURLINFO_RESPONSE_CODE, &status);
     curl_easy_cleanup(e);
+    curl_slist_free_all(h);
     return (int64_t)status;
 }
 
@@ -1463,7 +1476,7 @@ int64_t bn_http_put(const uint8_t *url, size_t ul, const uint8_t *body, size_t b
     curl_easy_setopt(e, CURLOPT_POSTFIELDS, (const char *)body);
     curl_easy_setopt(e, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)bl);
     curl_easy_setopt(e, CURLOPT_WRITEFUNCTION, on_post_body);
-    curl_easy_setopt(e, CURLOPT_USERAGENT, "bnpm/0.3.3 (blood)");
+    curl_easy_setopt(e, CURLOPT_USERAGENT, "bnpm/" BNPM_VERSION " (blood)");
     curl_easy_setopt(e, CURLOPT_PROTOCOLS_STR, "https,http");
     curl_easy_setopt(e, CURLOPT_SSL_VERIFYPEER, 1L);
     curl_easy_setopt(e, CURLOPT_SSL_VERIFYHOST, 2L);
@@ -1471,6 +1484,7 @@ int64_t bn_http_put(const uint8_t *url, size_t ul, const uint8_t *body, size_t b
     long status = -5;
     if (curl_easy_perform(e) == CURLE_OK) curl_easy_getinfo(e, CURLINFO_RESPONSE_CODE, &status);
     curl_easy_cleanup(e);
+    curl_slist_free_all(h);
     free(auth);
     return (int64_t)status;
 }

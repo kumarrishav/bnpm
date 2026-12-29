@@ -1,0 +1,63 @@
+/// store (path, prune) and cache (clean).
+namespace bnpm
+
+priv fn cmd_store(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, bnpm.sys.Native } fails { CliError } {
+    let store = store_root()
+    let sub = if o.adds.is_empty() { "path" } else { o.adds[0].clone() }
+    if sub == "path" {
+        std.sys.Stdio.write_out("$store\n") ?? ()
+        return 0
+    }
+    if sub != "prune" { fail CliError { what: "usage: bnpm store path | prune" } }
+    // interrupted installs leave staging folders behind; finished entries are shared and kept
+    let removed: u64 = 0
+    bnpm.sys.best_effort_remove_tree("$store/tmp")
+    let ents = try { std.sys.Fs.list("$store/gvs")? } catch { std.sys.IoError { .. } => [] }
+    for e in ents {
+        if e.name.starts_with(".tmp-") {
+            bnpm.sys.best_effort_remove_tree("$store/gvs/${e.name}")
+            removed += 1
+        }
+    }
+    // Packages no project uses any more (like pnpm's prune): projects hard-link their files
+    // from the store, so a package whose files all have a link count of 1 is unreferenced.
+    // Only on Linux: macOS projects get independent clones, so counts say nothing there.
+    // Global-store entries (reached through symlinks) are never pruned here.
+    let pruned: u64 = 0
+    let kept: u64 = 0
+    if !(std.os.target() is .MacOs) {
+        let shards = try { std.sys.Fs.list("$store/pkgs")? } catch { std.sys.IoError { .. } => [] }
+        for sh in shards {
+            let pk = try { std.sys.Fs.list("$store/pkgs/${sh.name}")? } catch { std.sys.IoError { .. } => [] }
+            for p in pk {
+                if p.name.ends_with(".files") { continue }
+                let dir = "$store/pkgs/${sh.name}/${p.name}"
+                if bnpm.sys.Native.kind(dir) != 1 { continue } // moved into the global store
+                let listing = read_text("$dir.files") ?? ""
+                let used = false
+                let checked: u64 = 0
+                for line in listing.split("\n") {
+                    if !line.starts_with("f ") { continue }
+                    checked += 1
+                    if bnpm.sys.Native.nlink("$dir/${line[2..]}") > 1 { used = true }
+                }
+                if checked == 0 || used { kept += 1; continue } // no listing: keep it
+                bnpm.sys.best_effort_remove_tree(dir)
+                let _ = bnpm.sys.Native.unlink("$dir.files")
+                pruned += 1
+            }
+        }
+    }
+    let note = if std.os.target() is .MacOs { " (unused packages are pruned on Linux only: macOS copies are clones)" } else { "" }
+    std.sys.Stdio.write_out("Removed $removed staging folders and $pruned unused packages ($kept in use) from $store$note\n") ?? ()
+    0
+}
+
+priv fn cmd_cache(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { CliError } {
+    let sub = if o.adds.is_empty() { "" } else { o.adds[0].clone() }
+    if sub != "clean" { fail CliError { what: "usage: bnpm cache clean" } }
+    let meta = "${store_root()}/meta"
+    bnpm.sys.best_effort_remove_tree(meta)
+    std.sys.Stdio.write_out("Removed cached registry metadata ($meta)\n") ?? ()
+    0
+}

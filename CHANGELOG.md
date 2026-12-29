@@ -5,6 +5,14 @@ a minor or patch release may contain breaking changes, which are listed under **
 
 ## Unreleased
 
+### Security
+
+- A dependency alias (or lockfile entry) named like `../../x` made bnpm create links, and
+  remove what was there, outside `node_modules`. Such names are now refused everywhere:
+  when resolving, when reading `bnpm-lock.json`, and before linking.
+- An `.npmrc` token key without a trailing slash (`//host:_authToken`) also sent the token
+  to other hosts and ports starting with the same text (`host.evil.example`, `host:8443`).
+
 ### Breaking
 
 - The lockfile is written with `"lockfileVersion": 1`, the current format. 0.3.1 to 0.3.3
@@ -20,10 +28,20 @@ a minor or patch release may contain breaking changes, which are listed under **
   root, so there is one lockfile and `bnpm ci` keeps working. (#4, #12)
 - Turning `--global-store` on or off relinks an existing `node_modules`. (#5, #12)
 - `install.sh` installs `bnpx` (a shim for `bnpm dlx`) next to `bnpm`. (#6, #12)
+- `bnpm pack` / `publish` use `.npmignore` whenever it exists, even empty, as npm does (an
+  empty one used to fall back to `.gitignore`, leaving out build output such as `dist/`).
+  An ignore file that cannot be read is an error instead of being treated as empty.
+- When `node_modules/.bnpm/.layout` or `.links` cannot be written, bnpm warns and the next
+  install relinks, instead of trusting a stale record.
+- Leaving the hoisted layout fails clearly when the old `node_modules` cannot be removed.
+- C layer: response bodies capped at 2 GiB; allocation failures handled; header lists freed
+  after one-shot requests; tighter bounds checks in the tree writer and gzip stream.
 
 ### Project
 
 - Contributor guide, security policy, code of conduct, issue and pull request templates.
+- Sources moved under `src/` by area; CI runs lint, end-to-end and sanitizer checks.
+- The docs site is published when a release is published, not on every merge.
 
 ## 0.3.3 — 2026-12-28
 

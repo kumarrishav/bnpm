@@ -67,7 +67,9 @@ pub fn apply(mut rc: NpmRc, text: str) needs { std.sys.Env } {
             rc.scopes.retain { d => d.name != scope }
             rc.scopes.push(bnpm.meta.Dep { name: scope, spec: with_slash(val) })
         } else if key.starts_with("//") && key.ends_with(":_authToken") {
-            let prefix = "https:${key[0..key.len() - 11]}"
+            // "//host:_authToken" and "//host/:_authToken" both cover //host/ only: without the
+            // slash the prefix would also match //host.evil.example/ and //host:8443/
+            let prefix = with_slash("https:${key[0..key.len() - 11]}")
             rc.tokens.retain { d => d.name != prefix }
             rc.tokens.push(bnpm.meta.Dep { name: prefix, spec: val })
         }

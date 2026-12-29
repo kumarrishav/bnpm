@@ -1,0 +1,334 @@
+/// Version resolution: lockfile adoption, picking versions, optional and peer dependencies.
+namespace bnpm.install
+
+/// Copies a locked node (and, recursively, its locked dependencies) into the graph.
+priv fn adopt_locked(mut e: Engine, key: str) -> bool needs { std.sys.Fs, bnpm.sys.Native } {
+    if e.g.find(key).is_some() { return true }
+    let .Some(li) = e.lock.find(key) else { return false }
+    let n = e.lock.nodes[li].clone()
+    n.peers_done = true
+    n.skip = n.optional && !fits_here(n.os, n.cpu, n.libc)
+    let skipped = n.skip
+    let deps = n.deps.clone()
+    let i = e.g.add(move n)
+    if skipped { return true }
+    want_tarball(mut e, i)
+    for d in deps {
+        if !adopt_locked(mut e, d.spec) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn locked_choice(e: Engine, name: str, spec: str) -> Option<str> {
+    if e.lock.nodes.is_empty() || !bnpm.semver.looks_like_range(spec) { return .None }
+    let r = try { bnpm.semver.Range.parse(spec)? } catch { bnpm.semver.BadSemver { .. } => return .None }
+    let best: Option<u64> = .None
+    let best_v = bnpm.semver.Version { major: 0, minor: 0, patch: 0 }
+    for i in 0..e.lock.nodes.len() {
+        if e.lock.nodes[i].name == name {
+            let v = try { bnpm.semver.Version.parse(e.lock.nodes[i].version)? } catch { bnpm.semver.BadSemver { .. } => continue }
+            if r.test(v) && (best.is_none() || v.cmp(best_v) == .Greater) {
+                best = .Some(i)
+                best_v = v
+            }
+        }
+    }
+    let .Some(b) = best else { return .None }
+    .Some(e.lock.nodes[b].key.clone())
+}
+
+priv fn unsupported(spec: str) -> bool {
+    spec.starts_with("git") || spec.starts_with("http:") || spec.starts_with("https:") || spec.starts_with("file:") || spec.starts_with("link:") || spec.starts_with("workspace:") || spec.contains("/") && !spec.starts_with("npm:")
+}
+
+priv fn process_want(mut e: Engine, w0: Want) needs { std.sys.Fs, bnpm.sys.Native } {
+    let w = w0.clone()
+    // names become folders under node_modules: "../x" must never get that far
+    if !bnpm.meta.valid_name(w.alias) || (!w.name.is_empty() && !bnpm.meta.valid_name(w.name)) {
+        let from = if w.parent.is_empty() { "package.json" } else { w.parent.clone() }
+        e.errors.push("$from: invalid package name \"${w.alias}\"${if w.name != w.alias && !w.name.is_empty() { " (${w.name})" } else { "" }}")
+        return
+    }
+    if w.spec.starts_with("catalog:") {
+        let cat0 = w.spec[8..].trim().clone()
+        let cat = if cat0.is_empty() { "default" } else { cat0 }
+        let want = "$cat:${w.alias}"
+        let found = false
+        for c in e.cfg.catalog {
+            if c.name == want && !found {
+                let (real, spec) = split_alias(w.alias, c.spec)
+                w.name = real
+                w.spec = spec
+                found = true
+            }
+        }
+        if !found {
+            e.errors.push("${w.alias}: no catalog entry for it in catalog '$cat'")
+            return
+        }
+    }
+    // overrides: plain ones everywhere, then `parent>name` ones under that parent (they win)
+    let parent_name = if e.g.find(w.parent) is .Some(pi) { e.g.nodes[pi].name.clone() } else { "" }
+    for ov in e.cfg.overrides {
+        if ov.name == w.name && !ov.spec.starts_with("$") {
+            let (real, spec) = split_alias(w.name, ov.spec)
+            w.name = real
+            w.spec = spec
+        }
+    }
+    for ov in e.cfg.overrides {
+        if !ov.name.contains(">") || ov.spec.starts_with("$") || parent_name.is_empty() { continue }
+        let gt = ov.name.find(">") ?? 0
+        let par0 = ov.name[0..gt].clone()
+        let child = ov.name[gt + 1..].clone()
+        // `parent@range>child`: the range part is not checked
+        let at = if par0.starts_with("@") { (par0[1..].find("@") ?? par0.len()) + 1 } else { par0.find("@") ?? par0.len() }
+        let par = if at < par0.len() { par0[0..at].clone() } else { par0 }
+        if par == parent_name && child == w0.name {
+            let (real, spec) = split_alias(w0.name, ov.spec)
+            w.name = real
+            w.spec = spec
+        }
+    }
+    let rurl = remote_url(w.spec)
+    if !rurl.is_empty() {
+        want_remote(mut e, w, rurl)
+        return
+    }
+    if unsupported(w.spec) {
+        if w.optional { return }
+        e.errors.push("${w.alias}@${w.spec}: only registry specs are supported in this version")
+        return
+    }
+    let unlocked = (w.parent.is_empty() || w.parent.starts_with(IMPORTER)) && (e.cfg.unlocked.contains("*") || e.cfg.unlocked.contains(w.alias))
+    if unlocked { } else if locked_choice(e, w.name, w.spec) is .Some(key) {
+        if adopt_locked(mut e, key) {
+            attach(mut e, w.parent, w.alias, key)
+            return
+        }
+    }
+    let .Some(pi) = e.pack_index.lookup(w.name) else {
+        // Exact pins fetch the few-KB version document, which skips a multi-MB packument
+        // (@typescript-eslint/*, next). Optional platform binaries usually have small
+        // packuments the registry's CDN serves in ~35 ms (a version document comes from its
+        // origin in ~130 ms), so they keep the packument, unless their parent was itself
+        // pinned: then they belong to the same release train (next -> @next/swc-*) and their
+        // packuments are large too.
+        if e.cfg.pinned_docs && !e.exact.contains(w.name) && is_exact_version(w.spec) && (!w.optional || parent_pinned(e, w.parent)) && pin_worthy(e, w) { e.exact.insert(w.name.clone(), w.spec.trim().clone()) }
+        let list = e.waiting.remove(w.name) ?? []
+        list.push(w.clone())
+        e.waiting.insert(w.name.clone(), move list)
+        request_pack(mut e, w.name)
+        return
+    }
+    // A pinned version document answers only its own exact spec: a range must see every
+    // version (otherwise the answer would depend on which response arrived first).
+    let pinned_mismatch = e.packs[pi].pinned && !(is_exact_version(w.spec) && !e.packs[pi].versions.is_empty() && w.spec.trim() == e.packs[pi].versions[0].text)
+    if (e.packs[pi].lite && e.packs[pi].pick(w.spec).is_none()) || pinned_mismatch {
+        let list = e.waiting.remove(w.name) ?? []
+        list.push(w.clone())
+        e.waiting.insert(w.name.clone(), move list)
+        if e.need_full.insert(w.name.clone()) {
+            e.stats.lite_misses += 1
+            fetch_meta(mut e, w.name)
+        }
+        return
+    }
+    let .Some(vi) = e.packs[pi].pick_npm(w.spec) else {
+        if !w.optional { e.errors.push("no version of ${w.name} matches '${w.spec}'") }
+        return
+    }
+    let key = "${w.name}@${e.packs[pi].versions[vi].text}"
+    if e.g.find(key).is_some() {
+        attach(mut e, w.parent, w.alias, key)
+        return
+    }
+    let m = try { e.packs[pi].manifest(vi)? } catch {
+        bnpm.meta.BadMeta { what } => {
+            e.errors.push(what)
+            return
+        }
+    }
+    let libc = if (!m.os.is_empty() || !m.cpu.is_empty()) { libc_of(w.name, m.libc) } else { m.libc.clone() }
+    let fits = fits_here(m.os, m.cpu, libc)
+    if !fits && w.optional {
+        // Another platform's optional binary: record it (lockfiles serve every platform) but
+        // never download or link it here.
+        let other = Node { key: key.clone(), name: w.name.clone(), version: m.version.clone(), tarball: m.tarball.clone(), integrity: m.integrity.clone(), bins: m.bins.clone(), optional: true, peers_done: true, os: m.os.clone(), cpu: m.cpu.clone(), libc, skip: true }
+        let _ = e.g.add(move other)
+        attach(mut e, w.parent, w.alias, key)
+        return
+    }
+    if !fits { e.warnings.push("$key is not built for ${host_os()}/${host_cpu()}") }
+    let n = Node {
+        key: key.clone(),
+        name: w.name.clone(),
+        version: m.version.clone(),
+        tarball: m.tarball.clone(),
+        integrity: m.integrity.clone(),
+        peers: m.peer_deps.clone(),
+        peer_optional: m.peer_optional.clone(),
+        bins: m.bins.clone(),
+        has_install_script: m.has_install_script,
+        optional: w.optional,
+        os: m.os.clone(),
+        cpu: m.cpu.clone(),
+        libc,
+        size: m.size,
+        opt_names: dep_names(m.optional_deps),
+    }
+    let i = e.g.add(move n)
+    attach(mut e, w.parent, w.alias, key)
+    want_tarball(mut e, i)
+    for d in m.deps {
+        let (real, spec) = split_alias(d.name, d.spec)
+        e.work.push(Want { parent: key.clone(), alias: d.name.clone(), name: real, spec, optional: w.optional })
+    }
+    if e.cfg.include_optional {
+        for d in m.optional_deps {
+            let (real, spec) = split_alias(d.name, d.spec)
+            e.work.push(Want { parent: key.clone(), alias: d.name.clone(), name: real, spec, optional: true })
+        }
+    }
+}
+
+priv fn dep_names(ds: Vec<bnpm.meta.Dep>) -> Vec<str> {
+    let out: Vec<str> = []
+    for d in ds { out.push(d.name.clone()) }
+    out
+}
+
+/// npm's rule, independent of resolution order: a package is optional only when every path
+/// to it from a required root dependency goes through an optional edge (optionalDependencies
+/// or an optional peer).
+priv fn fix_optional(mut e: Engine) {
+    let required: Set<u64> = []
+    let queue: Vec<u64> = []
+    for d in e.g.root_deps {
+        if e.root_optional.contains(d.name) { continue }
+        if e.g.find(d.spec) is .Some(i) { if required.insert(i) { queue.push(i) } }
+    }
+    for im in e.g.importers {
+        for d in im.deps {
+            if e.root_optional.contains("${im.path}\t${d.name}") { continue }
+            if e.g.find(d.spec) is .Some(i) { if required.insert(i) { queue.push(i) } }
+        }
+    }
+    let at: u64 = 0
+    while at < queue.len() {
+        let i = queue[at]
+        at += 1
+        let n = e.g.nodes[i]
+        for d in n.deps {
+            if n.opt_names.contains(d.name) || n.peer_optional.contains(d.name) { continue }
+            if e.g.find(d.spec) is .Some(j) { if required.insert(j) { queue.push(j) } }
+        }
+    }
+    // another platform's binary stays optional: a lockfile must never make other machines need it
+    for i in 0..e.g.nodes.len() { e.g.nodes[i].optional = !required.contains(i) || e.g.nodes[i].skip }
+}
+
+/// Peers resolve to the root's copy, else any resolved copy that satisfies, else get installed.
+priv fn resolve_peers(mut e: Engine) -> bool {
+    let added = false
+    for i in 0..e.g.nodes.len() {
+        if e.g.nodes[i].peers_done { continue }
+        e.g.nodes[i].peers_done = true
+        let peers = e.g.nodes[i].peers.clone()
+        let key = e.g.nodes[i].key.clone()
+        for p in peers {
+            let (real, spec) = split_alias(p.name, p.spec)
+            let chosen: Option<str> = .None
+            for d in e.g.root_deps {
+                if d.name == p.name { chosen = .Some(d.spec.clone()) }
+            }
+            if chosen.is_none() {
+                let r = try { Option.Some(bnpm.semver.Range.parse(spec)?) } catch { bnpm.semver.BadSemver { .. } => Option<bnpm.semver.Range>.None }
+                // the highest satisfying version already in the graph: graph order follows
+                // network arrival, so "first found" would make the lockfile vary between runs
+                let best_v: Option<bnpm.semver.Version> = .None
+                for n in e.g.nodes {
+                    if n.name != real || n.skip { continue }
+                    let v = try { Option.Some(bnpm.semver.Version.parse(n.version)?) } catch { bnpm.semver.BadSemver { .. } => Option<bnpm.semver.Version>.None }
+                    let .Some(vv) = v else { continue }
+                    let ok = if r is .Some(rr) { rr.test(vv) } else { true }
+                    let better = if best_v is .Some(bv) { vv.cmp(bv) == .Greater } else { true }
+                    if ok && better {
+                        chosen = .Some(n.key.clone())
+                        best_v = .Some(vv)
+                    }
+                }
+            }
+            if chosen is .Some(k) {
+                attach(mut e, key, p.name, k)
+            } else if !e.g.nodes[i].peer_optional.contains(p.name) {
+                e.work.push(Want { parent: key.clone(), alias: p.name.clone(), name: real, spec, optional: false })
+                added = true
+            }
+        }
+    }
+    added
+}
+
+/// The resolver: processes wants and metadata responses until nothing is left to resolve.
+/// With `until_tarball`, returns as soon as the first tarball has been requested, so the
+/// caller can start the extraction workers.
+priv fn resolve(mut e: Engine, until_tarball: bool) needs { std.tasks.Tasks, std.sys.Fs, bnpm.sys.Native } {
+    loop {
+        if until_tarball && e.tar_submitted > 0 { return }
+        while drain(mut e, 0) == 1 {}
+        if !e.work.is_empty() {
+            let batch = std.mem.take(mut e.work)
+            for w in batch { process_want(mut e, w) }
+            continue
+        }
+        if !e.meta_jobs.is_empty() {
+            let tm = bnpm.sys.Native.now_ms()
+            let nj = e.meta_jobs.len()
+            run_meta_jobs(mut e)
+            e.stats.meta_ms += bnpm.sys.Native.now_ms() - tm
+            if e.stats.tracing { e.stats.trace.push("${tm - e.now_ms} parse $nj jobs took ${bnpm.sys.Native.now_ms() - tm}ms") }
+            continue
+        }
+        if e.waiting.is_empty() && e.req_libc.is_empty() && e.remote_req.is_empty() && !blocking_meta(e) {
+            // nothing left to resolve unless peers add work (background full packuments
+            // only feed the cache now)
+            if !resolve_peers(mut e) { break }
+            continue
+        }
+        let tw = bnpm.sys.Native.now_ms()
+        let _ = drain(mut e, 20)
+        e.stats.wait_ms += bnpm.sys.Native.now_ms() - tw
+    }
+}
+
+priv fn drain(mut e: Engine, timeout_ms: i32) -> i32 needs { std.sys.Fs, bnpm.sys.Native } {
+    let out: Vec<u64> = [0, 0, 0, 0]
+    let w = bnpm.sys.Native.net_wait_kind(0, timeout_ms, mut out)
+    if w != 1 { return w }
+    let id = out[0]
+    let status = out[1].to_i64()
+    let tag: Vec<u8> = Vec.filled(out[3], 0u8)
+    let _ = bnpm.sys.Native.net_payload(id, mut tag)
+    let etag = std.text.from_utf8_slice(tag) ?? ""
+    let body: Vec<u8> = Vec.filled(out[2], 0u8)
+    let _ = bnpm.sys.Native.net_take(id, mut body)
+    if e.req_meta.contains(id) {
+        if e.stats.tracing { e.stats.trace.push("${bnpm.sys.Native.now_ms() - e.now_ms} meta ${e.req_meta.lookup(id) ?? "?"} ${body.len()}B status $status") }
+        on_meta(mut e, id, status, move body, etag)
+    } else if e.req_libc.contains(id) {
+        on_libc(mut e, id, status, body)
+    } else if e.remote_req.lookup(id) is .Some(url) {
+        let _ = e.remote_req.remove(id)
+        if status == 200 {
+            on_remote_body(mut e, url, body)
+        } else {
+            for w in e.remote_wait.remove(url) ?? [] {
+                if !w.optional { e.errors.push("cannot download ${w.alias} from $url (status $status)") }
+            }
+        }
+    }
+    1
+}

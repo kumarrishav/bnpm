@@ -1,0 +1,25 @@
+/// File-system steps whose failure is harmless, kept in one place so every ignored error is
+/// a deliberate one. Either a later step reports the real problem (a folder that could not
+/// be made fails the write into it), or the step only tidies up (a temp folder left behind
+/// is clutter, not a broken install).
+namespace bnpm.sys
+
+/// Creates `path` and its parents when missing.
+pub fn best_effort_mkdirs(path: str) needs { std.sys.Fs } {
+    let _ = try { std.sys.Fs.make_dir_all(path)? } catch { std.sys.IoError { .. } => () }
+}
+
+/// Removes the tree at `path`, if any.
+pub fn best_effort_remove_tree(path: str) needs { std.sys.Fs } {
+    let _ = try { std.sys.Fs.remove_tree(path)? } catch { std.sys.IoError { .. } => () }
+}
+
+/// Removes the file at `path`, if any.
+pub fn best_effort_remove(path: str) needs { std.sys.Fs } {
+    let _ = try { std.sys.Fs.remove(path)? } catch { std.sys.IoError { .. } => () }
+}
+
+/// Writes a cache file atomically. A cache that could not be written is rebuilt next time.
+pub fn best_effort_write(path: str, text: str) needs { std.sys.Fs } {
+    let _ = try { std.sys.Fs.write_atomic(path, text)? } catch { std.sys.IoError { .. } => () }
+}

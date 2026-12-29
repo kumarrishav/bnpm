@@ -1,0 +1,5 @@
+namespace bnpm
+
+/// bnpm's version. Keep in step with `package.blood` and `native/version.h`
+/// (CI runs tests/check-version.sh).
+pub const VERSION: str = "0.3.3"

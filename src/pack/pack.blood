@@ -63,14 +63,19 @@ priv fn walk(root: str, rel: str, mut out: Vec<str>) needs { std.sys.Fs } {
     }
 }
 
-priv fn read_lines(path: str) -> Vec<str> needs { std.sys.Fs } {
-    let t = try { std.text.from_utf8_slice(std.sys.Fs.read(path)?) ?? "" } catch { std.sys.IoError { .. } => "" }
+/// The patterns in an ignore file, or None when there is no such file. One that exists but
+/// cannot be read is an error: packing without it could publish files meant to stay out.
+priv fn read_lines(path: str) -> Option<Vec<str>> needs { std.sys.Fs } fails { PackError } {
+    let present = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => true }
+    if !present { return .None }
+    let bytes = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => fail PackError { what: "cannot read $path" } }
+    let t = std.text.from_utf8_slice(bytes) ?? fail PackError { what: "$path is not valid UTF-8" }
     let out: Vec<str> = []
     for l in t.split("\n") {
         let x = l.trim()
         if !x.is_empty() && !x.starts_with("#") { out.push(x.clone()) }
     }
-    out
+    .Some(out)
 }
 
 /// The files a publish would ship, relative to `root`, sorted.
@@ -95,8 +100,8 @@ pub fn select(root: str, pj: [u8]) -> Vec<str> needs { std.sys.Fs } fails { Pack
     }
     let all: Vec<str> = []
     walk(root, "", mut all)
-    let ignore = read_lines("$root/.npmignore")
-    if ignore.is_empty() { ignore = read_lines("$root/.gitignore") }
+    // as npm: .npmignore when it exists (even empty), otherwise .gitignore
+    let ignore: Vec<str> = if read_lines("$root/.npmignore")? is .Some(l) { l } else { read_lines("$root/.gitignore")? ?? [] }
     let out: Vec<str> = []
     for rel in all {
         let top = !rel.contains("/")

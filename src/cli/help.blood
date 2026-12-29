@@ -1,0 +1,41 @@
+/// The `bnpm help` text.
+namespace bnpm
+
+priv const HELP: str = """
+    bnpm, a fast Node.js package manager written in Blood
+
+    Install and manage dependencies
+      bnpm install | i            install everything in package.json (alias: bnpm ci --frozen-lockfile)
+      bnpm add <pkg>[@range] [-D] add a dependency (devDependency with -D)
+      bnpm remove | rm <pkg>...   remove dependencies
+      bnpm update | up [pkg]...   re-resolve within ranges; --latest moves to the latest version
+      bnpm outdated               show direct dependencies with newer versions
+      bnpm why <pkg>              show why a package is installed
+      bnpm list | ls [--depth N]  list installed dependencies
+
+      bnpm audit [--json]         check installed versions against the advisory database
+      bnpm patch <pkg>            edit a dependency; bnpm patch-commit <dir> saves the patch
+      bnpm link [<dir>|<name>]    link a local package (no argument: register this one)
+
+    Run code
+      bnpm run <script> [args]    run a package.json script (also: bnpm <script>)
+      bnpm exec <cmd> [args]      run a binary from node_modules/.bin
+      bnpm dlx | x <pkg> [args]   run a package's binary without adding it (like npx / bunx)
+      bnpm -r | --filter <sel> <cmd>  run in every (or the selected) workspace member
+
+    Publish
+      bnpm pack [--dry-run]       build the package tarball
+      bnpm publish [--tag t] [--access a] [--dry-run]
+
+    Project and store
+      bnpm init                   create a package.json
+      bnpm root | bin             print node_modules / node_modules/.bin
+      bnpm store path | prune     show the store, or clean temporary leftovers
+      bnpm cache clean            drop cached registry metadata
+
+    Flags: --frozen-lockfile --prod --prefer-offline --ignore-scripts --no-optional
+           --no-global-store --linker hoisted --minimum-release-age <minutes>
+           -v (timings) --silent
+    """
+
+// ------------------------------------------------------------------ package.json helpers

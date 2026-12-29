@@ -1,0 +1,149 @@
+/// list, why, outdated and init.
+namespace bnpm
+
+priv fn cmd_list(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { CliError } {
+    let root = project_root(o)?
+    let p = load_project(root)?
+    let g = load_lock(root)?
+    let out = "${p.name} $root\n"
+    let roots = g.root_deps.clone()
+    roots.sort_by { a, b => a.name.cmp(b.name) }
+    let dev: Set<str> = []
+    for d in p.dev_deps { let _ = dev.insert(d.name.clone()) }
+    for d in roots {
+        let .Some(i) = g.find(d.spec) else { continue }
+        let tag = if dev.contains(d.name) { " (dev)" } else { "" }
+        out.push("${d.name} ${g.nodes[i].version}$tag\n")
+        if o.depth >= 1 {
+            for c in g.nodes[i].deps {
+                if g.find(c.spec) is .Some(j) { out.push("  ${c.name} ${g.nodes[j].version}\n") }
+            }
+        }
+    }
+    for d in p.deps { if is_local(d.spec) { out.push("${d.name} ${d.spec}\n") } }
+    std.sys.Stdio.write_out(out) ?? ()
+    0
+}
+
+priv fn cmd_why(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { CliError } {
+    if o.adds.is_empty() { fail CliError { what: "usage: bnpm why <package>" } }
+    let root = project_root(o)?
+    let g = load_lock(root)?
+    let target = o.adds[0].clone()
+    let out = ""
+    let shown: u64 = 0
+    // breadth-first from each direct dependency, so the shortest chains print first
+    let queue: Vec<(u64, str)> = []
+    let seen: Set<u64> = []
+    for d in g.root_deps {
+        if g.find(d.spec) is .Some(i) { queue.push((i, d.spec.clone())) }
+    }
+    // workspace members' dependencies too: a package only a member needs is still installed
+    for im in g.importers {
+        for d in im.deps {
+            if g.find(d.spec) is .Some(i) { queue.push((i, "${im.path} > ${d.spec}")) }
+        }
+    }
+    let head: u64 = 0
+    while head < queue.len() && shown < 20 {
+        let (i, path) = queue[head].clone()
+        head += 1
+        if g.nodes[i].name == target {
+            out.push("$path\n")
+            shown += 1
+            continue
+        }
+        if !seen.insert(i) { continue }
+        for c in g.nodes[i].deps {
+            if g.find(c.spec) is .Some(j) { queue.push((j, "$path > ${c.spec}")) }
+        }
+    }
+    if shown == 0 {
+        std.sys.Stdio.write_out("$target is not installed in this project\n") ?? ()
+        return 1
+    }
+    std.sys.Stdio.write_out(out) ?? ()
+    0
+}
+
+priv fn cmd_outdated(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, bnpm.sys.Native } fails { CliError } {
+    let root = project_root(o)?
+    let p = load_project(root)?
+    let g = load_lock(root)?
+    // the same registries, scopes and tokens as install
+    let rc = load_npmrc(root)
+    let registry = effective_registry(rc)
+    apply_http_policy(rc)
+    for t in rc.tokens { add_auth(t.name, t.spec) }
+    let tok = std.sys.Env.var("NPM_TOKEN") ?? ""
+    if !tok.is_empty() { add_auth("$registry/", tok) }
+    let _ = bnpm.sys.Native.net_start(16, "")
+    let deps: Vec<(bnpm.meta.Dep, bool)> = []
+    for d in p.deps { if !is_local(d.spec) && !d.spec.starts_with("npm:") { deps.push((d.clone(), false)) } }
+    for d in p.dev_deps { if !is_local(d.spec) && !d.spec.starts_with("npm:") { deps.push((d.clone(), true)) } }
+    // only requests the engine accepted will answer (it refuses non-https registries)
+    let sent: u64 = 0
+    for i in 0..deps.len() {
+        let reg0 = bnpm.npmrc.registry_for(rc, "$registry/", deps[i].0.name)
+        let reg = if reg0.ends_with("/") { reg0[0..reg0.len() - 1].clone() } else { reg0 }
+        if bnpm.sys.Native.net_submit(i + 1, "$reg/${bnpm.install.escape_name(deps[i].0.name)}", 0) == 0 { sent += 1 } else {
+            std.sys.Stdio.eprintln("cannot request ${deps[i].0.name} from $reg: plain http is allowed only to this machine or hosts in bnpm-allow-http")
+        }
+    }
+    let packs: Map<u64, bnpm.meta.Packument> = []
+    let got: u64 = 0
+    let out_ids: Vec<u64> = [0, 0, 0]
+    while got < sent {
+        let w = bnpm.sys.Native.net_wait(1000, mut out_ids)
+        if w == 2 { break }
+        if w != 1 { continue }
+        got += 1
+        let body: Vec<u8> = Vec.filled(out_ids[2], 0u8)
+        let _ = bnpm.sys.Native.net_take(out_ids[0], mut body)
+        if out_ids[1] == 200 {
+            if (try { Option.Some(bnpm.meta.parse_packument(body)?) } catch { bnpm.meta.BadMeta { .. } => Option<bnpm.meta.Packument>.None }) is .Some(pk) {
+                packs.insert(out_ids[0], pk)
+            }
+        }
+    }
+    let rows = ""
+    let any = false
+    for i in 0..deps.len() {
+        let (d, dev) = deps[i].clone()
+        let .Some(pk) = packs.get_view(i + 1) else { continue }
+        let current = ""
+        for r in g.root_deps {
+            if r.name == d.name {
+                if g.find(r.spec) is .Some(j) { current = g.nodes[j].version.clone() }
+            }
+        }
+        let wanted = if pk.pick(d.spec) is .Some(k) { pk.versions[k].text.clone() } else { "-" }
+        let latest = "-"
+        for t in pk.tags { if t.name == "latest" { latest = t.spec.clone() } }
+        if current != latest {
+            any = true
+            let tag = if dev { " (dev)" } else { "" }
+            rows.push("${d.name}$tag  current ${if current.is_empty() { "-" } else { current }}  wanted $wanted  latest $latest\n")
+        }
+    }
+    if !any {
+        std.sys.Stdio.write_out("All direct dependencies are at their latest version.\n") ?? ()
+        return 0
+    }
+    std.sys.Stdio.write_out(rows) ?? ()
+    1
+}
+
+// ------------------------------------------------------------------ setup and maintenance
+
+priv fn cmd_init(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Stdio, bnpm.sys.Native } fails { CliError } {
+    let root = project_root(o)?
+    if bnpm.sys.Native.kind("$root/package.json") != 0 { fail CliError { what: "package.json already exists" } }
+    let slash = root.len()
+    while slash > 0 && root.byte(slash - 1) != '/' { slash -= 1 }
+    let name = root[slash..].lower()
+    let pj = "{\n  \"name\": \"$name\",\n  \"version\": \"1.0.0\",\n  \"private\": true,\n  \"scripts\": {\n    \"test\": \"echo \\\"Error: no test specified\\\" && exit 1\"\n  },\n  \"dependencies\": {}\n}\n"
+    let _ = try { std.sys.Fs.write_atomic("$root/package.json", pj)? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot write package.json" } }
+    std.sys.Stdio.write_out("Created package.json for $name\n") ?? ()
+    0
+}

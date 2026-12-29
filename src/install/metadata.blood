@@ -1,0 +1,334 @@
+/// Registry metadata: requests, the on-disk cache and its background refresh, and packument
+/// prefetching.
+namespace bnpm.install
+
+priv fn submit(mut e: Engine, url: str, kind: u32) -> u64 needs { bnpm.sys.Native } {
+    let id = e.next_id
+    e.next_id += 1
+    let rc = bnpm.sys.Native.net_submit(id, url, kind)
+    if rc != 0 { e.errors.push("cannot request $url (rc $rc)") }
+    id
+}
+
+priv fn packument_url(cfg: Config, name: str) -> str {
+    let reg = bnpm.npmrc.registry_for(cfg.npmrc, cfg.registry, name)
+    let base = if reg.ends_with("/") { reg[0..reg.len() - 1].clone() } else { reg }
+    "$base/${escape_name(name)}"
+}
+
+/// Parses a packument from the network, or from the cache when fresh (5 min, the registry's
+/// max-age) or when offline is preferred. Runs on pool workers.
+priv fn meta_work(j: MetaJob, cfg: Config, now_ms: i64) -> MetaResult needs { std.sys.Fs, bnpm.sys.Native } {
+    if !j.body.is_empty() {
+        return try {
+            // parse only: the cache is written after resolution, off the critical path
+            let p = if j.pinned { bnpm.meta.pinned_packument(j.body.clone(), j.name)? } else if j.lite { bnpm.meta.lite_packument(j.body.clone(), j.name)? } else { bnpm.meta.parse_packument(j.body)? }
+            if cfg.min_age_ms > 0 { p.cutoff_ms = now_ms - cfg.min_age_ms }
+            p.etag = j.etag.clone()
+            MetaResult { name: j.name.clone(), pack: .Some(p), from_cache: false, err: "" }
+        } catch {
+            bnpm.meta.BadMeta { what } => MetaResult { name: j.name.clone(), pack: .None, from_cache: false, err: what }
+        }
+    }
+    let miss = MetaResult { name: j.name.clone(), pack: .None, from_cache: true, err: "" }
+    // the metadata cache keeps no publish times
+    if cfg.min_age_ms > 0 { return miss }
+    let mp = meta_path(cfg, j.name)
+    let pinned = false
+    let bytes = try { std.sys.Fs.read(mp)? } catch { std.sys.IoError { .. } => {
+        // no full packument cached: an exact-version spec can use that version's document
+        if j.pin_ver.is_empty() { return miss }
+        mp = pinned_path(cfg, j.name, j.pin_ver)
+        pinned = true
+        try { std.sys.Fs.read(mp)? } catch { std.sys.IoError { .. } => return miss }
+    } }
+    let (ts, p) = try { bnpm.meta.decode_cache(move bytes, "$mp.blob")? } catch { bnpm.meta.BadMeta { .. } => return miss }
+    if pinned {
+        p.pinned = true
+        p.tags = []
+    }
+    if !cfg.prefer_offline && now_ms - ts > 300_000 {
+        return MetaResult { name: j.name.clone(), pack: .Some(p), from_cache: true, err: "", stale: true }
+    }
+    MetaResult { name: j.name.clone(), pack: .Some(p), from_cache: true, err: "" }
+}
+
+/// Writes this run's fetched packuments to the metadata cache: blob first, then the index
+/// that points into it. Runs after resolution, in parallel, while downloads finish.
+/// Requests metadata for `name`: the tiny `/<name>/latest` document first, unless a range
+/// already showed that the full version list is needed.
+/// `@scope` of a scoped name, else the bare name.
+priv fn family_of(name: str) -> str {
+    if name.starts_with("@") {
+        let slash = name.find("/") ?? return name.clone()
+        return name[1..slash].clone()
+    }
+    name.clone()
+}
+
+/// Whether an exact pin should fetch the version document: root dependencies (few, and they
+/// include the giants like next), and pins inside one release family (typescript-eslint ->
+/// @typescript-eslint/*, next -> @next/*, @angular/* -> @angular/*), whose synchronized
+/// releases make their packuments huge. A pin across families is usually a small package
+/// whose CDN-cached packument beats the registry origin's version document.
+priv fn pin_worthy(e: Engine, w: Want) -> bool {
+    if !e.cfg.pin_family { return true }
+    let .Some(pi) = e.g.find(w.parent) else { return true }
+    let parent = e.g.nodes[pi].name.clone()
+    let pf = family_of(parent)
+    let cf = family_of(w.name)
+    pf == cf || (w.name.starts_with("@") && cf == parent)
+}
+
+/// Whether the package `parent_key` was resolved from an exact-version document.
+priv fn parent_pinned(e: Engine, parent_key: str) -> bool {
+    let .Some(i) = e.g.find(parent_key) else { return false }
+    let .Some(pi) = e.pack_index.lookup(e.g.nodes[i].name) else { return false }
+    e.packs[pi].pinned
+}
+
+/// A spec naming one exact version ("8.44.0"), not a range or tag.
+priv fn is_exact_version(spec: str) -> bool {
+    let t = spec.trim()
+    if t.is_empty() || !(t.byte(0) >= '0' && t.byte(0) <= '9') { return false }
+    for i in 0..t.len() {
+        let c = t.byte(i)
+        if c == ' ' || c == '|' || c == '<' || c == '>' || c == '^' || c == '~' || c == '*' || c == 'x' || c == 'X' { return false }
+    }
+    (try { let _ = bnpm.semver.Version.parse_fast(t)?; true } catch { bnpm.semver.BadSemver { .. } => false })
+}
+
+priv fn fetch_meta(mut e: Engine, name: str) needs { bnpm.sys.Native } {
+    if e.cfg.min_age_ms > 0 {
+        if e.full_pending.contains(name) { return }
+        let id = submit(mut e, packument_url(e.cfg, name), 4)
+        e.req_meta.insert(id, name.clone())
+        return
+    }
+    if !e.need_full.contains(name) && e.exact.lookup(name) is .Some(ver) {
+        let id = submit(mut e, "${packument_url(e.cfg, name)}/$ver", 2)
+        e.req_meta.insert(id, name.clone())
+        let _ = e.req_lite.insert(id)
+        let _ = e.req_pinned.insert(id)
+        e.stats.pinned_requests += 1
+        return
+    }
+    if e.full_pending.contains(name) { return } // already on its way; waiters wait for it
+    if e.cfg.parallel_latest && !e.need_full.contains(name) {
+        let lid = submit(mut e, "${packument_url(e.cfg, name)}/latest", 2)
+        e.req_meta.insert(lid, name.clone())
+        let _ = e.req_lite.insert(lid)
+        e.stats.lite_requests += 1
+        let fid = submit(mut e, packument_url(e.cfg, name), 0)
+        e.req_meta.insert(fid, name.clone())
+        let _ = e.req_bg.insert(fid)
+        let _ = e.full_pending.insert(name.clone())
+        return
+    }
+    if e.cfg.lite_first && !e.need_full.contains(name) {
+        let id = submit(mut e, "${packument_url(e.cfg, name)}/latest", 2)
+        e.req_meta.insert(id, name.clone())
+        let _ = e.req_lite.insert(id)
+        e.stats.lite_requests += 1
+        return
+    }
+    let id = submit(mut e, packument_url(e.cfg, name), 0)
+    e.req_meta.insert(id, name.clone())
+}
+
+priv fn persist_meta(e: Engine) needs { std.tasks.Tasks, std.sys.Fs, bnpm.sys.Native } {
+    if e.fresh_packs.is_empty() || e.cfg.min_age_ms > 0 { return }
+    // only each name's final packument: a full one supersedes a latest-only one
+    let fresh: Set<u64> = []
+    for i in e.fresh_packs { let _ = fresh.insert(i) }
+    let finals: Vec<u64> = []
+    for i in e.pack_index.values_view() {
+        if fresh.contains(i) { finals.push(i) }
+    }
+    let cfg = e.cfg.clone()
+    let now_ms = e.now_ms
+    let packs = e.packs.clone()
+    let _ = std.tasks.par_map_dynamic(finals, 8) { i =>
+        let p = packs[i]
+        let mp = if p.pinned && !p.versions.is_empty() { pinned_path(cfg, p.name, p.versions[0].text) } else { meta_path(cfg, p.name) }
+        // a revalidated cache entry keeps its blob; only the index (timestamp) is rewritten
+        let ok = p.blob.is_empty() || (try { std.sys.Fs.write_atomic("$mp.blob", p.blob)?; true } catch { std.sys.IoError { .. } => false })
+        // a cache entry that could not be written is fetched again next time
+        if ok { let _ = try { std.sys.Fs.write_atomic(mp, bnpm.meta.encode_cache(p, now_ms))? } catch { std.sys.IoError { .. } => () } }
+        0u64
+    }
+}
+
+/// Whether a metadata request resolution must still wait for: a foreground request for a
+/// name that has no full packument yet. A `/latest` request whose full packument already
+/// arrived (from the registry's CDN, usually first) no longer matters, and the origin's
+/// variable latency on it would otherwise stretch every resolution.
+priv fn blocking_meta(e: Engine) -> bool {
+    let ids = e.req_meta.keys_view()
+    let names = e.req_meta.values_view()
+    for k in 0..ids.len() {
+        if e.req_bg.contains(ids[k]) { continue }
+        if e.pack_index.lookup(names[k]) is .Some(pi) {
+            if !e.packs[pi].lite { continue }
+        }
+        return true
+    }
+    false
+}
+
+priv fn is_lite_result(r: MetaResult) -> bool {
+    if r.pack is .Some(p) { p.lite } else { false }
+}
+
+/// After resolution: wait (bounded) for background full packuments and parse them, so the
+/// metadata cache keeps full documents. Runs while extraction proceeds.
+priv fn finish_background(mut e: Engine) needs { std.tasks.Tasks, std.sys.Fs, bnpm.sys.Native } {
+    let deadline = bnpm.sys.Native.now_ms() + 30_000
+    while !e.req_bg.is_empty() && bnpm.sys.Native.now_ms() < deadline {
+        while drain(mut e, 0) == 1 {}
+        if !e.meta_jobs.is_empty() {
+            run_meta_jobs(mut e)
+            continue
+        }
+        let _ = drain(mut e, 20)
+    }
+    if !e.meta_jobs.is_empty() { run_meta_jobs(mut e) }
+}
+
+priv fn run_meta_jobs(mut e: Engine) needs { std.tasks.Tasks, std.sys.Fs, bnpm.sys.Native } {
+    let jobs = std.mem.take(mut e.meta_jobs)
+    let cfg = e.cfg.clone()
+    let now_ms = e.now_ms
+    let results = std.tasks.par_map_dynamic(jobs, 1) { j => meta_work(j, cfg, now_ms) }
+    for r in move results {
+        if r.stale {
+            // Too old to trust as is: ask the registry whether it changed. A 304 reuses it.
+            if r.pack is .Some(old) {
+                let url = if old.pinned && !old.versions.is_empty() { "${packument_url(e.cfg, r.name)}/${old.versions[0].text}" } else if old.lite { "${packument_url(e.cfg, r.name)}/latest" } else { packument_url(e.cfg, r.name) }
+                let kind: u32 = if old.lite { 2 } else { 0 }
+                let id = e.next_id
+                e.next_id += 1
+                let _ = bnpm.sys.Native.net_submit_job(id, url, kind, old.etag)
+                e.req_meta.insert(id, r.name.clone())
+                if old.lite { let _ = e.req_lite.insert(id) }
+                if old.pinned { let _ = e.req_pinned.insert(id) }
+                e.stale_packs.insert(r.name.clone(), old.clone())
+                // 304s are tiny but slow (they reach the registry's origin), so revalidate the
+                // whole stale tree in parallel: guess each package's dependencies from the old
+                // copy and start their revalidations now instead of level by level.
+                prefetch_from(mut e, r.name, old)
+            }
+            continue
+        }
+        if r.pack.is_some() && is_lite_result(r) && e.pack_index.lookup(r.name) is .Some(pi) && !e.packs[pi].lite {
+            continue // the full packument got here first
+        }
+        if r.pack.is_some() {
+            if r.from_cache { e.stats.meta_cache_hits += 1 } else {
+                e.stats.packuments += 1
+                e.fresh_packs.push(e.packs.len())
+            }
+            // move the packument out instead of deep-copying its blob and version list
+            let rr = r
+            let pk = std.mem.replace<Option<bnpm.meta.Packument>>(mut rr.pack, .None)
+            if pk is .Some(p) { add_pack(mut e, rr.name, move p) }
+        } else if r.from_cache {
+            fetch_meta(mut e, r.name)
+        } else {
+            e.errors.push("${r.name}: ${r.err}")
+        }
+    }
+}
+
+priv fn guess(mut e: Engine, name: str, range: str) needs { std.sys.Fs, bnpm.sys.Native } {
+    let list = e.guessed.remove(name) ?? []
+    if !list.contains(range) { list.push(range.clone()) }
+    e.guessed.insert(name.clone(), move list)
+    request_pack(mut e, name)
+}
+
+/// Uses a stale cached packument to guess which versions resolution will pick and requests
+/// their dependencies' metadata right away. Only guesses: resolution uses revalidated data.
+priv fn prefetch_from(mut e: Engine, name: str, old: bnpm.meta.Packument) needs { std.sys.Fs, bnpm.sys.Native } {
+    let specs: Vec<str> = []
+    if e.waiting.get_view(name) is .Some(ws) { for w in ws { specs.push(w.spec.clone()) } }
+    if e.guessed.get_view(name) is .Some(gs) { for g in gs { specs.push(g.clone()) } }
+    for spec in specs {
+        let .Some(vi) = old.pick(spec) else { continue }
+        let m = try { old.manifest(vi)? } catch { bnpm.meta.BadMeta { .. } => continue }
+        for d in m.deps {
+            let (real, range) = split_alias(d.name, d.spec)
+            guess(mut e, real, range)
+        }
+        for d in m.optional_deps {
+            let (real, range) = split_alias(d.name, d.spec)
+            guess(mut e, real, range)
+        }
+    }
+}
+
+priv fn on_meta(mut e: Engine, id: u64, status: i64, move body: Vec<u8>, etag: str) needs { std.sys.Fs, bnpm.sys.Native } {
+    let name = e.req_meta.remove(id) ?? return
+    if e.stats.first_meta_at == 0 { e.stats.first_meta_at = bnpm.sys.Native.now_ms() - e.now_ms }
+    let lite = e.req_lite.remove(id)
+    let pinned = e.req_pinned.remove(id)
+    let bg = e.req_bg.remove(id)
+    if bg && (status == 200 || status == 304 || (status >= 400 && status < 500 && status != 429)) { let _ = e.full_pending.remove(name) }
+    if status == 304 {
+        if e.stale_packs.remove(name) is .Some(p) {
+            // unchanged: reuse the cached copy and refresh its timestamp
+            e.stats.revalidated += 1
+            e.fresh_packs.push(e.packs.len())
+            add_pack(mut e, name, p)
+            return
+        }
+    }
+    let _ = e.stale_packs.remove(name)
+    if status == 200 && !body.is_empty() {
+        e.meta_jobs.push(MetaJob { name, body, lite, pinned, etag: etag.clone() })
+        return
+    }
+    if lite {
+        // no usable latest document (unusual): fall back to the full packument
+        let _ = e.need_full.insert(name.clone())
+        fetch_meta(mut e, name)
+        return
+    }
+    let tries = (e.attempts.lookup(name) ?? 0) + 1
+    e.attempts.insert(name.clone(), tries)
+    if (status < 0 || status >= 500 || status == 429) && tries < 4 {
+        // retry flag (0x100): the engine opens a fresh connection
+        let nid = submit(mut e, packument_url(e.cfg, name), 256)
+        e.req_meta.insert(nid, name.clone())
+        if bg { let _ = e.req_bg.insert(nid) }
+        return
+    }
+    let ws = e.waiting.remove(name) ?? []
+    for w in ws {
+        if !w.optional { e.errors.push("cannot fetch metadata for $name (status $status)") }
+    }
+}
+
+priv fn on_libc(mut e: Engine, id: u64, status: i64, body: [u8]) needs { bnpm.sys.Native } {
+    let .Some(chk) = e.req_libc.remove(id) else { return }
+    // Without an answer, keep the package: installing an extra optional binary is safer than
+    // dropping a needed one.
+    let ok = if status != 200 { true } else {
+        let libs: Vec<str> = []
+        let _ = try {
+            if std.json.Cursor.new(body).opt_field("libc")? is .Some(c) {
+                if c.kind()? == .Array {
+                    let it = c
+                    while it.next_elem()? is .Some(x) {
+                        if x.kind()? == .Str { libs.push(x.as_str()?) }
+                    }
+                } else if c.kind()? == .Str {
+                    libs.push(c.as_str()?)
+                }
+            }
+        } catch { std.json.Bad { .. } => () } // unreadable document: treated as no libc constraint
+        allowed(libs, host_libc())
+    }
+    e.libc_ok.insert(chk.key.clone(), ok)
+    e.work.push(chk.want)
+}

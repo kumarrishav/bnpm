@@ -1,0 +1,25 @@
+namespace bnpm.lock
+
+test "lockfiles are written as version 1" {
+    let out = write(bnpm.install.Graph {}, [])
+    assert out.contains("\"lockfileVersion\": 1,")
+}
+
+test "optionalNames are read back from the lockfile" {
+    let lf = try { read(r#"{"lockfileVersion": 1, "packages": {"a@1.0.0": {"name": "a", "version": "1.0.0", "dependencies": {"f": "f@2.0.0"}, "optionalNames": ["f"]}, "f@2.0.0": {"name": "f", "version": "2.0.0", "optional": true}}}"#)? } catch { LockError { .. } => Lockfile {} }
+    assert lf.graph.nodes.len() == 2
+    assert lf.graph.nodes[0].opt_names == ["f"]
+}
+
+test "a lockfile with a name that escapes node_modules is refused" {
+    let base = "{\n  \"lockfileVersion\": 1,\n  \"specs\": [],\n  \"packages\": {\n"
+    let bad_key = "$base    \"../../x@1.0.0\": { \"name\": \"../../x\", \"version\": \"1.0.0\" }\n  }\n}\n"
+    let bad_dep = "$base    \"ms@2.1.3\": { \"name\": \"ms\", \"version\": \"2.1.3\", \"dependencies\": { \"../evil\": \"ms@2.1.3\" } }\n  }\n}\n"
+    let good = "$base    \"ms@2.1.3\": { \"name\": \"ms\", \"version\": \"2.1.3\" }\n  }\n}\n"
+    for t in [bad_key, bad_dep] {
+        let r = try { let _ = read(t)?; "ok" } catch { LockError { what } => what }
+        assert r.contains("invalid package name")
+    }
+    let r = try { let _ = read(good)?; "ok" } catch { LockError { what } => what }
+    assert r == "ok"
+}

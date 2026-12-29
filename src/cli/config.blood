@@ -1,0 +1,212 @@
+/// Settings that come from the environment, .npmrc and the workspace file: store, registry,
+/// layout, catalogs, release age, tokens and the plain-HTTP policy.
+namespace bnpm
+
+priv fn now() -> i64 needs { bnpm.sys.Native } { bnpm.sys.Native.now_ms() }
+
+priv fn store_root() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("BNPM_STORE") is .Some(s) { return s }
+    let home = std.sys.Env.var("HOME") ?? "/tmp"
+    if std.os.target() is .MacOs { "$home/Library/Caches/bnpm/v1" } else { "$home/.cache/bnpm/v1" }
+}
+
+priv fn read_text(path: str) -> Option<str> needs { std.sys.Fs } {
+    try { Option.Some(std.sys.Fs.read_text(path)?) } catch {
+        std.sys.IoError { .. } => Option<str>.None,
+        std.Malformed { .. } => Option<str>.None,
+    }
+}
+
+/// Everything that determines a resolution, hashed: package.json ranges (root and members),
+/// dev inclusion, overrides, registry, platform and bnpm's version.
+/// The default registry, without a trailing slash: BNPM_REGISTRY, else .npmrc, else npmjs.
+priv fn effective_registry(rc: bnpm.npmrc.NpmRc) -> str needs { std.sys.Env } {
+    std.sys.Env.var("BNPM_REGISTRY") ?? (if rc.registry.is_empty() { "https://registry.npmjs.org" } else { rc.registry[0..rc.registry.len() - 1].clone() })
+}
+
+priv fn memo_key(root: str, specs: Vec<str>, p: bnpm.lock.Project, include_dev: bool) -> str needs { std.sys.Fs, std.sys.Env, bnpm.sys.Native } {
+    let text = std.text.join(specs, "\n")
+    // every registry the resolution can come from: a different .npmrc must not reuse it
+    let rc = load_npmrc(root)
+    text.push("\ndev=${include_dev}\nregistry=${effective_registry(rc)}")
+    for sc in rc.scopes { text.push("\nscope ${sc.name} ${sc.spec}") }
+    text.push("\nplatform=${bnpm.install.host_os()}/${bnpm.install.host_cpu()}/${bnpm.install.host_libc()}\nbnpm=$VERSION")
+    for ov in p.overrides { text.push("\noverride ${ov.name} ${ov.spec}") }
+    let out: Vec<u8> = Vec.filled(64, 0u8)
+    let _ = bnpm.sys.Native.sha512(text, mut out)
+    std.enc.hex_str(out[0..16])
+}
+
+/// The layout asked for, as node_modules/.bnpm/.layout records it: "hoisted" (--linker,
+/// BNPM_LINKER, .npmrc or pnpm-workspace.yaml, in the order [[hoisted_layout]] reads them),
+/// "global" (the global store was asked for: [[global_store_requested]]) or "isolated". It is
+/// what was asked for, not what was built, so a project that falls back to the project-local
+/// layout (trusted scripts, patches) still matches on the next install.
+priv fn requested_layout(root: str, o: Opts) -> str needs { std.sys.Fs, std.sys.Env } {
+    let linker = requested_linker(root, o)
+    if linker == "hoisted" { return linker }
+    if global_store_requested(root, o) { "global" } else { "isolated" }
+}
+
+priv fn requested_linker(root: str, o: Opts) -> str needs { std.sys.Fs, std.sys.Env } {
+    if !o.linker.is_empty() { return if o.linker == "hoisted" { "hoisted" } else { "isolated" } }
+    let env = std.sys.Env.var("BNPM_LINKER") ?? ""
+    if !env.is_empty() { return if env == "hoisted" { "hoisted" } else { "isolated" } }
+    if read_text("$root/.npmrc") is .Some(t) {
+        for line in t.split("\n") {
+            let x = line.trim()
+            if x.starts_with("node-linker") && x.contains("hoisted") { return "hoisted" }
+        }
+    }
+    if read_text("$root/pnpm-workspace.yaml") is .Some(y) {
+        for line in y.split("\n") {
+            if line.trim().starts_with("nodeLinker:") && line.contains("hoisted") { return "hoisted" }
+        }
+    }
+    "isolated"
+}
+
+/// The global virtual store (symlinks into a store shared by all projects: the fastest warm
+/// installs) is opt-in, as in pnpm: --global-store, BNPM_GLOBAL_STORE=1, .npmrc
+/// global-virtual-store=true, or pnpm-workspace.yaml virtualStoreType: global. The default is
+/// the project-local isolated layout, which every bundler can read (some, like Turbopack,
+/// refuse files outside the project).
+priv fn global_store_requested(root: str, o: Opts) -> bool needs { std.sys.Fs, std.sys.Env } {
+    if o.local_store { return false }
+    if o.global_store { return true }
+    let env = std.sys.Env.var("BNPM_GLOBAL_STORE") ?? ""
+    if env == "1" { return true }
+    if env == "0" { return false }
+    if read_text("$root/.npmrc") is .Some(t) {
+        for line in t.split("\n") {
+            let x = line.trim()
+            if x.starts_with("global-virtual-store") && x.contains("true") { return true }
+        }
+    }
+    if read_text("$root/pnpm-workspace.yaml") is .Some(y) {
+        for line in y.split("\n") {
+            let x = line.trim()
+            if x.starts_with("virtualStoreType:") && x.contains("global") { return true }
+        }
+    }
+    false
+}
+
+/// Flat npm-style node_modules: --linker hoisted (bun), node-linker=hoisted in .npmrc or
+/// nodeLinker: hoisted in pnpm-workspace.yaml (pnpm), or BNPM_LINKER=hoisted.
+priv fn hoisted_layout(root: str, o: Opts, rc: bnpm.npmrc.NpmRc) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let v = if !o.linker.is_empty() { o.linker.clone() } else { std.sys.Env.var("BNPM_LINKER") ?? "" }
+    if v.is_empty() && !rc.linker.is_empty() { v = rc.linker.clone() }
+    if v.is_empty() {
+        if read_text("$root/pnpm-workspace.yaml") is .Some(y) {
+            for line in y.split("\n") {
+                let t = line.trim()
+                if t.starts_with("nodeLinker:") { v = t[11..].trim().clone() }
+            }
+        }
+    }
+    v == "hoisted"
+}
+
+priv fn yaml_unquote(v: str) -> str {
+    let t = v.trim()
+    if t.len() >= 2 && ((t.starts_with("'") && t.ends_with("'")) || (t.starts_with("\"") && t.ends_with("\""))) { return t[1..t.len() - 1].clone() }
+    t.clone()
+}
+
+/// Catalog entries from package.json (bun) and pnpm-workspace.yaml (`catalog:` and named
+/// `catalogs:`), as `<catalog>:<package>` -> range.
+priv fn catalogs(root: str, p: bnpm.lock.Project) -> Vec<bnpm.meta.Dep> needs { std.sys.Fs } {
+    let out = p.catalog.clone()
+    let y = read_text("$root/pnpm-workspace.yaml") ?? return out
+    let section = ""
+    let named = ""
+    for raw in y.split("\n") {
+        if raw.trim().is_empty() || raw.trim().starts_with("#") { continue }
+        let indent: u64 = 0
+        while indent < raw.len() && raw.byte(indent) == ' ' { indent += 1 }
+        let t = raw.trim()
+        if indent == 0 {
+            section = if t == "catalog:" { "catalog" } else if t == "catalogs:" { "catalogs" } else { "" }
+            named = ""
+            continue
+        }
+        let key = ""
+        let val = ""
+        if t.ends_with(":") {
+            key = yaml_unquote(t[0..t.len() - 1].clone())
+        } else if t.contains(": ") {
+            let sep = t.find(": ") ?? 0
+            key = yaml_unquote(t[0..sep].clone())
+            val = yaml_unquote(t[sep + 2..].clone())
+        } else {
+            continue
+        }
+        if section == "catalog" && !val.is_empty() {
+            out.push(bnpm.meta.Dep { name: "default:$key", spec: val })
+        } else if section == "catalogs" {
+            if val.is_empty() { named = key } else if !named.is_empty() { out.push(bnpm.meta.Dep { name: "$named:$key", spec: val }) }
+        }
+    }
+    out
+}
+
+/// Minimum release age in ms: --minimum-release-age, BNPM_MINIMUM_RELEASE_AGE, or pnpm's
+/// `minimumReleaseAge` in pnpm-workspace.yaml (all in minutes).
+priv fn min_release_age_ms(root: str, o: Opts) -> i64 needs { std.sys.Fs, std.sys.Env } {
+    let txt = if !o.min_age.is_empty() { o.min_age.clone() } else { std.sys.Env.var("BNPM_MINIMUM_RELEASE_AGE") ?? "" }
+    if txt.is_empty() {
+        if read_text("$root/pnpm-workspace.yaml") is .Some(y) {
+            for line in y.split("\n") {
+                let t = line.trim()
+                if t.starts_with("minimumReleaseAge:") { txt = t[18..].trim().clone() }
+            }
+        }
+    }
+    let minutes = std.num.parse_u64(txt) ?? 0
+    (minutes * 60_000).to_i64()
+}
+
+/// ~/.npmrc, then the project's .npmrc on top.
+priv fn load_npmrc(root: str) -> bnpm.npmrc.NpmRc needs { std.sys.Fs, std.sys.Env } {
+    let rc = bnpm.npmrc.NpmRc {}
+    if std.sys.Env.var("HOME") is .Some(home) {
+        if read_text("$home/.npmrc") is .Some(t) { bnpm.npmrc.apply(mut rc, t) }
+    }
+    if read_text("$root/.npmrc") is .Some(t) { bnpm.npmrc.apply(mut rc, t) }
+    rc
+}
+
+priv fn bytes_h(n: u64) -> str {
+    if n >= 1_048_576 { "${n / 1_048_576}.${(n % 1_048_576) * 10 / 1_048_576} MB" } else { "${n / 1024} KB" }
+}
+
+priv fn rc_u8(rc: i32) -> u8 { if rc < 0 { 1 } else if rc > 255 { 255 } else { rc.to_u8() } }
+
+// ------------------------------------------------------------------ pack
+
+/// Registers a registry token for URLs under `prefix`; warns (without the token) when the
+/// engine refuses it, so requests don't silently go out unauthenticated.
+pub fn add_auth(prefix: str, token: str) needs { std.sys.Stdio, bnpm.sys.Native } {
+    if bnpm.sys.Native.net_add_auth(prefix, token) != 0 {
+        std.sys.Stdio.eprintln("warning: ignoring the auth token for $prefix (empty, over 64 KiB, has a line break, or too many registries)")
+    }
+}
+
+/// Applies the plain-http policy before any request: https always; http only to this machine
+/// and to the hosts in .npmrc `bnpm-allow-http` or `BNPM_ALLOW_HTTP` (comma-separated).
+pub fn apply_http_policy(rc: bnpm.npmrc.NpmRc) needs { std.sys.Env, bnpm.sys.Native } {
+    let hosts = std.text.join(rc.allow_http, ",")
+    let env = std.sys.Env.var("BNPM_ALLOW_HTTP") ?? ""
+    if !env.is_empty() { hosts = if hosts.is_empty() { env } else { "$hosts,$env" } }
+    let _ = bnpm.sys.Native.net_allow_http(hosts)
+}
+
+/// Fails with how to allow it when bnpm would refuse to fetch from registry `url`.
+pub fn check_registry(url: str, what: str) needs { bnpm.sys.Native } fails { CliError } {
+    if bnpm.sys.Native.url_allowed(url) != 0 { return }
+    if url.starts_with("http://") {
+        fail CliError { what: "$what $url uses plain http: bnpm allows http only to this machine; add the host to bnpm-allow-http in .npmrc (or BNPM_ALLOW_HTTP) to trust it" }
+    }
+    fail CliError { what: "$what $url is not an https URL" }
+}

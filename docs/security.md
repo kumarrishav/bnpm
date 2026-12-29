@@ -13,6 +13,8 @@ bnpm treats the registry, tarballs and package metadata as untrusted input.
 - Registry tokens from `.npmrc` (`//host/path/:_authToken`) and `NPM_TOKEN` are sent only to
   URLs under that registry's prefix. Never to tarball hosts, git archive hosts or anywhere a
   redirect leads (curl does not forward custom `Authorization` headers to other hosts).
+  A key without the trailing slash (`//host:_authToken`) covers `//host/` only, never
+  `//host.other.example/` or another port.
 - Scoped registries (`@scope:registry=`) route every request for that scope, so a private
   scope cannot be served by the public registry.
 
@@ -36,6 +38,11 @@ Tarballs are read by Blood's validating tar reader in its strict mode:
   which is published to the store with an atomic rename. A half-written package is never
   visible.
 - Unpacked size is capped (1 GiB per package).
+- Package and alias names become folders under `node_modules`, so a name must be `name` or
+  `@scope/name` with no part that is empty, `.`, `..` or starts with `.`, and no backslash or
+  control character. A dependency, lockfile entry or local link with any other name fails
+  the install; nothing is written outside `node_modules`.
+- Response bodies are capped at 2 GiB.
 
 ## Lifecycle scripts
 
