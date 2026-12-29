@@ -103,8 +103,8 @@ its release archive), on a clean Ubuntu 24.04 container on arm64. `--version` is
 | Yarn 4 | 4.19.0 | 4.2 MB | yes | 236.5 ms |
 
 - Tools marked "yes" also need Node.js, which took 228 MB (v26.15.1). npm comes with it.
-- Bun and Deno are whole JavaScript runtimes, not only package managers; pnpm 12 ships a
-  native build that includes Node.js.
+- Bun and Deno are whole JavaScript runtimes, not only package managers. pnpm 12 and Aube
+  are native programs that need no Node.js to run (pnpm before 12 was JavaScript).
 - bnpm is small partly because it uses the system's libraries instead of carrying its own:
   on Linux, libcurl (HTTP/2 and TLS), OpenSSL's libcrypto and zlib, which most
   distributions already have. Minimal containers may need `libcurl4` installed.
