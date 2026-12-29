@@ -111,6 +111,12 @@ priv fn fetch_meta(mut e: Engine, name: str) needs { bnpm.sys.Native } {
         let _ = e.req_lite.insert(id)
         let _ = e.req_pinned.insert(id)
         e.stats.pinned_requests += 1
+        if e.cfg.pin_race && !e.full_pending.contains(name) {
+            let fid = submit(mut e, packument_url(e.cfg, name), 0)
+            e.req_meta.insert(fid, name.clone())
+            let _ = e.req_race.insert(fid)
+            let _ = e.full_pending.insert(name.clone())
+        }
         return
     }
     if e.full_pending.contains(name) { return } // already on its way; waiters wait for it
@@ -167,7 +173,7 @@ priv fn blocking_meta(e: Engine) -> bool {
     let ids = e.req_meta.keys_view()
     let names = e.req_meta.values_view()
     for k in 0..ids.len() {
-        if e.req_bg.contains(ids[k]) { continue }
+        if e.req_bg.contains(ids[k]) || e.req_race.contains(ids[k]) { continue }
         if e.pack_index.lookup(names[k]) is .Some(pi) {
             if !e.packs[pi].lite { continue }
         }
@@ -273,6 +279,16 @@ priv fn on_meta(mut e: Engine, id: u64, status: i64, move body: Vec<u8>, etag: s
     let lite = e.req_lite.remove(id)
     let pinned = e.req_pinned.remove(id)
     let bg = e.req_bg.remove(id)
+    if e.req_race.remove(id) {
+        let _ = e.full_pending.remove(name)
+        // lost the race: the version document already resolved this name, so the (possibly
+        // huge) packument is not parsed; a later need for other versions fetches it again
+        if e.pack_index.contains(name) {
+            e.stats.race_lost += 1
+            return
+        }
+        e.stats.race_won += 1
+    }
     if bg && (status == 200 || status == 304 || (status >= 400 && status < 500 && status != 429)) { let _ = e.full_pending.remove(name) }
     if status == 304 {
         if e.stale_packs.remove(name) is .Some(p) {

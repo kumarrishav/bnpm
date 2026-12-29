@@ -66,6 +66,10 @@ pub struct Config {
     /// Request `/<name>/latest` alongside each full packument and resolve from it when it
     /// satisfies the range; the full document finishes in the background for the cache.
     pub parallel_latest: bool = true
+    /// Race each exact-version document against the full packument (BNPM_PIN_RACE=0: off).
+    /// The version document comes from the registry's origin (uncached); the packument from its
+    /// CDN, which answers small packages far sooner, while giant packuments lose the race.
+    pub pin_race: bool = true
     /// Fetch `/<name>/<version>` documents for exact-version specs.
     pub pinned_docs: bool = true
     /// Only root and same-family exact pins use version documents.
@@ -97,6 +101,9 @@ pub struct Stats {
     pub lite_misses: u64 = 0
     pub pinned_requests: u64 = 0
     pub revalidated: u64 = 0
+    /// Exact-version races: the full packument arrived first (won) or after (lost).
+    pub race_won: u64 = 0
+    pub race_lost: u64 = 0
     pub done_at: i64 = 0
 }
 
@@ -215,6 +222,9 @@ priv struct Engine {
     req_bg: Set<u64> = []
     /// Names whose full packument is in flight in the background.
     full_pending: Set<str> = []
+    /// Full-packument requests racing an exact-version document: whichever arrives first is
+    /// used, and a late full packument is dropped unparsed. Resolution never waits for them.
+    req_race: Set<u64> = []
     /// name -> the exact version first asked for. Packages that depend on each other by exact
     /// version (monorepo families like @typescript-eslint/*) then need a few-KB version
     /// document instead of a multi-MB packument, on resolution's critical path.

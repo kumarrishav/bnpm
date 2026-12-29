@@ -162,6 +162,7 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
         // off by default: measured slower on 6 of 6 projects than exact-version documents alone
         parallel_latest: (std.sys.Env.var("BNPM_PARALLEL_LATEST") ?? "0") == "1",
         pinned_docs: (std.sys.Env.var("BNPM_PINNED_DOCS") ?? "1") != "0",
+        pin_race: (std.sys.Env.var("BNPM_PIN_RACE") ?? "1") != "0",
         pin_family: (std.sys.Env.var("BNPM_PIN_FAMILY") ?? "1") != "0",
         min_age_ms: min_release_age_ms(root, o),
         catalog: catalogs(root, project),
@@ -344,7 +345,7 @@ priv fn print_summary(o: Opts, g: bnpm.install.Graph, stats: bnpm.install.Stats,
     if o.verbose {
         out.push("timing: prep ${t.resolve - t.start}ms, resolve+fetch+unpack ${t.fetched - t.resolve}ms (network wait ${stats.wait_ms}ms, unpack ${stats.unpack_ms}ms, metadata parse ${stats.meta_ms}ms), link ${t.linked - t.fetched}ms\n")
         for t in stats.trace { out.push("trace $t\n") }
-        out.push("timeline: first metadata at ${stats.first_meta_at}ms, resolved at ${stats.resolved_at}ms, all tarballs in at ${stats.done_at}ms; latest-first ${stats.lite_requests} requests, ${stats.lite_misses} needed the full packument; ${stats.pinned_requests} exact-version documents; ${stats.revalidated} revalidated (304)\n")
+        out.push("timeline: first metadata at ${stats.first_meta_at}ms, resolved at ${stats.resolved_at}ms, all tarballs in at ${stats.done_at}ms; latest-first ${stats.lite_requests} requests, ${stats.lite_misses} needed the full packument; ${stats.pinned_requests} exact-version documents (full packument first in ${stats.race_won}, after in ${stats.race_lost}); ${stats.revalidated} revalidated (304)\n")
     }
     out.push("Done in ${now() - t.start}ms\n")
     std.sys.Stdio.write_out(out) ?? ()
