@@ -172,28 +172,111 @@ priv fn members(root: str, p: bnpm.lock.Project) -> Vec<Member> needs { std.sys.
     if read_text("$root/pnpm-workspace.yaml") is .Some(y) {
         for x in yaml_packages(y) { pats.push(x.clone()) }
     }
+    let dirs: Vec<str> = []
+    let negs: Vec<Vec<str>> = []
+    for pat in pats {
+        if pat.is_empty() { continue }
+        if pat.starts_with("!") { negs.push(glob_segments(pat[1..].clone())); continue }
+        glob_dirs(root, "", glob_segments(pat.clone()), 0, mut dirs, 0)
+    }
     let out: Vec<Member> = []
     let seen: Set<str> = []
-    for pat in pats {
-        if pat.starts_with("!") || pat.is_empty() { continue }
-        let dirs: Vec<str> = []
-        if pat.ends_with("/*") || pat.ends_with("/**") {
-            let base = pat[0..(pat.find("/*") ?? pat.len())].clone()
-            let ents = try { std.sys.Fs.list("$root/$base")? } catch { std.sys.IoError { .. } => [] }
-            for e in ents {
-                if !e.name.starts_with(".") && e.name != "node_modules" { dirs.push("$base/${e.name}") }
-            }
-        } else {
-            dirs.push(if pat.starts_with("./") { pat[2..].clone() } else { pat.clone() })
-        }
-        for d in dirs {
-            if d == "." || !seen.insert(d.clone()) { continue }
-            let text = read_text("$root/$d/package.json") ?? continue
-            let mp = try { bnpm.lock.read_project(text)? } catch { bnpm.lock.LockError { .. } => continue }
-            out.push(Member { path: d.clone(), project: mp.clone() })
-        }
+    for d in dirs {
+        if d == "" || d == "." || !seen.insert(d.clone()) { continue }
+        let excluded = false
+        for n in negs { if glob_matches(n, d) { excluded = true } }
+        if excluded { continue }
+        let text = read_text("$root/$d/package.json") ?? continue
+        let mp = try { bnpm.lock.read_project(text)? } catch { bnpm.lock.LockError { .. } => continue }
+        out.push(Member { path: d.clone(), project: mp.clone() })
     }
     out
+}
+
+/// A workspace pattern's path segments ("./packages/**/*/" -> ["packages", "**", "*"]).
+priv fn glob_segments(pat: str) -> Vec<str> {
+    let p = if pat.starts_with("./") { pat[2..].clone() } else { pat.clone() }
+    let out: Vec<str> = []
+    for s in p.split("/") { if !s.is_empty() && s != "." { out.push(s.clone()) } }
+    out
+}
+
+/// One path segment against a glob segment: `*` any run of characters, `?` one character.
+priv fn seg_match(pat: str, name: str) -> bool {
+    let p: u64 = 0
+    let n: u64 = 0
+    let star: u64 = 0
+    let has_star = false
+    let mark: u64 = 0
+    while n < name.len() {
+        if p < pat.len() && (pat.byte(p) == '?' || pat.byte(p) == name.byte(n)) {
+            p += 1
+            n += 1
+        } else if p < pat.len() && pat.byte(p) == '*' {
+            has_star = true
+            star = p
+            mark = n
+            p += 1
+        } else if has_star {
+            p = star + 1
+            mark += 1
+            n = mark
+        } else {
+            return false
+        }
+    }
+    while p < pat.len() && pat.byte(p) == '*' { p += 1 }
+    p == pat.len()
+}
+
+/// Whether a relative directory path matches a pattern's segments (`**` spans any depth).
+priv fn glob_matches(segs: Vec<str>, path: str) -> bool {
+    let parts: Vec<str> = []
+    for s in path.split("/") { if !s.is_empty() { parts.push(s.clone()) } }
+    glob_match_at(segs, 0, parts, 0)
+}
+
+priv fn glob_match_at(segs: Vec<str>, i: u64, parts: Vec<str>, j: u64) -> bool {
+    if i == segs.len() { return j == parts.len() }
+    if segs[i] == "**" {
+        let k = j
+        while k <= parts.len() {
+            if glob_match_at(segs, i + 1, parts, k) { return true }
+            k += 1
+        }
+        return false
+    }
+    j < parts.len() && seg_match(segs[i], parts[j]) && glob_match_at(segs, i + 1, parts, j + 1)
+}
+
+/// Directories under `root` matching a workspace pattern, as npm and pnpm expand them: `*` and
+/// `?` within a segment, `**` across any depth; node_modules and dot-folders are never entered.
+priv fn glob_dirs(root: str, base: str, segs: Vec<str>, i: u64, mut out: Vec<str>, depth: u64) needs { std.sys.Fs } {
+    if i == segs.len() {
+        out.push(base.clone())
+        return
+    }
+    let seg = segs[i].clone()
+    let here = if base.is_empty() { root.clone() } else { "$root/$base" }
+    if seg == "**" {
+        glob_dirs(root, base, segs, i + 1, mut out, depth)
+        if depth >= 16 { return }
+        let ents = try { std.sys.Fs.list(here)? } catch { std.sys.IoError { .. } => [] }
+        for e in ents {
+            if e.kind is .Dir && !e.name.starts_with(".") && e.name != "node_modules" {
+                glob_dirs(root, if base.is_empty() { e.name.clone() } else { "$base/${e.name}" }, segs, i, mut out, depth + 1)
+            }
+        }
+    } else if seg.contains("*") || seg.contains("?") {
+        let ents = try { std.sys.Fs.list(here)? } catch { std.sys.IoError { .. } => [] }
+        for e in ents {
+            if e.kind is .Dir && !e.name.starts_with(".") && e.name != "node_modules" && seg_match(seg, e.name) {
+                glob_dirs(root, if base.is_empty() { e.name.clone() } else { "$base/${e.name}" }, segs, i + 1, mut out, depth + 1)
+            }
+        }
+    } else {
+        glob_dirs(root, if base.is_empty() { seg.clone() } else { "$base/$seg" }, segs, i + 1, mut out, depth + 1)
+    }
 }
 
 /// Lockfile spec lines for the root and every member, so editing any package.json
@@ -207,13 +290,22 @@ priv fn workspace_specs(p: bnpm.lock.Project, ms: Vec<Member>, include_dev: bool
     lines
 }
 
-/// Whether a member's dependency is satisfied by a sibling member (workspace: protocol, or a
-/// plain dependency on a member's name, as bun does).
+/// Whether a dependency is satisfied by a workspace member, as npm decides it: a `workspace:`
+/// spec always is; a plain version range is when the member of that name has a version in the
+/// range (so `"@dev/core": "^1.0.0"` links the local 1.x member, while a range the member's
+/// version misses, like `^6` against a local 8.x, still comes from the registry).
 priv fn member_target(root: str, ms: Vec<Member>, d: bnpm.meta.Dep) -> Option<str> {
     for m in ms {
-        if m.project.name == d.name && (d.spec.starts_with("workspace:") || !is_local(d.spec)) {
-            return .Some("link:$root/${m.path}")
-        }
+        if m.project.name != d.name { continue }
+        if d.spec.starts_with("workspace:") { return .Some("link:$root/${m.path}") }
+        if is_local(d.spec) || d.spec.starts_with("npm:") { return .None }
+        // "*", "" and "latest" accept any local version, as npm's workspace linking does
+        if d.spec == "*" || d.spec.is_empty() || d.spec == "latest" { return .Some("link:$root/${m.path}") }
+        let ok = try {
+            let r = bnpm.semver.Range.parse(d.spec)?
+            r.test(bnpm.semver.Version.parse(m.project.version)?)
+        } catch { bnpm.semver.BadSemver { .. } => false }
+        return if ok { .Some("link:$root/${m.path}") } else { .None }
     }
     .None
 }

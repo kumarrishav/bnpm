@@ -571,9 +571,10 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
     }
     let wants_ws: Vec<bnpm.meta.Dep> = []
     for d in wants {
-        if d.spec.starts_with("workspace:") {
-            if member_target(root, ms, d) is .Some(t) { root_locals.push(bnpm.meta.Dep { name: d.name.clone(), spec: t }) }
-        } else {
+        // a root dependency a member satisfies links to it, as npm does (workspace: or a range)
+        if member_target(root, ms, d) is .Some(t) {
+            root_locals.push(bnpm.meta.Dep { name: d.name.clone(), spec: t })
+        } else if !d.spec.starts_with("workspace:") {
             wants_ws.push(d.clone())
         }
     }

@@ -4,6 +4,8 @@ namespace bnpm.lock
 
 pub struct Project {
     pub name: str = ""
+    /// `version`, used to decide whether a workspace member satisfies a sibling's range.
+    pub version: str = ""
     pub deps: Vec<bnpm.meta.Dep> = []
     pub dev_deps: Vec<bnpm.meta.Dep> = []
     pub optional_deps: Vec<bnpm.meta.Dep> = []
@@ -77,6 +79,7 @@ pub fn read_project(text: str) -> Project fails { LockError } {
         let it = root
         while it.next_field()? is .Some(f) {
             if f.key_eq("name") && f.value.kind()? == .Str { p.name = f.value.as_str()? }
+            if f.key_eq("version") && f.value.kind()? == .Str { p.version = f.value.as_str()? }
             else if f.key_eq("dependencies") { str_map(f.value, mut p.deps)? }
             else if f.key_eq("devDependencies") { str_map(f.value, mut p.dev_deps)? }
             else if f.key_eq("optionalDependencies") { str_map(f.value, mut p.optional_deps)? }
