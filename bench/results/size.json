@@ -1,0 +1,70 @@
+{
+  "arch": "aarch64",
+  "node": "v26.15.1",
+  "node_bytes": 228315927,
+  "tools": [
+    {
+      "tool": "bnpm",
+      "version": "0.3.3",
+      "bytes": 1556376,
+      "needs_node": "no",
+      "version_ms": 0.7
+    },
+    {
+      "tool": "Bun",
+      "version": "1.5.0",
+      "bytes": 142622985,
+      "needs_node": "no",
+      "version_ms": 0.9
+    },
+    {
+      "tool": "Deno",
+      "version": "2.9.10",
+      "bytes": 87720773,
+      "needs_node": "no",
+      "version_ms": 2.3
+    },
+    {
+      "tool": "Aube",
+      "version": "2.14.0",
+      "bytes": 61215311,
+      "needs_node": "no",
+      "version_ms": 3.4
+    },
+    {
+      "tool": "pnpm",
+      "version": "12.31.0",
+      "bytes": 58395989,
+      "needs_node": "no",
+      "version_ms": 22.4
+    },
+    {
+      "tool": "vlt",
+      "version": "1.10.1",
+      "bytes": 11342006,
+      "needs_node": "yes",
+      "version_ms": 75.7
+    },
+    {
+      "tool": "npm",
+      "version": "12.2.3",
+      "bytes": 12468241,
+      "needs_node": "yes",
+      "version_ms": 69.3
+    },
+    {
+      "tool": "Yarn 1",
+      "version": "1.22.22",
+      "bytes": 5340559,
+      "needs_node": "yes",
+      "version_ms": 129
+    },
+    {
+      "tool": "Yarn 4",
+      "version": "4.19.0",
+      "bytes": 4220486,
+      "needs_node": "yes",
+      "version_ms": 236.5
+    }
+  ]
+}

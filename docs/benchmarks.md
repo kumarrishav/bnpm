@@ -83,6 +83,35 @@ This is the slowest case, and the one where Bun is strongest.
 | Large | 1.94 s | 1.73 s | **1.46 s** |
 | Babylon.js | **9.04 s** | 9.22 s | 10.7 s |
 
+## Size of each tool
+
+How much each package manager takes up itself, before it installs anything. Every tool is
+installed the way the benchmark installs it (`npm install -g` into its own folder; bnpm from
+its release archive), on a clean Ubuntu 24.04 container on arm64. `--version` is the mean of
+30 runs, a measure of start-up cost.
+
+| Tool | Version | On disk | Needs Node.js | `--version` |
+|---|---|---|---|---|
+| bnpm | 0.3.3 | 1.6 MB | no | 0.7 ms |
+| Bun | 1.5.0 | 142.6 MB | no | 0.9 ms |
+| Deno | 2.9.10 | 87.7 MB | no | 2.3 ms |
+| Aube | 2.14.0 | 61.2 MB | no | 3.4 ms |
+| pnpm | 12.31.0 | 58.4 MB | no | 22.4 ms |
+| npm | 12.2.3 | 12.5 MB | yes | 69.3 ms |
+| vlt | 1.10.1 | 11.3 MB | yes | 75.7 ms |
+| Yarn 1 | 1.22.22 | 5.3 MB | yes | 129 ms |
+| Yarn 4 | 4.19.0 | 4.2 MB | yes | 236.5 ms |
+
+- Tools marked "yes" also need Node.js, which took 228 MB (v26.15.1). npm comes with it.
+- Bun and Deno are whole JavaScript runtimes, not only package managers; pnpm 12 ships a
+  native build that includes Node.js.
+- bnpm is small partly because it uses the system's libraries instead of carrying its own:
+  on Linux, libcurl (HTTP/2 and TLS), OpenSSL's libcrypto and zlib, which most
+  distributions already have. Minimal containers may need `libcurl4` installed.
+- Yarn 6 (rc) and upm are not measured. Reproduce with
+  [`bench/size.sh`](https://github.com/kumarrishav/bnpm/blob/main/bench/size.sh); the
+  numbers are in [`bench/results/size.json`](https://github.com/kumarrishav/bnpm/blob/main/bench/results/size.json).
+
 ## Where bnpm is slower
 
 - **Adding a package** takes about three times as long as Bun, almost all of it waiting for the network ([#7](https://github.com/kumarrishav/bnpm/issues/7)).
