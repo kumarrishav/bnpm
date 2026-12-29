@@ -274,19 +274,10 @@ pub fn read_specs(text: str) -> Vec<str> fails { LockError } {
 pub fn read(text: str) -> Lockfile fails { LockError } {
     try {
         let lf = Lockfile {}
-        // Whether packages carry `optionalNames`, so optional flags can be recomputed. bnpm
-        // 0.3.0 wrote lockfiles without them; 0.3.1 to 0.3.3 marked theirs "lockfileVersion": 2.
-        // The format is still version 1 (it changes only with a deliberate bump), so this is
-        // read from the content: a file that has optionalNames, or no optional package at all,
-        // loses nothing by recomputing; any other keeps its stored flags.
-        let v2 = false
-        let names = false
-        let flagged = false
+        // "lockfileVersion" is 1 (0.3.1 to 0.3.3 wrote the same format as 2); nothing reads it yet
         let it = std.json.Cursor.new(text)
         while it.next_field()? is .Some(f) {
-            if f.key_eq("lockfileVersion") {
-                v2 = f.value.as_u64()? >= 2
-            } else if f.key_eq("specs") {
+            if f.key_eq("specs") {
                 str_list(f.value, mut lf.specs)?
             } else if f.key_eq("importers") {
                 str_map(f.value, mut lf.graph.root_deps)?
@@ -319,13 +310,10 @@ pub fn read(text: str) -> Lockfile fails { LockError } {
                     if v.opt_field("cpu")? is .Some(x) { str_list(x, mut n.cpu)? }
                     if v.opt_field("libc")? is .Some(x) { str_list(x, mut n.libc)? }
                     if v.opt_field("optionalNames")? is .Some(x) { str_list(x, mut n.opt_names)? }
-                    if !n.opt_names.is_empty() { names = true }
-                    if n.optional { flagged = true }
                     let _ = lf.graph.add(move n)
                 }
             }
         }
-        lf.graph.opt_info = v2 || names || !flagged
         lf
     } catch {
         std.json.Bad { .. } => fail LockError { what: "bnpm-lock.json is not valid JSON" }
