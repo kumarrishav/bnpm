@@ -33,11 +33,12 @@ bnpm exec tsc --noEmit
 
 ## bnpm dlx
 
-Runs a package without adding it to your project, like `npx`. Short form: `bnpm x`.
+Runs a package without adding it to your project, like `npx`. Short forms: `bnpm x`, and `bnpx`, which the installer adds next to `bnpm`.
 
 ```sh
 bnpm dlx cowsay hi
 bnpm dlx create-vite@latest my-app
+bnpx cowsay hi
 ```
 
 The package is kept in the store, so the next run starts faster.
