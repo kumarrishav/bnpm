@@ -129,3 +129,11 @@ test "pick like npm: skip deprecated versions when another satisfies" {
         assert p.versions[k].text == "3.6.0"
     }
 }
+
+test "package names that would leave node_modules are refused" {
+    for ok in ["ms", "@types/node", "lodash.merge", "_underscore", "UPPER", "a-b_c~d"] { assert valid_name(ok) }
+    for bad in ["", "..", ".", "../x", "../../escaped", "a/b", "@scope", "@scope/", "@/x", "@scope/..", "@scope/../x", "@../x", ".hidden", "@s/.x", "a\\b", "a\nb"] {
+        assert !valid_name(bad)
+    }
+    assert !valid_name(std.text.repeat("a", 215))
+}

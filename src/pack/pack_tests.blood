@@ -1,0 +1,50 @@
+namespace bnpm.pack
+
+/// A package with dist/ (ignored by git) and src/, plus the given .npmignore bytes when
+/// `npmignore` is set; "" when it cannot be made.
+priv fn package_at(base: str, npmignore: Option<Vec<u8>>) -> str needs { std.sys.Fs } {
+    try {
+        let root = std.sys.Fs.resolve(base)?
+        std.sys.Fs.make_dir_all("$root/dist")?
+        std.sys.Fs.make_dir_all("$root/src")?
+        std.sys.Fs.write_atomic("$root/package.json", "{\"name\":\"p\",\"version\":\"1.0.0\"}")?
+        std.sys.Fs.write_atomic("$root/dist/index.js", "x")?
+        std.sys.Fs.write_atomic("$root/src/index.ts", "x")?
+        std.sys.Fs.write_atomic("$root/.gitignore", "dist\n")?
+        if npmignore is .Some(b) { std.sys.Fs.write("$root/.npmignore", b)? }
+        root
+    } catch { std.sys.IoError { .. } => "" }
+}
+
+priv fn files(root: str) -> Result<Vec<str>, str> needs { std.sys.Fs } {
+    try { Result.Ok(select(root, std.bytes.of_str("{\"name\":\"p\",\"version\":\"1.0.0\"}"))?) } catch { PackError { what } => Result.Err(what) }
+}
+
+test "without .npmignore, .gitignore applies" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bnpm")?
+        let r = files(package_at(t.path(), .None))
+        assert r is .Ok(_)
+        if r is .Ok(f) { assert !f.contains("dist/index.js") && f.contains("src/index.ts") }
+        std.r#test.TempDir.close(move t)?
+    }
+}
+
+test "an empty .npmignore replaces .gitignore, as npm does" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bnpm")?
+        let r = files(package_at(t.path(), .Some([])))
+        assert r is .Ok(_)
+        if r is .Ok(f) { assert f.contains("dist/index.js") && f.contains("src/index.ts") }
+        std.r#test.TempDir.close(move t)?
+    }
+}
+
+test "an unreadable .npmignore is an error, not an empty one" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bnpm")?
+        let r = files(package_at(t.path(), .Some([0xff, 0xfe, 0x0a])))
+        assert r is .Err(_)
+        std.r#test.TempDir.close(move t)?
+    }
+}

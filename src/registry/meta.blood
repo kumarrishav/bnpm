@@ -1,6 +1,26 @@
 /// Registry metadata: lazily scanned packuments and per-version manifests.
 namespace bnpm.meta
 
+/// Whether `name` is safe as a package or alias name. Every name becomes a folder under
+/// node_modules, and names come from untrusted packages and lockfiles, so this is npm's
+/// naming rule where it matters for paths: "name" or "@scope/name", no part empty, "." or
+/// "..", or starting with "."; no backslash or control character; at most 214 bytes.
+pub fn valid_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 214 { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if b < 0x20 || b == 0x7f || b == 0x5c { return false }
+    }
+    let parts = name.split("/")
+    let scoped = name.starts_with("@")
+    if parts.len() != (if scoped { 2 } else { 1 }) { return false }
+    for k in 0..parts.len() {
+        let p = if scoped && k == 0 { parts[0][1..].clone() } else { parts[k].clone() }
+        if p.is_empty() || p.starts_with(".") { return false }
+    }
+    true
+}
+
 pub struct Dep {
     /// The name the dependent imports (an alias for `npm:` specs).
     pub name: str

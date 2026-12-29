@@ -65,7 +65,20 @@ priv fn drop_entry(p: str) needs { std.sys.Fs, bnpm.sys.Native } {
         let _ = bnpm.sys.Native.unlink(p)
         return
     }
-    let _ = try { std.sys.Fs.remove_tree(p)? } catch { std.sys.IoError { .. } => () }
+    bnpm.sys.best_effort_remove_tree(p)
+}
+
+/// Refuses a graph with a package or alias name that is not a plain folder name. The resolver
+/// and lockfile reader already refuse them; this is the last check before names become paths.
+priv fn check_names(g: bnpm.install.Graph) fails { LinkError } {
+    let bad = Option<str>.None
+    for n in g.nodes {
+        if !n.name.is_empty() && !bnpm.meta.valid_name(n.name) { bad = .Some(n.name.clone()) }
+        for d in n.deps { if !bnpm.meta.valid_name(d.name) { bad = .Some(d.name.clone()) } }
+    }
+    for d in g.root_deps { if !bnpm.meta.valid_name(d.name) { bad = .Some(d.name.clone()) } }
+    for im in g.importers { for d in im.deps { if !bnpm.meta.valid_name(d.name) { bad = .Some(d.name.clone()) } } }
+    if bad is .Some(b) { fail LinkError { what: "invalid package name \"$b\"" } }
 }
 
 priv fn safe_rel(p: str) -> bool {
@@ -239,6 +252,7 @@ pub fn signature(g: bnpm.install.Graph, i: u64) -> str {
 }
 
 pub fn link(root: str, store: str, g: bnpm.install.Graph, global: bool, local_names: Vec<str>, unchanged: Set<str>) -> LinkStats needs { std.tasks.Tasks, std.sys.Fs, bnpm.sys.Native } fails { LinkError } {
+    check_names(g)?
     if global { return link_global(root, store, g, local_names)? }
     let st = LinkStats {}
     for n in g.nodes { st.dirs.push(pkg_path(root, n)) }
@@ -331,7 +345,7 @@ pub fn link_members(root: str, g: bnpm.install.Graph, dirs: Vec<str>) -> u64 nee
     let n: u64 = 0
     for im in g.importers {
         let nm = "$root/${im.path}/node_modules"
-        let _ = try { std.sys.Fs.make_dir_all("$nm/.bin")? } catch { std.sys.IoError { .. } => () }
+        bnpm.sys.best_effort_mkdirs("$nm/.bin")
         let made: Set<str> = []
         for d in im.deps {
             let .Some(i) = g.find(d.spec) else { continue }
@@ -369,6 +383,7 @@ priv fn slot_in(anc: str, alias: str) -> str {
 /// version is reused; one that would collide with a different version is nested directly
 /// under its dependent (affecting nothing else); otherwise it goes to the top level.
 pub fn link_hoisted(root: str, store: str, g: bnpm.install.Graph) -> LinkStats needs { std.tasks.Tasks, std.sys.Fs, bnpm.sys.Native } fails { LinkError } {
+    check_names(g)?
     let st = LinkStats {}
     for _ in g.nodes { st.dirs.push("") }
     let placed: Map<str, u64> = []
@@ -441,7 +456,7 @@ pub fn link_hoisted(root: str, store: str, g: bnpm.install.Graph) -> LinkStats n
                 // the slot's own parent (node_modules/@scope for a scoped package; the slot's
                 // name, not the package's, for an npm: alias)
                 let parent = std.path.parent(dest) ?? "$root/node_modules"
-                let _ = try { std.sys.Fs.make_dir_all(parent)? } catch { std.sys.IoError { .. } => () }
+                bnpm.sys.best_effort_mkdirs(parent)
                 let rc = bnpm.sys.Native.clone_tree(src, dest)
                 if rc != 0 && rc != 17 { "copy ${n.key} failed (errno $rc)" } else { "" }
             } catch {

@@ -271,6 +271,17 @@ pub fn read_specs(text: str) -> Vec<str> fails { LockError } {
     }
 }
 
+/// The first name in a locked package that is not a plain folder name: its own name, the name
+/// in its key ("name@version") or a dependency alias. Names become paths under node_modules.
+priv fn bad_names(n: bnpm.install.Node) -> Option<str> {
+    let at = if n.key.starts_with("@") { (n.key[1..].rfind("@") ?? 0) + 1 } else { n.key.rfind("@") ?? 0 }
+    let key_name = if at == 0 { n.key.clone() } else { n.key[0..at].clone() }
+    if !bnpm.meta.valid_name(key_name) { return .Some(key_name) }
+    if !n.name.is_empty() && !bnpm.meta.valid_name(n.name) { return .Some(n.name.clone()) }
+    for d in n.deps { if !bnpm.meta.valid_name(d.name) { return .Some(d.name.clone()) } }
+    .None
+}
+
 pub fn read(text: str) -> Lockfile fails { LockError } {
     try {
         let lf = Lockfile {}
@@ -310,12 +321,14 @@ pub fn read(text: str) -> Lockfile fails { LockError } {
                     if v.opt_field("cpu")? is .Some(x) { str_list(x, mut n.cpu)? }
                     if v.opt_field("libc")? is .Some(x) { str_list(x, mut n.libc)? }
                     if v.opt_field("optionalNames")? is .Some(x) { str_list(x, mut n.opt_names)? }
+                    if bad_names(n) is .Some(b) { fail LockError { what: "bnpm-lock.json: invalid package name \"$b\"" } }
                     let _ = lf.graph.add(move n)
                 }
             }
         }
         lf
     } catch {
-        std.json.Bad { .. } => fail LockError { what: "bnpm-lock.json is not valid JSON" }
+        std.json.Bad { .. } => fail LockError { what: "bnpm-lock.json is not valid JSON" },
+        _ => ?
     }
 }

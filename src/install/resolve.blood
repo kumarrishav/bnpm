@@ -45,6 +45,12 @@ priv fn unsupported(spec: str) -> bool {
 
 priv fn process_want(mut e: Engine, w0: Want) needs { std.sys.Fs, bnpm.sys.Native } {
     let w = w0.clone()
+    // names become folders under node_modules: "../x" must never get that far
+    if !bnpm.meta.valid_name(w.alias) || (!w.name.is_empty() && !bnpm.meta.valid_name(w.name)) {
+        let from = if w.parent.is_empty() { "package.json" } else { w.parent.clone() }
+        e.errors.push("$from: invalid package name \"${w.alias}\"${if w.name != w.alias && !w.name.is_empty() { " (${w.name})" } else { "" }}")
+        return
+    }
     if w.spec.starts_with("catalog:") {
         let cat0 = w.spec[8..].trim().clone()
         let cat = if cat0.is_empty() { "default" } else { cat0 }

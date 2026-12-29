@@ -135,7 +135,7 @@ priv fn build_entry(store: str, g: bnpm.install.Graph, hashes: Vec<str>, i: u64,
     let tmp = "$store/gvs/.tmp-${bnpm.install.key_dir(n.key)}-${hashes[i]}"
     if bnpm.sys.Native.kind(tmp) != 0 {
         // left over from an interrupted install
-        let _ = try { std.sys.Fs.remove_tree(tmp)? } catch { std.sys.IoError { .. } => () }
+        bnpm.sys.best_effort_remove_tree(tmp)
     }
     let nm = "$tmp/node_modules"
     if bnpm.sys.Native.mkdir(tmp) != 0 || bnpm.sys.Native.mkdir(nm) != 0 { return (0, "mkdir $nm") }
@@ -163,7 +163,7 @@ priv fn build_entry(store: str, g: bnpm.install.Graph, hashes: Vec<str>, i: u64,
     let published = try { std.sys.Fs.rename(tmp, final_dir)?; true } catch { std.sys.IoError { .. } => false }
     if !published {
         // another install published the same closure first
-        let _ = try { std.sys.Fs.remove_tree(tmp)? } catch { std.sys.IoError { .. } => () }
+        bnpm.sys.best_effort_remove_tree(tmp)
     }
     if moved {
         // the content now lives in the entry: point the store index at it

@@ -247,9 +247,9 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
     }
     let new_lock = bnpm.lock.write(g, specs)
     if !from_memo && !fresh && bumped.is_empty() && min_release_age_ms(root, o) == 0 {
-        let _ = try { std.sys.Fs.make_dir_all("${store_root()}/memo")? } catch { std.sys.IoError { .. } => () }
+        bnpm.sys.best_effort_mkdirs("${store_root()}/memo")
         let mp = if memo_path.is_empty() { "${store_root()}/memo/${memo_key(root, specs, project, include_dev)}" } else { memo_path.clone() }
-        let _ = try { std.sys.Fs.write_atomic(mp, "${now()}\n$new_lock")? } catch { std.sys.IoError { .. } => () }
+        bnpm.sys.best_effort_write(mp, "${now()}\n$new_lock")
     }
     // --frozen-lockfile / ci never rewrite the lockfile (it already matched package.json)
     if new_lock != disk_lock && !o.frozen {
@@ -279,7 +279,7 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
     let hoisted = hoisted_layout(root, o, cfg.npmrc)
     // leaving a hoisted layout: its real package folders would block the isolated links
     if !hoisted && (read_text("$root/node_modules/.bnpm/.layout") ?? "") == "hoisted" {
-        let _ = try { std.sys.Fs.remove_tree("$root/node_modules")? } catch { std.sys.IoError { .. } => () }
+        try { std.sys.Fs.remove_tree("$root/node_modules")? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot remove node_modules to leave the hoisted layout: delete it and install again" } }
     }
     let ls = if hoisted {
         try { bnpm.link.link_hoisted(root, cfg.store, g)? } catch { bnpm.link.LinkError { what } => fail CliError { what } }
@@ -302,12 +302,16 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
         link_locals("$root/$path", [d.clone()])?
     }
     // replaced on every install (Native.write_file only creates new files)
-    let _ = try { std.sys.Fs.write_atomic("$root/node_modules/.bnpm/.layout", if hoisted { "hoisted" } else if global_store_requested(root, o) { "global" } else { "isolated" })? } catch { std.sys.IoError { .. } => () }
-    let _ = try { std.sys.Fs.write_atomic(links_path, links)? } catch { std.sys.IoError { .. } => () }
+    let layout_ok = write_record("$root/node_modules/.bnpm/.layout", if hoisted { "hoisted" } else if global_store_requested(root, o) { "global" } else { "isolated" })
+    let records_ok = write_record(links_path, links) && layout_ok
     apply_patches(root, cfg.store, g, ls.dirs, project)?
     let t_linked = now()
     let scripts = run_scripts(root, g, ls.dirs, project, o)?
-    let _ = try { std.sys.Fs.write_atomic(state_path, if o.frozen { lock_text.clone() } else { new_lock.clone() })? } catch { std.sys.IoError { .. } => () }
+    // .state lets the next install skip all work, so it is written only when the layout and
+    // link records beside it are current; otherwise the next install relinks.
+    if !records_ok || !write_record(state_path, if o.frozen { lock_text.clone() } else { new_lock.clone() }) {
+        bnpm.sys.best_effort_remove(state_path)
+    }
     for w in warnings { std.sys.Stdio.eprintln("warn: $w") }
     if o.quiet { return 0 }
     print_summary(o, g, stats, ls, scripts, Timings { start: t0, resolve: t_resolve, fetched: t_fetched, linked: t_linked })
@@ -315,6 +319,15 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
 }
 
 
+
+
+/// Writes one of node_modules/.bnpm's records (.layout, .links, .state), warning when it
+/// cannot. Returns whether it was written.
+priv fn write_record(path: str, text: str) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    let ok = try { std.sys.Fs.write_atomic(path, text)?; true } catch { std.sys.IoError { .. } => false }
+    if !ok { std.sys.Stdio.eprintln("warn: cannot write $path; the next install will relink") }
+    ok
+}
 
 /// When each install phase ended (ms clock), for the summary.
 @derive(Copy) priv struct Timings { start: i64, resolve: i64, fetched: i64, linked: i64 }

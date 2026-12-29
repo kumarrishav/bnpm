@@ -68,14 +68,15 @@ priv fn local_target(root: str, spec: str) -> str {
 /// `link:` / `file:` directory dependencies: a symlink to the folder, as pnpm does for `link:`.
 priv fn link_locals(root: str, locals: Vec<bnpm.meta.Dep>) needs { std.sys.Fs, bnpm.sys.Native } fails { CliError } {
     for d in locals {
+        if !bnpm.meta.valid_name(d.name) { fail CliError { what: "invalid package name \"${d.name}\"" } }
         let target = local_target(root, d.spec)
         if bnpm.sys.Native.kind(target) != 1 { fail CliError { what: "${d.name}: ${d.spec} is not a directory" } }
         let link = "$root/node_modules/${d.name}"
         // a member with no registry dependencies has no node_modules yet
         let parent = if d.name.starts_with("@") { "$root/node_modules/${d.name[0..(d.name.find("/") ?? 0)]}" } else { "$root/node_modules" }
-        let _ = try { std.sys.Fs.make_dir_all(parent)? } catch { std.sys.IoError { .. } => () }
+        bnpm.sys.best_effort_mkdirs(parent)
         if bnpm.sys.Native.kind(link) != 0 {
-            let _ = try { std.sys.Fs.remove_tree(link)? } catch { std.sys.IoError { .. } => () }
+            bnpm.sys.best_effort_remove_tree(link)
         }
         if bnpm.sys.Native.symlink(target, link) != 0 { fail CliError { what: "cannot link ${d.name}" } }
     }

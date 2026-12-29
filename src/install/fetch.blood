@@ -104,6 +104,7 @@ priv fn early_local_copy(vdir: str, store: str, key: str, store_key: str) needs 
     let at = if key.starts_with("@") { (key[1..].rfind("@") ?? 0) + 1 } else { key.rfind("@") ?? 0 }
     if at == 0 { return }
     let name = key[0..at].clone()
+    if !bnpm.meta.valid_name(name) { return }
     let base = "$vdir/${key_dir(key)}/node_modules"
     let dest = "$base/$name"
     if bnpm.sys.Native.kind(dest) != 0 { return }
@@ -173,13 +174,13 @@ pub fn run(cfg: Config, wants: Vec<bnpm.meta.Dep>, wants_optional: Vec<bnpm.meta
     e.now_ms = bnpm.sys.Native.now_ms()
     e.stats.tracing = cfg.trace
     // one metadata folder per registry in use (default and .npmrc scopes)
-    let _ = try { std.sys.Fs.make_dir_all("${cfg.store}/meta/${reg_dir(cfg, "x")}")? } catch { std.sys.IoError { .. } => () }
+    bnpm.sys.best_effort_mkdirs("${cfg.store}/meta/${reg_dir(cfg, "x")}")
     for sc in cfg.npmrc.scopes {
-        let _ = try { std.sys.Fs.make_dir_all("${cfg.store}/meta/${reg_dir(cfg, "${sc.name}/x")}")? } catch { std.sys.IoError { .. } => () }
+        bnpm.sys.best_effort_mkdirs("${cfg.store}/meta/${reg_dir(cfg, "${sc.name}/x")}")
     }
-    let _ = try { std.sys.Fs.make_dir_all("${cfg.store}/tmp")? } catch { std.sys.IoError { .. } => () }
-    let _ = try { std.sys.Fs.make_dir_all("${cfg.store}/gvs")? } catch { std.sys.IoError { .. } => () }
-    let _ = try { std.sys.Fs.make_dir_all("${cfg.store}/pkgs")? } catch { std.sys.IoError { .. } => () }
+    bnpm.sys.best_effort_mkdirs("${cfg.store}/tmp")
+    bnpm.sys.best_effort_mkdirs("${cfg.store}/gvs")
+    bnpm.sys.best_effort_mkdirs("${cfg.store}/pkgs")
     for d in wants {
         let (real, spec) = split_alias(d.name, d.spec)
         e.work.push(Want { parent: "", alias: d.name.clone(), name: real, spec, optional: false })

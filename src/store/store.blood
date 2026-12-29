@@ -123,7 +123,7 @@ priv fn write_entry(base: str, rel: str, data: [u8], mode: u32, mut made: Set<st
     let rc = bnpm.sys.Native.write_file(full, data, m)
     if rc == 17 {
         // duplicate entry: last one wins, as with tar
-        let _ = try { std.sys.Fs.remove(full)? } catch { std.sys.IoError { .. } => () }
+        bnpm.sys.best_effort_remove(full)
         if bnpm.sys.Native.write_file(full, data, m) != 0 { fail StoreError { what: "write $full" } }
     } else if rc != 0 {
         fail StoreError { what: "write $full (errno $rc)" }
@@ -155,7 +155,7 @@ pub fn add_tarball(root: str, key: str, integ: Integrity, tgz: [u8], bins: Vec<s
     let final_dir = pkg_dir(root, key)
     let tmp = "$root/tmp/$key"
     if bnpm.sys.Native.kind(tmp) != 0 {
-        let _ = try { std.sys.Fs.remove_tree(tmp)? } catch { std.sys.IoError { .. } => () }
+        bnpm.sys.best_effort_remove_tree(tmp)
     }
     // Streaming: zlib inflates 256 KiB at a time, Blood's tar reader validates each entry,
     // and file bytes go straight to their file as they arrive. Memory stays at the chunk
@@ -165,7 +165,7 @@ pub fn add_tarball(root: str, key: str, integ: Integrity, tgz: [u8], bins: Vec<s
     defer { bnpm.sys.Native.gz_close(gz) }
     let dfd = bnpm.sys.Native.dir_open(tmp)
     if dfd == -2 {
-        let _ = try { std.sys.Fs.make_dir_all("$root/tmp")? } catch { std.sys.IoError { .. } => () }
+        bnpm.sys.best_effort_mkdirs("$root/tmp")
         dfd = bnpm.sys.Native.dir_open(tmp)
     }
     if dfd < 0 { fail StoreError { what: "cannot create $tmp (errno ${-dfd})" } }
@@ -312,7 +312,7 @@ pub fn add_tarball(root: str, key: str, integ: Integrity, tgz: [u8], bins: Vec<s
     let shard = parent_of(final_dir)
     let mk = bnpm.sys.Native.mkdir(shard)
     if mk != 0 && mk != 17 {
-        let _ = try { std.sys.Fs.make_dir_all(shard)? } catch { std.sys.IoError { .. } => () }
+        bnpm.sys.best_effort_mkdirs(shard)
     }
     let listed = try {
         std.sys.Fs.rename(tmp, final_dir)?
@@ -320,7 +320,7 @@ pub fn add_tarball(root: str, key: str, integ: Integrity, tgz: [u8], bins: Vec<s
     } catch {
         std.sys.IoError { .. } => {
             // another install published it first
-            let _ = try { std.sys.Fs.remove_tree(tmp)? } catch { std.sys.IoError { .. } => () }
+            bnpm.sys.best_effort_remove_tree(tmp)
             if !has(root, key) { fail StoreError { what: "publish $key" } }
             false
         }

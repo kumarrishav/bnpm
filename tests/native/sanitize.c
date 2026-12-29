@@ -51,6 +51,8 @@ static void decode_all_ways(const uint8_t *gz, size_t n, size_t plain_len, int v
         total += r;
     }
     if (valid) CHECK(total == (int64_t)plain_len && st[1] == 1);
+    uint64_t past[2] = {(uint64_t)n + 1, 0}; // input offset beyond the buffer
+    CHECK(bn_gz_step(h, gz, n, buf, sizeof buf, past, 2) == -1);
     bn_gz_close(h);
     free(out);
 }
@@ -114,6 +116,15 @@ static void test_tokens(void) {
     CHECK(auth_for("https://npm.acme.dev/@acme/x") != NULL);
     CHECK(auth_for("https://registry.npmjs.org/x") == NULL);
     CHECK(auth_for("http://npm.acme.dev/@acme/x") == NULL); // never over plain http off this machine
+    // An .npmrc key with no trailing slash ("//corp.example:_authToken") gives a prefix that
+    // must not match other hosts or ports that merely start with the same text.
+    CHECK(bn_net_add_auth((const uint8_t *)"https://corp.example", 20, (const uint8_t *)tok, 6) == 0);
+    CHECK(auth_for("https://corp.example/x") != NULL);
+    CHECK(auth_for("https://corp.example") != NULL);
+    CHECK(auth_for("https://corp.example.evil.example/x.tgz") == NULL);
+    CHECK(auth_for("https://corp.example:8443/x.tgz") == NULL);
+    CHECK(auth_for("https://corp.examplex/x.tgz") == NULL);
+    CHECK(auth_for("https://npm.acme.dev.evil.example/x.tgz") == NULL);
 }
 
 static void test_write_tree(void) {
@@ -130,6 +141,8 @@ static void test_write_tree(void) {
     CHECK(bn_write_tree((const uint8_t *)base, strlen(base), (const uint8_t *)blob, sizeof blob - 1, idx, 18) == 0);
     uint64_t past[] = {0, 0644, 0, 5, 17, 500};
     CHECK((bn_write_tree((const uint8_t *)base, strlen(base), (const uint8_t *)blob, sizeof blob - 1, past, 6) & 0xffffffff) == EINVAL);
+    uint64_t wrap[] = {0, 0644, UINT64_MAX - 1, 4, 0, 0}; // offset + length wraps around
+    CHECK((bn_write_tree((const uint8_t *)base, strlen(base), (const uint8_t *)blob, sizeof blob - 1, wrap, 6) & 0xffffffff) == EINVAL);
     uint64_t abs_path[] = {0, 0644, 0, 1, 0, 0};
     CHECK((bn_write_tree((const uint8_t *)base, strlen(base), (const uint8_t *)"/", 1, abs_path, 6) & 0xffffffff) == EINVAL);
     char cmd[400];
