@@ -83,6 +83,17 @@ See [docs/architecture.md](docs/architecture.md) for the install pipeline. In sh
 
 Unit tests sit next to the code as `*_tests.blood` files in the same namespace.
 
+## Releasing (maintainers)
+
+1. Open a pull request that bumps the version in `package.blood`, `src/version.blood` and
+   `native/version.h` (CI checks they agree) and moves **Unreleased** in `CHANGELOG.md`
+   under a `## <version> — <date>` heading.
+2. Merging it runs `.github/workflows/release.yml`: a draft release with that changelog
+   section as notes, and the Linux x64/arm64 binaries attached after tests and e2e pass.
+3. On a Mac, build and attach the macOS arm64 archive (`bnpm-macos-arm64.tar.gz` and its
+   `.sha256`) and a combined `SHA256SUMS`, then publish the draft. Publishing creates the
+   tag and deploys the docs site.
+
 ## Reporting bugs and security issues
 
 - Bugs and speed reports: open an issue using one of the templates.

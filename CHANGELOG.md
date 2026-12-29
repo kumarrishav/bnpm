@@ -44,6 +44,7 @@ a minor or patch release may contain breaking changes, which are listed under **
 - Contributor guide, security policy, code of conduct, issue and pull request templates.
 - Sources moved under `src/` by area; CI runs lint, end-to-end and sanitizer checks.
 - The docs site is published when a release is published, not on every merge.
+- Merging a version bump creates a draft release with the Linux binaries attached.
 
 ## 0.3.3 — 2026-12-28
 
