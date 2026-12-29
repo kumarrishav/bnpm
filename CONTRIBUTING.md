@@ -85,14 +85,31 @@ Unit tests sit next to the code as `*_tests.blood` files in the same namespace.
 
 ## Releasing (maintainers)
 
-1. Open a pull request that bumps the version in `package.blood`, `src/version.blood` and
-   `native/version.h` (CI checks they agree) and moves **Unreleased** in `CHANGELOG.md`
-   under a `## <version> — <date>` heading.
-2. Merging it runs `.github/workflows/release.yml`: a draft release with that changelog
-   section as notes; Linux x64, Linux arm64 and macOS arm64 binaries, each tested (unit +
-   e2e) and attached; a combined `SHA256SUMS`. Only when every platform succeeded is the
-   release published (creating the tag) and the docs site deployed. Until then installs get
-   the previous release. If a build fails, fix it and run the workflow again by hand.
+A release is a merged version-bump pull request; GitHub Actions does the rest.
+
+1. **Open a version-bump pull request.**
+   - Set the new version in `package.blood`, `src/version.blood` and `native/version.h`
+     (CI fails if they differ).
+   - In `CHANGELOG.md`, move the entries under **Unreleased** to a new
+     `## <version> — <date>` heading, leaving **Unreleased** empty. This section becomes
+     the release notes.
+   - Before 1.0.0, breaking changes are allowed but go under **Breaking**.
+2. **Merge it.** `.github/workflows/release.yml` then:
+   1. creates a draft release `v<version>` with that changelog section as notes. Drafts are
+      invisible: `install.sh` keeps installing the previous release;
+   2. builds Linux x64, Linux arm64 and macOS arm64, runs the unit tests and
+      `tests/e2e.sh` on each, and attaches each archive with its `.sha256`;
+   3. when all three succeeded, attaches a combined `SHA256SUMS`, publishes the release
+      (this creates the tag and makes it the latest) and deploys the docs site from the
+      same commit.
+3. **Check it** on the Actions tab (workflow *release*) and the Releases page.
+
+If a build fails, the release stays a draft and nothing changes for users. Fix the cause in
+a pull request, merge it, then run the workflow by hand: Actions > release > Run workflow on
+`main`. It reuses the draft and replaces its files.
+
+The docs site only changes with a release. To publish a docs-only correction in between,
+run Actions > docs > Run workflow on `main`.
 
 ## Reporting bugs and security issues
 
