@@ -33,3 +33,20 @@ test "remote specs normalize to archive URLs; registry specs do not" {
     assert remote_url("file:../lib") == ""
     assert remote_url("github:owner/repo#semver:^1") == ""
 }
+
+test "packageExtensions add missing dependencies to matching versions only" {
+    let exts: Vec<bnpm.meta.Dep> = [
+        bnpm.meta.Dep { name: "react-redux@^7\tpeerDependencies\treact-dom", spec: "*" },
+        bnpm.meta.Dep { name: "@x/a\tdependencies\tms", spec: "^2" },
+        bnpm.meta.Dep { name: "@x/a\tdependencies\tdebug", spec: "^9" },
+    ]
+    let m = bnpm.meta.Manifest { name: "react-redux", version: "7.2.9" }
+    apply_extensions(mut m, exts)
+    assert m.peer_deps.len() == 1 && m.peer_deps[0].name == "react-dom"
+    let old = bnpm.meta.Manifest { name: "react-redux", version: "6.0.0" }
+    apply_extensions(mut old, exts)
+    assert old.peer_deps.is_empty()
+    let a = bnpm.meta.Manifest { name: "@x/a", version: "1.0.0", deps: [bnpm.meta.Dep { name: "debug", spec: "4.3.4" }] }
+    apply_extensions(mut a, exts)
+    assert a.deps.len() == 2 && a.deps[0].spec == "4.3.4" && a.deps[1].name == "ms"
+}

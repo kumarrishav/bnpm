@@ -55,6 +55,14 @@ mkdir -p "$work/flags"; cd "$work/flags"; echo '{"name":"flags","version":"1.0.0
 "$bin" run nope --if-present || fail "--if-present should exit 0"
 [ "$(cd / && "$bin" -C "$work/flags" run hi)" = hi ] || fail "-C did not run in the folder"; ok
 
+step ".npmrc save-exact, package-lock=false and pnpm.packageExtensions"
+mkdir -p "$work/rc"; cd "$work/rc"
+echo '{"name":"rc","version":"1.0.0","pnpm":{"packageExtensions":{"debug@4":{"dependencies":{"left-pad":"1.3.0"}}}}}' > package.json
+printf 'save-exact=true\npackage-lock=false\n' > .npmrc
+"$bin" add debug@^4.3.0 >/dev/null; has package.json '"debug":"4.'; lacks package.json '"debug":"^'
+[ ! -e bnpm-lock.json ] || fail "package-lock=false still wrote a lockfile"
+ls node_modules/.bnpm | grep -q '^left-pad@1.3.0$' || fail "packageExtensions did not add left-pad"; ok
+
 # --- a workspace ------------------------------------------------------------------------
 w="$work/ws"; mkdir -p "$w/apps/web" "$w/apps/api"; cd "$w"
 echo '{"name":"ws","private":true,"workspaces":["apps/*"]}' > package.json
