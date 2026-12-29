@@ -464,6 +464,23 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
     let lock_text = read_text(lock_path) ?? ""
     // what is on disk (lock_text may come from the resolution memo instead)
     let disk_lock = lock_text.clone()
+    // The hidden lockfile, as npm keeps node_modules/.package-lock.json: node_modules/.bnpm/.state
+    // is the lockfile of the install that built node_modules. With bnpm-lock.json gone but
+    // node_modules still there, one that matches package.json stands in for it (and is written
+    // back), so nothing is resolved again. Never for --frozen-lockfile / ci, which need the real one.
+    let from_hidden = false
+    if lock_text.is_empty() && !o.update && !o.frozen {
+        if read_text("$root/node_modules/.bnpm/.state") is .Some(h) {
+            let matches = try {
+                let hl = bnpm.lock.read(h)?
+                hl.specs == specs
+            } catch { bnpm.lock.LockError { .. } => false }
+            if matches {
+                lock_text = h
+                from_hidden = true
+            }
+        }
+    }
     // Resolution memo: with no lockfile, reuse the resolution of these exact inputs when it is
     // as fresh as cached metadata may be (5 minutes) - the same answer a resolution would give.
     let memo_path = "${store_root()}/memo/${memo_key(root, specs, project, include_dev)}"
@@ -584,6 +601,9 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
     let state_path = "$root/node_modules/.bnpm/.state"
     let same_layout = (read_text("$root/node_modules/.bnpm/.layout") ?? "isolated") == requested_layout(root, o)
     if fresh && !from_memo && same_layout && (read_text(state_path) ?? "") == lock_text && locals.is_empty() && member_locals.is_empty() {
+        if from_hidden {
+            let _ = try { std.sys.Fs.write_atomic(lock_path, lock_text)? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot write bnpm-lock.json" } }
+        }
         if !o.quiet { std.sys.Stdio.write_out("Already up to date (${now() - t0}ms)\n") ?? () }
         return 0
     }
