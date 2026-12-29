@@ -6,8 +6,6 @@ env:
   BLOOD_VERSION: "0.0.26"
 jobs:
   test:
-    # macOS is tested manually before each release (hosted macOS runners are not available
-    # to this repository)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -31,4 +29,17 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: sudo apt-get update && sudo apt-get install -y clang libcurl4-openssl-dev libssl-dev zlib1g-dev
+      - run: tests/sanitize.sh
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install Blood
+        run: |
+          curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh" | sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: blood pkg fetch
+      - run: blood test
+      - run: blood build bnpm.main -o bnpm
+      - run: tests/e2e.sh ./bnpm
       - run: tests/sanitize.sh
