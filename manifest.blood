@@ -1,0 +1,198 @@
+namespace bnpm
+
+// ------------------------------------------------------------------ package.json editing
+//
+// `add`, `remove` and `update --latest` edit package.json as text, so the file keeps its key
+// order, indentation and everything bnpm doesn't touch. A small JSON scanner finds the exact
+// byte ranges (strings and escapes, nested objects and arrays), so a minified or one-line
+// package.json is edited as safely as a pretty-printed one.
+
+priv const DEP_SECTIONS: [str; 4] = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"]
+
+/// One member of a JSON object: the raw key (between its quotes), where the member starts (its
+/// opening quote) and where its value starts and ends (exclusive).
+priv struct JMember {
+    key: str
+    start: u64
+    value: u64
+    end: u64
+}
+
+priv fn jws(t: str, i: u64) -> u64 {
+    let k = i
+    while k < t.len() && (t.byte(k) == ' ' || t.byte(k) == '\n' || t.byte(k) == '\r' || t.byte(k) == '\t') { k += 1 }
+    k
+}
+
+/// The index just past the JSON value that starts at `i` (string, object, array or literal).
+priv fn jskip(t: str, i: u64) -> u64 {
+    if i >= t.len() { return i }
+    let c = t.byte(i)
+    if c == '"' {
+        let k = i + 1
+        while k < t.len() && t.byte(k) != '"' { k += if t.byte(k) == '\\' { 2 } else { 1 } }
+        return if k + 1 < t.len() { k + 1 } else { t.len() }
+    }
+    if c == '{' || c == '[' {
+        let depth: u64 = 0
+        let k = i
+        while k < t.len() {
+            let b = t.byte(k)
+            if b == '"' { k = jskip(t, k); continue }
+            if b == '{' || b == '[' { depth += 1 }
+            if b == '}' || b == ']' {
+                depth -= 1
+                if depth == 0 { return k + 1 }
+            }
+            k += 1
+        }
+        return k
+    }
+    let k = i
+    while k < t.len() && t.byte(k) != ',' && t.byte(k) != '}' && t.byte(k) != ']' && t.byte(k) != ' ' && t.byte(k) != '\n' && t.byte(k) != '\r' && t.byte(k) != '\t' { k += 1 }
+    k
+}
+
+/// The members of the object whose `{` is at `open`.
+priv fn jmembers(t: str, open: u64) -> Vec<JMember> {
+    let out: Vec<JMember> = []
+    let k = jws(t, open + 1)
+    while k < t.len() && t.byte(k) == '"' {
+        let kend = jskip(t, k)
+        let key = t[k + 1..kend - 1].clone()
+        let colon = jws(t, kend)
+        if colon >= t.len() || t.byte(colon) != ':' { break }
+        let v = jws(t, colon + 1)
+        let vend = jskip(t, v)
+        out.push(JMember { key, start: k, value: v, end: vend })
+        k = jws(t, vend)
+        if k < t.len() && t.byte(k) == ',' { k = jws(t, k + 1) } else { break }
+    }
+    out
+}
+
+/// The closing `}` of the object whose `{` is at `open`.
+priv fn jclose(t: str, open: u64) -> u64 { jskip(t, open) - 1 }
+
+/// The `{` of the top-level object, if the file is one.
+priv fn jroot(t: str) -> Option<u64> {
+    let k = jws(t, 0)
+    if k < t.len() && t.byte(k) == '{' { .Some(k) } else { .None }
+}
+
+/// The `{` of a top-level dependency section's object, if present.
+priv fn jsection(t: str, section: str) -> Option<u64> {
+    let .Some(r) = jroot(t) else { return .None }
+    for m in jmembers(t, r) {
+        if m.key == section && m.value < t.len() && t.byte(m.value) == '{' { return .Some(m.value) }
+    }
+    .None
+}
+
+priv fn jquote(s: str) -> str {
+    let out = "\""
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '"' || b == '\\' { out.push("\\") }
+        out.push(s[i..i + 1].clone())
+    }
+    out.push("\"")
+    out
+}
+
+/// Whether any dependency section lists `name`.
+priv fn manifest_has(text: str, name: str) -> bool {
+    for s in DEP_SECTIONS {
+        if jsection(text, s) is .Some(o) {
+            for m in jmembers(text, o) { if m.key == name { return true } }
+        }
+    }
+    false
+}
+
+/// Drops `name` from every dependency section, with its comma, keeping the rest as written.
+priv fn remove_from_manifest(text: str, name: str) -> str {
+    let t = text.clone()
+    for s in DEP_SECTIONS {
+        let .Some(o) = jsection(t, s) else { continue }
+        let ms = jmembers(t, o)
+        let k: u64 = 0
+        while k < ms.len() && ms[k].key != name { k += 1 }
+        if k == ms.len() { continue }
+        t = if ms.len() == 1 {
+            // the only entry: leave an empty object
+            "${t[0..o + 1]}${t[jclose(t, o)..]}"
+        } else if k + 1 < ms.len() {
+            // not the last: up to where the next entry starts (its comma and spacing go too)
+            "${t[0..ms[k].start]}${t[ms[k + 1].start..]}"
+        } else {
+            // the last: from the end of the previous value (its comma goes too)
+            "${t[0..ms[k - 1].end]}${t[ms[k].end..]}"
+        }
+    }
+    t
+}
+
+/// Replaces the spec of `name` in whichever dependency section holds it.
+priv fn set_spec_anywhere(text: str, name: str, spec: str) -> str {
+    let t = text.clone()
+    for s in DEP_SECTIONS {
+        let .Some(o) = jsection(t, s) else { continue }
+        for m in jmembers(t, o) {
+            if m.key == name {
+                t = "${t[0..m.value]}${jquote(spec)}${t[m.end..]}"
+                break
+            }
+        }
+    }
+    t
+}
+
+/// The whitespace a pretty-printed file puts before an object's members (e.g. "\n    "), or
+/// "" for a compact one; for an empty object, one indent step deeper than `outer`.
+priv fn member_sep(t: str, open: u64, outer: str) -> str {
+    let ms = jmembers(t, open)
+    if ms.len() > 0 { return t[open + 1..ms[0].start].clone() }
+    if outer.contains("\n") { "$outer  " } else { outer.clone() }
+}
+
+/// The text between a key and its value in this object (":" or ": "), from its first member,
+/// else from the enclosing object's, else ": ".
+priv fn colon_of(t: str, open: u64, outer: str) -> str {
+    let ms = jmembers(t, open)
+    if ms.len() > 0 { return t[ms[0].start + ms[0].key.len() + 2..ms[0].value].clone() }
+    outer.clone()
+}
+
+/// Sets `name` to `spec` in `section`, adding the section (after the last top-level member)
+/// when the file has none. Indentation follows what the file already uses.
+priv fn add_to_manifest(text: str, section: str, name: str, spec: str) -> str {
+    let .Some(r) = jroot(text) else { return text.clone() }
+    let top_sep = member_sep(text, r, "\n")
+    let top_colon = colon_of(text, r, ": ")
+    if jsection(text, section) is .Some(o) {
+        let entry = "${jquote(name)}${colon_of(text, o, top_colon)}${jquote(spec)}"
+        let ms = jmembers(text, o)
+        for m in ms {
+            if m.key == name { return "${text[0..m.value]}${jquote(spec)}${text[m.end..]}" }
+        }
+        if ms.is_empty() {
+            let inner = member_sep(text, o, top_sep)
+            let close_sep = if top_sep.contains("\n") { top_sep.clone() } else { "" }
+            return "${text[0..o + 1]}$inner$entry$close_sep${text[jclose(text, o)..]}"
+        }
+        let sep = member_sep(text, o, top_sep)
+        let last = ms[ms.len() - 1].end
+        return "${text[0..last]},$sep$entry${text[last..]}"
+    }
+    let entry = "${jquote(name)}$top_colon${jquote(spec)}"
+    let ms = jmembers(text, r)
+    let inner = if top_sep.contains("\n") { "$top_sep  " } else { "" }
+    let block = "${jquote(section)}$top_colon{$inner$entry${if top_sep.contains("\n") { top_sep.clone() } else { "" }}}"
+    if ms.is_empty() {
+        let close_nl = if top_sep.contains("\n") { "\n" } else { "" }
+        return "${text[0..r + 1]}$top_sep$block$close_nl${text[jclose(text, r)..]}"
+    }
+    let last = ms[ms.len() - 1].end
+    "${text[0..last]},$top_sep$block${text[last..]}"
+}

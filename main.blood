@@ -339,35 +339,6 @@ priv fn split_add(arg: str) -> (str, str) {
     (n, r)
 }
 
-/// Inserts or replaces `"name": "spec"` in the given section of package.json text.
-priv fn add_to_manifest(text: str, section: str, name: str, spec: str) -> str {
-    let entry = "\"$name\": \"$spec\""
-    let key = "\"$section\""
-    if !text.contains(key) {
-        let end = text.len()
-        while end > 0 && text.byte(end - 1) != '}' { end -= 1 }
-        if end == 0 { return text.clone() }
-        let head = text[0..end - 1].trim_end().clone()
-        let sep = if head.ends_with("{") { "" } else { "," }
-        return "$head$sep\n  $key: {\n    $entry\n  }\n}\n"
-    }
-    let at = text.find(key) ?? 0
-    let open = text.find_from("{", at) ?? return text.clone()
-    let close = text.find_from("}", open) ?? return text.clone()
-    let body = text[open + 1..close].clone()
-    let needle = "\"$name\""
-    if body.contains(needle) {
-        let p = body.find(needle) ?? 0
-        let line_end = body.find_from("\n", p) ?? body.len()
-        let comma = body[p..line_end].trim_end().ends_with(",")
-        let repl = if comma { "$entry," } else { entry.clone() }
-        let new_body = "${body[0..p]}$repl${body[line_end..]}"
-        return "${text[0..open + 1]}$new_body${text[close..]}"
-    }
-    let trimmed = body.trim_end()
-    let sep = if trimmed.trim().is_empty() { "" } else { "," }
-    "${text[0..open + 1]}$trimmed$sep\n    $entry\n  ${text[close..]}"
-}
 
 priv fn run_scripts(root: str, g: bnpm.install.Graph, dirs: Vec<str>, p: bnpm.lock.Project, o: Opts) -> u64 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, bnpm.sys.Native } fails { CliError } {
     if o.ignore_scripts { return 0 }
@@ -672,7 +643,16 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
     let ls = if hoisted {
         try { bnpm.link.link_hoisted(root, cfg.store, g)? } catch { bnpm.link.LinkError { what } => fail CliError { what } }
     } else {
-        try { bnpm.link.link(root, cfg.store, g, global, local_names)? } catch { bnpm.link.LinkError { what } => fail CliError { what } }
+        // what the previous install built, by package signature (from node_modules' own lockfile)
+        let unchanged: Set<str> = []
+        if same_layout {
+            if read_text(state_path) is .Some(prev) {
+                if (try { Option.Some(bnpm.lock.read(prev)?.graph) } catch { bnpm.lock.LockError { .. } => Option<bnpm.install.Graph>.None }) is .Some(pg) {
+                    for i in 0..pg.nodes.len() { if !pg.nodes[i].skip { let _ = unchanged.insert(bnpm.link.signature(pg, i)) } }
+                }
+            }
+        }
+        try { bnpm.link.link(root, cfg.store, g, global, local_names, unchanged)? } catch { bnpm.link.LinkError { what } => fail CliError { what } }
     }
     link_locals(root, locals)?
     if !g.importers.is_empty() { let _ = bnpm.link.link_members(root, g, ls.dirs) }

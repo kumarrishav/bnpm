@@ -226,7 +226,19 @@ priv fn link_global(root: str, store: str, g: bnpm.install.Graph, local_names: V
     st
 }
 
-pub fn link(root: str, store: str, g: bnpm.install.Graph, global: bool, local_names: Vec<str>) -> LinkStats needs { std.tasks.Tasks, std.sys.Fs, bnpm.sys.Native } fails { LinkError } {
+/// A package's place in the graph: its key and the keys its dependencies resolve to. When
+/// node_modules was built from a graph with the same signature for a package, its directory
+/// and dependency links are already right and `link` leaves them alone.
+pub fn signature(g: bnpm.install.Graph, i: u64) -> str {
+    let parts: Vec<str> = []
+    for d in g.nodes[i].deps {
+        if g.find(d.spec) is .Some(j) { if !g.nodes[j].skip { parts.push("${d.name}=${g.nodes[j].key}") } }
+    }
+    parts.sort()
+    "${g.nodes[i].key} ${std.text.join(parts, ",")}"
+}
+
+pub fn link(root: str, store: str, g: bnpm.install.Graph, global: bool, local_names: Vec<str>, unchanged: Set<str>) -> LinkStats needs { std.tasks.Tasks, std.sys.Fs, bnpm.sys.Native } fails { LinkError } {
     if global { return link_global(root, store, g, local_names)? }
     let st = LinkStats {}
     for n in g.nodes { st.dirs.push(pkg_path(root, n)) }
@@ -237,8 +249,14 @@ pub fn link(root: str, store: str, g: bnpm.install.Graph, global: bool, local_na
     let live: Set<str> = []
     for n in g.nodes { let _ = live.insert(bnpm.install.key_dir(n.key)) }
     // 1+2. per package, in parallel: clone the store dir, then link its dependencies beside it
+    // (packages whose signature is unchanged since node_modules was built, and whose
+    // directory is still there, need nothing: an add or remove touches only what changed)
     let idx: Vec<u64> = []
-    for i in 0..g.nodes.len() { idx.push(i) }
+    for i in 0..g.nodes.len() {
+        let n = g.nodes[i]
+        if !n.skip && unchanged.contains(signature(g, i)) && bnpm.sys.Native.kind("$vdir/${bnpm.install.key_dir(n.key)}/node_modules/${n.name}") != 0 { continue }
+        idx.push(i)
+    }
     let results = std.tasks.par_map_dynamic(idx, 4) { i => link_one(vdir, store, g, i) }
     for r in move results {
         let (cloned, links, err) = r
@@ -289,6 +307,20 @@ pub fn link(root: str, store: str, g: bnpm.install.Graph, global: bool, local_na
     for ent in virt {
         if ent.name == "node_modules" || ent.name.starts_with(".") || live.contains(ent.name) { continue }
         drop_entry("$vdir/${ent.name}")
+    }
+    // hidden-hoist links of names the graph no longer has (they would dangle once their
+    // package directory is pruned above)
+    let hn = "$vdir/node_modules"
+    let hents = try { std.sys.Fs.list(hn)? } catch { std.sys.IoError { .. } => [] }
+    for ent in hents {
+        if ent.name.starts_with("@") {
+            let inner = try { std.sys.Fs.list("$hn/${ent.name}")? } catch { std.sys.IoError { .. } => [] }
+            for e2 in inner {
+                if !hoisted.contains("${ent.name}/${e2.name}") { drop_entry("$hn/${ent.name}/${e2.name}") }
+            }
+        } else if !ent.name.starts_with(".") && !hoisted.contains(ent.name) {
+            drop_entry("$hn/${ent.name}")
+        }
     }
     st
 }

@@ -44,66 +44,6 @@ priv const HELP: str = """
 
 // ------------------------------------------------------------------ package.json helpers
 
-priv fn is_dep_section(line: str) -> bool {
-    let t = line.trim()
-    (t.starts_with("\"dependencies\"") || t.starts_with("\"devDependencies\"") || t.starts_with("\"optionalDependencies\"") || t.starts_with("\"peerDependencies\"")) && t.ends_with("{")
-}
-
-priv fn manifest_has(text: str, name: str) -> bool {
-    let key = "\"$name\""
-    let inside = false
-    for line in text.split("\n") {
-        if is_dep_section(line) { inside = true; continue }
-        if inside && line.trim().starts_with("}") { inside = false; continue }
-        if inside && line.trim().starts_with(key) { return true }
-    }
-    false
-}
-
-/// Drops `"name": ...` from every dependency section, fixing the trailing comma.
-priv fn remove_from_manifest(text: str, name: str) -> str {
-    let key = "\"$name\""
-    let out: Vec<str> = []
-    let inside = false
-    for line in text.split("\n") {
-        if is_dep_section(line) {
-            inside = true
-            out.push(line.clone())
-            continue
-        }
-        if inside && line.trim().starts_with("}") {
-            inside = false
-            // the removed entry may have been the last one: drop the dangling comma
-            let last = out.len() - 1
-            let prev = out[last].trim_end().clone()
-            if prev.ends_with(",") { out[last] = prev[0..prev.len() - 1].clone() }
-            out.push(line.clone())
-            continue
-        }
-        if inside && line.trim().starts_with(key) { continue }
-        out.push(line.clone())
-    }
-    std.text.join(out, "\n")
-}
-
-/// Replaces the spec of `name` in whichever dependency section holds it.
-priv fn set_spec_anywhere(text: str, name: str, spec: str) -> str {
-    let key = "\"$name\""
-    let out: Vec<str> = []
-    let inside = false
-    for line in text.split("\n") {
-        if is_dep_section(line) { inside = true }
-        else if inside && line.trim().starts_with("}") { inside = false }
-        else if inside && line.trim().starts_with(key) {
-            let indent = line[0..(line.find("\"") ?? 0)].clone()
-            let comma = if line.trim_end().ends_with(",") { "," } else { "" }
-            out.push("$indent\"$name\": \"$spec\"$comma")
-            continue
-        }
-        out.push(line.clone())
-    }
-    std.text.join(out, "\n")
-}
 
 priv fn with_spec(p: bnpm.lock.Project, name: str, spec: str) -> bnpm.lock.Project {
     let q = p.clone()
