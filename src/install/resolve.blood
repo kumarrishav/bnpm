@@ -162,6 +162,10 @@ priv fn process_want(mut e: Engine, w0: Want) needs { std.sys.Fs, bnpm.sys.Nativ
         return
     }
     if !fits { e.warnings.push("$key is not built for ${host_os()}/${host_cpu()}") }
+    if !m.deprecated.is_empty() {
+        if w.parent.is_empty() || w.parent.starts_with(IMPORTER) { e.deprecated_direct.push("$key: ${m.deprecated}") }
+        else if !e.deprecated_sub.contains(key) { e.deprecated_sub.push(key.clone()) }
+    }
     let n = Node {
         key: key.clone(),
         name: w.name.clone(),
@@ -331,4 +335,52 @@ priv fn drain(mut e: Engine, timeout_ms: i32) -> i32 needs { std.sys.Fs, bnpm.sy
         }
     }
     1
+}
+
+
+/// Peer dependencies the resolved graph does not satisfy: a peer at a version outside the
+/// requested range, or a required peer that is missing. Reported as warnings, as pnpm does.
+priv fn peer_warnings(e: Engine) -> Vec<str> needs { bnpm.sys.Native } {
+    let out: Vec<str> = []
+    for n in e.g.nodes {
+        if n.skip { continue }
+        for p in n.peers {
+            let (real, spec) = split_alias(p.name, p.spec)
+            let got = ""
+            for d in n.deps {
+                if d.name == p.name {
+                    if e.g.find(d.spec) is .Some(i) { got = e.g.nodes[i].version.clone() }
+                }
+            }
+            if got.is_empty() {
+                if !n.peer_optional.contains(p.name) { out.push("${n.key} is missing its peer $real@$spec") }
+                continue
+            }
+            let ok = try {
+                bnpm.semver.Range.parse(spec)?.test(bnpm.semver.Version.parse(got)?)
+            } catch { bnpm.semver.BadSemver { .. } => true }
+            if !ok { out.push("${n.key} wants peer $real@$spec, found $got") }
+        }
+    }
+    out.sort()
+    out
+}
+
+/// The warnings of a finished resolution: the engine's own, unmet peers, and deprecated
+/// versions (each direct dependency with its message, the rest summarized).
+priv fn final_warnings(e: Engine) -> Vec<str> needs { bnpm.sys.Native } {
+    let out = e.warnings.clone()
+    for w in peer_warnings(e) { out.push(w.clone()) }
+    let direct = e.deprecated_direct.clone()
+    direct.sort()
+    for d in direct { out.push("deprecated $d") }
+    if !e.deprecated_sub.is_empty() {
+        let sub = e.deprecated_sub.clone()
+        sub.sort()
+        let shown: Vec<str> = []
+        for k in 0..sub.len() { if k < 5 { shown.push(sub[k].clone()) } }
+        let more = if sub.len() > 5 { " and ${sub.len() - 5} more" } else { "" }
+        out.push("${sub.len()} deprecated subdependencies: ${std.text.join(shown, ", ")}$more")
+    }
+    out
 }

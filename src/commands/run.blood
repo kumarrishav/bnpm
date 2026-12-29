@@ -188,7 +188,7 @@ priv fn cmd_exec(o: Opts) -> u8 needs { std.sys.Fs, bnpm.sys.Native } fails { Cl
 }
 
 /// Installs the package into its own cache folder (reused next time) and runs its binary.
-priv fn cmd_dlx(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, bnpm.sys.Native } fails { CliError } {
+priv fn cmd_dlx(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, bnpm.sys.Native } fails { CliError } {
     if o.rest.is_empty() { fail CliError { what: "usage: bnpm dlx <package>[@range] [args...]" } }
     let (name, range) = split_add(o.rest[0])
     let dir = "${store_root()}/dlx/${bnpm.install.escape_name(name)}@${range.replace("/", "_")}"

@@ -46,7 +46,7 @@ priv fn with_update_names(o: Opts, root: str) -> Opts needs { std.sys.Fs } {
     Opts { adds: names, ..o.clone() }
 }
 
-priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, bnpm.sys.Native } fails { CliError } {
+priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, bnpm.sys.Native } fails { CliError } {
     let t0 = now()
     let root = try { std.sys.Fs.resolve(o.dir)? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot resolve ${o.dir}" } }
     let pj_path = "$root/package.json"
@@ -88,6 +88,13 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
     }
     let include_dev = !o.prod
     let ms = members(root, project)
+    let member_paths: Vec<str> = []
+    for m in ms { member_paths.push(m.path.clone()) }
+    check_engines(root, member_paths)?
+    if !o.quiet {
+        let ignored = ignored_settings(root)
+        if !ignored.is_empty() { std.sys.Stdio.eprintln("warn: $ignored") }
+    }
     with_edits(mut ms, edits)?
     if o.update && o.latest && !edits.is_empty() {
         // --latest in members: their (named) registry deps resolve at latest

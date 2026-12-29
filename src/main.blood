@@ -5,7 +5,7 @@
 ///   store path | prune, cache clean, version, help              maintenance
 namespace bnpm
 
-pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } {
     provide { bnpm.sys.Native } {
         try {
             let o = workspace_route(parse_args(std.os.args())?)?
@@ -30,7 +30,7 @@ priv fn needs_pool(cmd: str) -> bool {
     cmd == "install" || cmd == "add" || cmd == "remove" || cmd == "update" || cmd == "dlx"
 }
 
-priv fn dispatch_install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, bnpm.sys.Native } fails { CliError } {
+priv fn dispatch_install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, bnpm.sys.Native } fails { CliError } {
     let c = o.cmd
     if c == "add" && o.adds.is_empty() { fail CliError { what: "usage: bnpm add <pkg>[@range] [-D]" } }
     if c == "remove" {
