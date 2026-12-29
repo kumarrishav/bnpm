@@ -11,11 +11,11 @@ priv fn cmd_store(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio,
     if sub != "prune" { fail CliError { what: "usage: bnpm store path | prune" } }
     // interrupted installs leave staging folders behind; finished entries are shared and kept
     let removed: u64 = 0
-    let _ = try { std.sys.Fs.remove_tree("$store/tmp")? } catch { std.sys.IoError { .. } => () }
+    bnpm.sys.best_effort_remove_tree("$store/tmp")
     let ents = try { std.sys.Fs.list("$store/gvs")? } catch { std.sys.IoError { .. } => [] }
     for e in ents {
         if e.name.starts_with(".tmp-") {
-            let _ = try { std.sys.Fs.remove_tree("$store/gvs/${e.name}")? } catch { std.sys.IoError { .. } => () }
+            bnpm.sys.best_effort_remove_tree("$store/gvs/${e.name}")
             removed += 1
         }
     }
@@ -42,7 +42,7 @@ priv fn cmd_store(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio,
                     if bnpm.sys.Native.nlink("$dir/${line[2..]}") > 1 { used = true }
                 }
                 if checked == 0 || used { kept += 1; continue } // no listing: keep it
-                let _ = try { std.sys.Fs.remove_tree(dir)? } catch { std.sys.IoError { .. } => () }
+                bnpm.sys.best_effort_remove_tree(dir)
                 let _ = bnpm.sys.Native.unlink("$dir.files")
                 pruned += 1
             }
@@ -57,7 +57,7 @@ priv fn cmd_cache(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio 
     let sub = if o.adds.is_empty() { "" } else { o.adds[0].clone() }
     if sub != "clean" { fail CliError { what: "usage: bnpm cache clean" } }
     let meta = "${store_root()}/meta"
-    let _ = try { std.sys.Fs.remove_tree(meta)? } catch { std.sys.IoError { .. } => () }
+    bnpm.sys.best_effort_remove_tree(meta)
     std.sys.Stdio.write_out("Removed cached registry metadata ($meta)\n") ?? ()
     0
 }

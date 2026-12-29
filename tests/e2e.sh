@@ -40,6 +40,12 @@ step "global store on and off relinks"
 "$bin" install --no-global-store >/dev/null; req . chalk
 [ "$(cat node_modules/.bnpm/.layout)" = isolated ] || fail "layout not recorded as isolated"; ok
 
+step "a dependency name that leaves node_modules is refused"
+mkdir -p "$work/esc/proj"; cd "$work/esc/proj"
+echo '{"name":"esc","dependencies":{"../../escaped":"npm:ms@2.1.3"}}' > package.json
+if "$bin" install >/dev/null 2>&1; then fail "expected an error"; fi
+[ ! -e "$work/esc/escaped" ] && [ ! -L "$work/esc/escaped" ] || fail "a link was created outside the project"; ok
+
 # --- a workspace ------------------------------------------------------------------------
 w="$work/ws"; mkdir -p "$w/apps/web" "$w/apps/api"; cd "$w"
 echo '{"name":"ws","private":true,"workspaces":["apps/*"]}' > package.json

@@ -24,7 +24,7 @@ priv fn run_scripts(root: str, g: bnpm.install.Graph, dirs: Vec<str>, p: bnpm.lo
         for d in n.deps {
             let .Some(di) = g.find(d.spec) else { continue }
             for b in g.nodes[di].bins {
-                if bnpm.sys.Native.kind(bindir) == 0 { let _ = try { std.sys.Fs.make_dir_all(bindir)? } catch { std.sys.IoError { .. } => () } }
+                if bnpm.sys.Native.kind(bindir) == 0 { bnpm.sys.best_effort_mkdirs(bindir) }
                 let target = std.path.normalize("${dirs[di]}/${b.spec}")
                 let _ = bnpm.sys.Native.symlink(target, "$bindir/${b.name}")
             }
@@ -101,7 +101,7 @@ pub fn node_gyp_bin() -> str needs { std.sys.Fs, std.sys.Env, bnpm.sys.Native } 
     let sh = "#!/bin/sh\nexec node ${shq(js)} \"$@\"\n"
     let cur = "$dir/node-gyp"
     if (read_text(cur) ?? "") == sh { return dir }
-    let _ = try { std.sys.Fs.make_dir_all(dir)? } catch { std.sys.IoError { .. } => () }
+    bnpm.sys.best_effort_mkdirs(dir)
     // replaced when npm moved (Native.write_file only creates new files)
     let ok = try { std.sys.Fs.write_atomic(cur, sh)?; true } catch { std.sys.IoError { .. } => false }
     if !ok || bnpm.sys.Native.chmod(cur, 493) != 0 { return "" }

@@ -36,7 +36,8 @@ Then:
 - Keep one topic per pull request and describe what changed and how you checked it.
 - Add or update a test. A bug fix comes with a test that fails without it.
 - Update the docs site (`docs/`) and `CHANGELOG.md` (under **Unreleased**) when behaviour
-  a user can see changes.
+  a user can see changes. The site is published when a release is published, so
+  docs merged now go live with the next version.
 
 ## Rules the project holds to
 

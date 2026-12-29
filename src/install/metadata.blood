@@ -153,6 +153,7 @@ priv fn persist_meta(e: Engine) needs { std.tasks.Tasks, std.sys.Fs, bnpm.sys.Na
         let mp = if p.pinned && !p.versions.is_empty() { pinned_path(cfg, p.name, p.versions[0].text) } else { meta_path(cfg, p.name) }
         // a revalidated cache entry keeps its blob; only the index (timestamp) is rewritten
         let ok = p.blob.is_empty() || (try { std.sys.Fs.write_atomic("$mp.blob", p.blob)?; true } catch { std.sys.IoError { .. } => false })
+        // a cache entry that could not be written is fetched again next time
         if ok { let _ = try { std.sys.Fs.write_atomic(mp, bnpm.meta.encode_cache(p, now_ms))? } catch { std.sys.IoError { .. } => () } }
         0u64
     }
@@ -325,7 +326,7 @@ priv fn on_libc(mut e: Engine, id: u64, status: i64, body: [u8]) needs { bnpm.sy
                     libs.push(c.as_str()?)
                 }
             }
-        } catch { std.json.Bad { .. } => () }
+        } catch { std.json.Bad { .. } => () } // unreadable document: treated as no libc constraint
         allowed(libs, host_libc())
     }
     e.libc_ok.insert(chk.key.clone(), ok)
