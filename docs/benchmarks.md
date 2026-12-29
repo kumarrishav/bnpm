@@ -304,7 +304,7 @@ CPU seconds (user + system) and peak memory, cold / cold + lockfile: bnpm 2.77 s
 
 ## Reproduce
 
-The harness is in [`bench/`](../bench): `bench.mjs` runs the round-robin benchmark for one
+The harness is in [`bench/`](https://github.com/kumarrishav/bnpm/tree/main/bench): `bench.mjs` runs the round-robin benchmark for one
 project folder, `report.mjs` renders the HTML report, and `tables.mjs` prints the tables on
 this page. The raw results are in
 `bench/results/`.
