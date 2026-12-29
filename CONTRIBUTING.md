@@ -64,16 +64,18 @@ See [docs/architecture.md](docs/architecture.md) for the install pipeline. In sh
 | Path | What it holds |
 |---|---|
 | `src/main.blood` | Entry point and command dispatch |
-| `src/cli/` | Argument parsing and help text |
-| `src/commands/` | One file per group of commands (install, run, publish, info, store) |
-| `src/install/` | Resolver, fetch pipeline and extraction workers |
+| `src/cli/` | Argument parsing, help text, settings from the environment and `.npmrc` |
+| `src/commands/` | One file per group of commands (install, run, publish, patch, audit, info, store) |
+| `src/project/` | Project root, workspaces and `--filter` selection |
+| `src/install/` | Resolver, metadata requests, fetch pipeline and extraction workers |
 | `src/registry/` | Packument parsing, version picking, metadata cache, `.npmrc` |
 | `src/store/` | Integrity checks, extraction into the content-addressed store, global store |
 | `src/link/` | `node_modules` layouts (isolated, project-local, hoisted) |
 | `src/lockfile/` | `bnpm-lock.json` |
 | `src/manifest/`, `src/semver/`, `src/pack/` | `package.json` edits, semver ranges, `bnpm pack` |
+| `src/sys/` | Declarations of the C functions |
 | `native/` | The C layer and vendored libdeflate |
-| `tests/` | End-to-end script and test fixtures |
+| `tests/` | End-to-end, sanitizer, lint and version scripts; tarball fixtures |
 | `perf/` | Opt-in micro-benchmarks (`BNPM_PERF_*` variables) |
 | `bench/` | Benchmark harness and published results |
 | `docs/` | The documentation site (VitePress) |

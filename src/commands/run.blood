@@ -1,0 +1,217 @@
+/// run, exec, dlx and lifecycle scripts: the script environment and node-gyp.
+namespace bnpm
+
+priv fn run_scripts(root: str, g: bnpm.install.Graph, dirs: Vec<str>, p: bnpm.lock.Project, o: Opts) -> u64 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, bnpm.sys.Native } fails { CliError } {
+    if o.ignore_scripts { return 0 }
+    let ran: u64 = 0
+    let ignored: Vec<str> = []
+    let path_root = "$root/node_modules/.bin"
+    for ni in 0..g.nodes.len() {
+        let n = g.nodes[ni]
+        if !n.has_install_script || n.skip { continue }
+        if !p.trusted.contains(n.name) {
+            if !ignored.contains(n.name) { ignored.push(n.name.clone()) }
+            continue
+        }
+        let dir = dirs[ni].clone()
+        // a shared global-store entry runs its scripts once
+        if bnpm.sys.Native.kind("$dir/.bnpm-built") == 2 { continue }
+        let text = read_text("$dir/package.json") ?? ""
+        let pj = try { bnpm.lock.read_project(text)? } catch { bnpm.lock.LockError { .. } => continue }
+        // the package's own dependencies' binaries (node-gyp-build, prebuild-install, ...) on
+        // its scripts' PATH, as pnpm provides
+        let bindir = "$dir/node_modules/.bin"
+        for d in n.deps {
+            let .Some(di) = g.find(d.spec) else { continue }
+            for b in g.nodes[di].bins {
+                if bnpm.sys.Native.kind(bindir) == 0 { let _ = try { std.sys.Fs.make_dir_all(bindir)? } catch { std.sys.IoError { .. } => () } }
+                let target = std.path.normalize("${dirs[di]}/${b.spec}")
+                let _ = bnpm.sys.Native.symlink(target, "$bindir/${b.name}")
+            }
+        }
+        for stage in ["preinstall", "install", "postinstall"] {
+            for s in pj.scripts {
+                if s.name == stage {
+                    let rc = bnpm.sys.Native.run(dir, "${script_env(dir, stage, "install")}${s.spec}", "$dir/node_modules/.bin:$path_root")
+                    ran += 1
+                    if rc != 0 { fail CliError { what: "${n.key} $stage script exited $rc" } }
+                }
+            }
+        }
+        let _ = bnpm.sys.Native.write_file("$dir/.bnpm-built", "", 420)
+    }
+    for stage in ["preinstall", "install", "postinstall", "prepare"] {
+        for s in p.scripts {
+            if s.name == stage {
+                let rc = bnpm.sys.Native.run(root, "${script_env(root, stage, "install")}${s.spec}", path_root)
+                ran += 1
+                if rc != 0 { fail CliError { what: "root $stage script exited $rc" } }
+            }
+        }
+    }
+    if !ignored.is_empty() {
+        ignored.sort()
+        std.sys.Stdio.eprintln("Ignored build scripts: ${std.text.join(ignored, ", ")}.\n  Add them to \"trustedDependencies\" in package.json to allow them to run.")
+    }
+    ran
+}
+
+/// npm's script environment (npm_lifecycle_event, npm_package_name/version,
+/// npm_config_user_agent, npm_execpath, npm_command) as a shell prefix for a script run in
+/// the package at `dir`. Tools rely on these (husky, only-allow, build banners, ...).
+/// npm's bundled node-gyp (`<npm>/node_modules/node-gyp/bin/node-gyp.js`), found from
+/// `npm_config_node_gyp` or the `npm` on PATH, as npm itself provides to scripts; "" if none.
+priv fn bundled_node_gyp() -> str needs { std.sys.Env, bnpm.sys.Native } {
+    if std.sys.Env.var("npm_config_node_gyp") is .Some(p) {
+        if !p.is_empty() && bnpm.sys.Native.kind(p) != 0 { return p }
+    }
+    let path = std.sys.Env.var("PATH") ?? ""
+    for d in path.split(":") {
+        if d.is_empty() { continue }
+        let npm = "$d/npm"
+        if bnpm.sys.Native.kind(npm) == 0 { continue }
+        // follow the npm link (bin/npm -> ../lib/node_modules/npm/bin/npm-cli.js) to npm's own dir
+        let at = npm
+        let hops: u64 = 0
+        while hops < 8 && bnpm.sys.Native.kind(at) == 3 {
+            let buf: Vec<u8> = Vec.filled(4096, 0u8)
+            let n = bnpm.sys.Native.readlink(at, mut buf)
+            if n <= 0 { break }
+            let t = std.text.from_utf8_slice(buf[0..n.to_u64()]) ?? ""
+            let base = std.path.parent(at) ?? d
+            at = if t.starts_with("/") { t } else { std.path.normalize("$base/$t") }
+            hops += 1
+        }
+        // .../npm/bin/npm-cli.js (or .../npm/bin/npm): npm's dir is two levels up
+        let bin = std.path.parent(at) ?? ""
+        let root = std.path.parent(bin) ?? ""
+        let js = "$root/node_modules/node-gyp/bin/node-gyp.js"
+        let k = bnpm.sys.Native.kind(js)
+        if !root.is_empty() && (k == 2 || k == 3) { return js }
+    }
+    ""
+}
+
+/// A directory holding a `node-gyp` launcher for npm's bundled node-gyp, appended to every
+/// script's PATH (a project's own node-gyp in node_modules/.bin still comes first); "" if none.
+pub fn node_gyp_bin() -> str needs { std.sys.Fs, std.sys.Env, bnpm.sys.Native } {
+    let js = bundled_node_gyp()
+    if js.is_empty() { return "" }
+    let dir = "${store_root()}/node-gyp-bin"
+    let sh = "#!/bin/sh\nexec node ${shq(js)} \"$@\"\n"
+    let cur = "$dir/node-gyp"
+    if (read_text(cur) ?? "") == sh { return dir }
+    let _ = try { std.sys.Fs.make_dir_all(dir)? } catch { std.sys.IoError { .. } => () }
+    // replaced when npm moved (Native.write_file only creates new files)
+    let ok = try { std.sys.Fs.write_atomic(cur, sh)?; true } catch { std.sys.IoError { .. } => false }
+    if !ok || bnpm.sys.Native.chmod(cur, 493) != 0 { return "" }
+    dir
+}
+
+pub fn script_env(dir: str, event: str, command: str) -> str needs { std.sys.Fs, std.sys.Env, bnpm.sys.Native } {
+    let pj = read_text("$dir/package.json") ?? "{}"
+    let (name, version) = try {
+        let c = std.json.Cursor.new(pj)
+        (c.str_or("name", "")?, c.str_or("version", "")?)
+    } catch { std.json.Bad { .. } => ("", "") }
+    let exe = "bnpm"
+    let self_exe = bnpm.sys.Native.kind("/proc/self/exe") != 0
+    if self_exe {
+        let buf: Vec<u8> = Vec.filled(4096, 0u8)
+        let n = bnpm.sys.Native.readlink("/proc/self/exe", mut buf)
+        if n > 0 { exe = std.text.from_utf8_slice(buf[0..n.to_u64()]) ?? exe }
+    }
+    let ua = "bnpm/$VERSION npm/? node/? ${bnpm.install.host_os()} ${bnpm.install.host_cpu()} workspaces/false"
+    // npm's bundled node-gyp for native addons (`node-gyp rebuild`), behind the scripts' own bins
+    let gyp_dir = node_gyp_bin()
+    let gyp = if gyp_dir.is_empty() { "" } else { " npm_config_node_gyp=${shq(bundled_node_gyp())} PATH=\"$${PATH}:\"${shq(gyp_dir)}" }
+    "export npm_lifecycle_event=${shq(event)} npm_package_name=${shq(name)} npm_package_version=${shq(version)} npm_config_user_agent=${shq(ua)} npm_execpath=${shq(exe)} npm_command=${shq(command)}$gyp; "
+}
+
+priv fn shq(s: str) -> str {
+    let out = "'"
+    for i in 0..s.len() {
+        if s.byte(i) == '\'' { out.push("'\\''") } else { out.push(s[i..i + 1].clone()) }
+    }
+    out.push("'")
+    out
+}
+
+priv fn cmd_run(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, bnpm.sys.Native } fails { CliError } {
+    let root = project_root(o)?
+    let p = load_project(root)?
+    if o.rest.is_empty() {
+        let out = "Scripts in ${p.name}:\n"
+        for s in p.scripts { out.push("  ${s.name}\n    ${s.spec}\n") }
+        std.sys.Stdio.write_out(out) ?? ()
+        return 0
+    }
+    let name = o.rest[0].clone()
+    let args = ""
+    for i in 1..o.rest.len() { args.push(" ${shq(o.rest[i])}") }
+    let main = ""
+    let found = false
+    for s in p.scripts {
+        if s.name == name {
+            main = s.spec.clone()
+            found = true
+        }
+    }
+    if !found { fail CliError { what: "missing script: $name" } }
+    let path = "$root/node_modules/.bin"
+    for s in p.scripts {
+        if s.name == "pre$name" {
+            let rc = bnpm.sys.Native.run(root, "${script_env(root, "pre$name", "run-script")}${s.spec}", path)
+            if rc != 0 { return rc_u8(rc) }
+        }
+    }
+    let rc = bnpm.sys.Native.run(root, "${script_env(root, name, "run-script")}$main$args", path)
+    if rc != 0 { return rc_u8(rc) }
+    for s in p.scripts {
+        if s.name == "post$name" {
+            let r2 = bnpm.sys.Native.run(root, "${script_env(root, "post$name", "run-script")}${s.spec}", path)
+            if r2 != 0 { return rc_u8(r2) }
+        }
+    }
+    0
+}
+
+priv fn cmd_exec(o: Opts) -> u8 needs { std.sys.Fs, bnpm.sys.Native } fails { CliError } {
+    if o.rest.is_empty() { fail CliError { what: "usage: bnpm exec <command> [args...]" } }
+    let root = project_root(o)?
+    let cmd = ""
+    for a in o.rest {
+        if !cmd.is_empty() { cmd.push(" ") }
+        cmd.push(shq(a))
+    }
+    rc_u8(bnpm.sys.Native.run(root, cmd, "$root/node_modules/.bin"))
+}
+
+/// Installs the package into its own cache folder (reused next time) and runs its binary.
+priv fn cmd_dlx(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, bnpm.sys.Native } fails { CliError } {
+    if o.rest.is_empty() { fail CliError { what: "usage: bnpm dlx <package>[@range] [args...]" } }
+    let (name, range) = split_add(o.rest[0])
+    let dir = "${store_root()}/dlx/${bnpm.install.escape_name(name)}@${range.replace("/", "_")}"
+    let _ = try { std.sys.Fs.make_dir_all(dir)? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot create $dir" } }
+    if bnpm.sys.Native.kind("$dir/package.json") != 2 {
+        let pj = "{\n  \"name\": \"bnpm-dlx\",\n  \"private\": true,\n  \"dependencies\": {\n    \"$name\": \"$range\"\n  }\n}\n"
+        let _ = try { std.sys.Fs.write_atomic("$dir/package.json", pj)? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot write $dir/package.json" } }
+    }
+    let io = Opts { cmd: "install", dir: dir.clone(), quiet: true, prefer_offline: o.prefer_offline }
+    if !up_to_date(io) { let _ = install(io)? }
+    // pick the binary: the only one, else the one named like the package
+    let pkg_json = read_text("$dir/node_modules/$name/package.json") ?? fail CliError { what: "$name did not install" }
+    let m = try { bnpm.meta.decode_manifest(std.json.Cursor.new(pkg_json), name)? } catch { std.json.Bad { .. } => fail CliError { what: "bad package.json in $name" } }
+    if m.bins.is_empty() { fail CliError { what: "$name has no binaries to run" } }
+    let short = if name.starts_with("@") { name[(name.find("/") ?? 0) + 1..].clone() } else { name.clone() }
+    let bin = m.bins[0].name.clone()
+    for b in m.bins {
+        if b.name == short { bin = b.name.clone() }
+    }
+    let cwd = try { std.sys.Fs.resolve(".")? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot resolve the working directory" } }
+    let cmd = shq("$dir/node_modules/.bin/$bin")
+    for i in 1..o.rest.len() { cmd.push(" ${shq(o.rest[i])}") }
+    rc_u8(bnpm.sys.Native.run(cwd, cmd, "$dir/node_modules/.bin"))
+}
+
+// ------------------------------------------------------------------ inspection

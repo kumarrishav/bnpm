@@ -5,19 +5,22 @@ vendored decompressor (`native/libdeflate`). Blood makes every decision: semver,
 resolution, the store, layouts, the lockfile and the CLI. The C layer only binds operating
 system facilities.
 
-| File | Role |
+| Path | Role |
 |---|---|
-| `main.blood` | CLI entry, `install` orchestration, no-op fast path, scripts, patches |
-| `cmds.blood` | Every other command: add/remove/update, run/exec/dlx, workspaces and filters, audit, pack, publish, patch, link |
-| `install.blood` | Resolver and fetch pipeline, lockfile adoption, remote (git/tarball) dependencies, extraction workers |
-| `meta.blood` | Packument scanning, manifest decoding, version picking, metadata cache format |
-| `semver.blood` | npm-compatible semver ranges |
-| `store.blood` | Integrity checking and streaming extraction into the content-addressed store |
-| `gvs.blood` | Global virtual store entries (dependency-closure hashing, Tarjan SCCs for cycles) |
-| `link.blood` | Isolated, project-local and hoisted `node_modules` layouts |
-| `lock.blood` | `package.json` reading and `bnpm-lock.json` reading and writing |
-| `npmrc.blood` | `.npmrc` registries, scopes and tokens |
-| `pack.blood` | npm-compatible file selection and deterministic tarballs |
+| `src/main.blood` | Entry point and command dispatch |
+| `src/cli/` | Argument parsing, help text, settings from the environment and `.npmrc` |
+| `src/commands/install.blood` | `install`/`ci`/`add`/`remove`/`update`: manifest edits, the no-op fast path, linking, lockfile and layout records |
+| `src/commands/` | The other commands: run/exec/dlx and lifecycle scripts, pack/publish, patch/link, audit, list/why/outdated/init, store/cache |
+| `src/project/` | Finding the project root; workspaces, globs and `--filter` selection |
+| `src/install/` | Resolver (`resolve`), registry metadata and its cache (`metadata`), git/tarball/local dependencies (`remote`), fetch pipeline and extraction workers (`fetch`), platform checks, the dependency graph |
+| `src/registry/` | Packument scanning, manifest decoding, version picking, metadata cache format (`meta`); `.npmrc` registries, scopes and tokens (`npmrc`) |
+| `src/semver/` | npm-compatible semver ranges |
+| `src/store/` | Integrity checking and streaming extraction into the content-addressed store; global virtual store entries (`gvs`: dependency-closure hashing, Tarjan SCCs for cycles) |
+| `src/link/` | Isolated, project-local and hoisted `node_modules` layouts |
+| `src/lockfile/` | `package.json` reading and `bnpm-lock.json` reading and writing |
+| `src/manifest/` | Format-preserving `package.json` edits |
+| `src/pack/` | npm-compatible file selection and deterministic tarballs |
+| `src/sys/native.blood` | The declarations of the C functions Blood calls |
 | `native/bnpm.c` | libcurl engine thread, SHA-512/SHA-1, inflate (libdeflate/zlib), gzip, file-system and process helpers |
 
 ## Install pipeline

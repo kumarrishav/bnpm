@@ -1,0 +1,284 @@
+/// The install engine: resolve (registry or lockfile), fetch and unpack into the store,
+/// all pipelined over one HTTP/2 engine and a work-stealing CPU pool.
+///
+/// This file: the dependency graph, install configuration and the work items passed
+/// between the resolver, the network engine and the extraction workers.
+namespace bnpm.install
+
+pub struct Node {
+    pub key: str
+    pub name: str
+    pub version: str
+    pub tarball: str
+    pub integrity: str
+    /// alias -> node key
+    pub deps: Vec<bnpm.meta.Dep> = []
+    pub peers: Vec<bnpm.meta.Dep> = []
+    pub peer_optional: Vec<str> = []
+    pub bins: Vec<bnpm.meta.Dep> = []
+    pub has_install_script: bool = false
+    pub optional: bool = false
+    pub peers_done: bool = false
+    /// Platform constraints, recorded in the lockfile so it serves every platform.
+    pub os: Vec<str> = []
+    pub cpu: Vec<str> = []
+    pub libc: Vec<str> = []
+    /// Optional package for another platform: kept in the graph and lockfile, never
+    /// downloaded or linked here.
+    pub skip: bool = false
+    /// Unpacked size from the registry; large tarballs are downloaded first.
+    pub size: u64 = 0
+    /// For a tarball-URL or git dependency: the normalized tarball URL it came from.
+    pub source: str = ""
+    /// Aliases of this package's optionalDependencies: those edges don't make a dependency
+    /// required.
+    pub opt_names: Vec<str> = []
+}
+
+pub struct Config {
+    pub root: str
+    pub registry: str
+    pub store: str
+    pub prefer_offline: bool = false
+    pub include_dev: bool = true
+    pub include_optional: bool = true
+    pub verbose: bool = false
+    /// Build global-store entries as packages finish unpacking.
+    pub global: bool = false
+    /// When the project-local layout is known in advance: its `.bnpm` folder. Workers copy
+    /// each package there right after unpacking it, overlapped with the remaining downloads,
+    /// instead of in a separate phase at the end.
+    pub local_vdir: str = ""
+    /// Packages allowed to run lifecycle scripts; any of them in the graph keeps the project local.
+    pub trusted: Vec<str> = []
+    /// `overrides` / `resolutions` / `pnpm.overrides`: name -> spec, applied everywhere.
+    pub overrides: Vec<bnpm.meta.Dep> = []
+    /// Direct dependencies resolved fresh instead of from the lockfile (`update`; "*" = all).
+    pub unlocked: Vec<str> = []
+    /// The lockfile matches package.json, so resolution needs no network.
+    pub lock_fresh: bool = false
+    /// Resolve from `/<name>/latest` documents when they satisfy the range.
+    pub lite_first: bool = true
+    /// Registries and scopes from .npmrc.
+    pub npmrc: bnpm.npmrc.NpmRc = bnpm.npmrc.NpmRc {}
+    /// Record a resolution timeline (BNPM_TRACE=1).
+    pub trace: bool = false
+    /// Request `/<name>/latest` alongside each full packument and resolve from it when it
+    /// satisfies the range; the full document finishes in the background for the cache.
+    pub parallel_latest: bool = true
+    /// Fetch `/<name>/<version>` documents for exact-version specs.
+    pub pinned_docs: bool = true
+    /// Only root and same-family exact pins use version documents.
+    pub pin_family: bool = true
+    /// Catalog entries `<catalog>:<package>` -> range, for `catalog:` specs.
+    pub catalog: Vec<bnpm.meta.Dep> = []
+    /// Minimum release age in ms (0: off). Versions younger than this are never picked;
+    /// metadata then comes from full packuments, which carry publish times.
+    pub min_age_ms: i64 = 0
+}
+
+pub struct Stats {
+    pub packuments: u64 = 0
+    pub meta_cache_hits: u64 = 0
+    pub tarballs: u64 = 0
+    pub tarball_bytes: u64 = 0
+    pub unpacked_bytes: u64 = 0
+    pub reused: u64 = 0
+    pub unpack_ms: i64 = 0
+    pub wait_ms: i64 = 0
+    pub meta_ms: i64 = 0
+    /// BNPM_TRACE=1: per-event resolution timeline (ms since start).
+    pub trace: Vec<str> = []
+    pub tracing: bool = false
+    /// Timeline, ms since the engine started.
+    pub first_meta_at: i64 = 0
+    pub resolved_at: i64 = 0
+    pub lite_requests: u64 = 0
+    pub lite_misses: u64 = 0
+    pub pinned_requests: u64 = 0
+    pub revalidated: u64 = 0
+    pub done_at: i64 = 0
+}
+
+pub struct InstallError { pub what: str }
+
+priv struct Want {
+    parent: str
+    alias: str
+    name: str
+    spec: str
+    optional: bool
+}
+
+/// A want parked until its package's `libc` field is known.
+priv struct LibcCheck {
+    key: str
+    want: Want
+}
+
+priv struct MetaJob {
+    /// The body is a `/<name>/latest` document, not a full packument.
+    lite: bool = false
+    /// The body is a `/<name>/<version>` document for an exact-version spec.
+    pinned: bool = false
+    /// Cache lookups: also try this exact version's cached document.
+    pin_ver: str = ""
+    /// The response's ETag, kept for revalidation.
+    etag: str = ""
+    name: str
+    /// Empty when the job should try the on-disk cache.
+    body: Vec<u8>
+}
+
+priv struct MetaResult {
+    name: str
+    pack: Option<bnpm.meta.Packument>
+    from_cache: bool
+    err: str
+    /// The cached copy is older than 5 minutes: revalidate it with its ETag.
+    stale: bool = false
+}
+
+priv struct TarJob {
+    key: str
+    store_key: str
+    integrity: str
+    body: Vec<u8>
+    bins: Vec<str>
+}
+
+/// A workspace member: its path relative to the root and its alias -> key edges.
+pub struct Importer {
+    pub path: str
+    pub deps: Vec<bnpm.meta.Dep> = []
+}
+
+/// One root dependency of a workspace member.
+pub struct MemberWant {
+    pub path: str
+    pub dep: bnpm.meta.Dep
+    pub optional: bool = false
+}
+
+priv const IMPORTER: str = "@importer:"
+
+pub struct Graph {
+    pub nodes: Vec<Node> = []
+    pub index: Map<str, u64> = []
+    /// root alias -> key
+    pub root_deps: Vec<bnpm.meta.Dep> = []
+    /// workspace members (empty outside a workspace)
+    pub importers: Vec<Importer> = []
+}
+
+pub fn Graph.find(g: Graph, key: str) -> Option<u64> { g.index.lookup(key) }
+
+pub fn Graph.add(mut g: Graph, move n: Node) -> u64 {
+    let i = g.nodes.len()
+    g.index.insert(n.key.clone(), i)
+    g.nodes.push(n)
+    i
+}
+
+priv struct Engine {
+    cfg: Config
+    g: Graph
+    lock: Graph
+    packs: Vec<bnpm.meta.Packument> = []
+    pack_index: Map<str, u64> = []
+    waiting: Map<str, Vec<Want>> = []
+    requested: Set<str> = []
+    req_meta: Map<u64, str> = []
+    req_tar: Map<u64, u64> = []
+    /// Abbreviated metadata omits `libc`, so native packages on Linux get one version-document
+    /// request: request id -> parked want, and the answers by package key.
+    req_libc: Map<u64, LibcCheck> = []
+    libc_ok: Map<str, bool> = []
+    tar_wanted: Set<str> = []
+    attempts: Map<str, u64> = []
+    next_id: u64 = 1
+    work: Vec<Want> = []
+    meta_jobs: Vec<MetaJob> = []
+    /// Packuments fetched this run (indices into `packs`), cached after resolution.
+    fresh_packs: Vec<u64> = []
+    tar_submitted: u64 = 0
+    /// latest-document requests in flight, and names whose full packument is needed
+    req_lite: Set<u64> = []
+    req_pinned: Set<u64> = []
+    /// Tarball-URL / git dependencies: request id -> URL, URL -> waiting wants, URL -> key.
+    remote_req: Map<u64, str> = []
+    remote_wait: Map<str, Vec<Want>> = []
+    remote_keys: Map<str, str> = []
+    /// Root (and member, as "path\talias") dependencies that are optional.
+    root_optional: Set<str> = []
+    /// Full-packument requests resolution does not wait for (their `/latest` is in flight too).
+    req_bg: Set<u64> = []
+    /// Names whose full packument is in flight in the background.
+    full_pending: Set<str> = []
+    /// name -> the exact version first asked for. Packages that depend on each other by exact
+    /// version (monorepo families like @typescript-eslint/*) then need a few-KB version
+    /// document instead of a multi-MB packument, on resolution's critical path.
+    exact: Map<str, str> = []
+    need_full: Set<str> = []
+    /// stale cached packuments being revalidated
+    stale_packs: Map<str, bnpm.meta.Packument> = []
+    /// ranges guessed while revalidating a stale tree
+    guessed: Map<str, Vec<str>> = []
+    errors: Vec<str> = []
+    warnings: Vec<str> = []
+    stats: Stats = Stats {}
+    now_ms: i64 = 0
+}
+
+/// Everything an extraction worker needs about one tarball, carried with its request so
+/// workers never touch the resolver's state.
+priv struct Job {
+    node: u64
+    key: str
+    store_key: str
+    integrity: str
+    optional: bool
+    attempt: u64
+    url: str
+    bins: Vec<str>
+}
+
+priv fn encode_job(j: Job) -> str {
+    let s = "${j.node}\n${j.key}\n${j.store_key}\n${j.integrity}\n${if j.optional { "1" } else { "0" }}\n${j.attempt}\n${j.url}"
+    for b in j.bins { s.push("\n$b") }
+    s
+}
+
+priv fn decode_job(p: [u8]) -> Option<Job> {
+    let text = std.text.from_utf8_slice(p) ?? return .None
+    let f = text.split("\n")
+    if f.len() < 7 { return .None }
+    let bins: Vec<str> = []
+    for k in 7..f.len() { bins.push(f[k].clone()) }
+    .Some(Job {
+        node: std.num.parse_u64(f[0]) ?? 0,
+        key: f[1].clone(),
+        store_key: f[2].clone(),
+        integrity: f[3].clone(),
+        optional: f[4] == "1",
+        attempt: std.num.parse_u64(f[5]) ?? 0,
+        url: f[6].clone(),
+        bins,
+    })
+}
+
+priv struct Outcome {
+    node: u64
+    status: i64
+    downloaded: u64
+    unpacked: u64
+    err: str
+}
+
+/// Lockfile installs know the whole graph before downloading: workers then publish each
+/// package's global-store entry right after unpacking it.
+priv struct Plan {
+    g: Graph
+    hashes: Vec<str> = []
+    owner: Vec<bool> = []
+}
