@@ -85,6 +85,53 @@ priv fn safe_rel(p: str) -> bool {
     !p.is_empty() && !p.starts_with("/") && !p.contains("..") && !p.contains("\\")
 }
 
+/// Threads for cloning: linking waits on the disk more than on the CPU (a cold page cache), so
+/// more threads than cores keep the device busy. BNPM_LINK_THREADS overrides.
+priv fn link_threads() -> i32 needs { std.sys.Env } {
+    let v = std.num.parse_u64(std.sys.Env.var("BNPM_LINK_THREADS") ?? "") ?? 16
+    if v == 0 { 1 } else if v > 64 { 64 } else { v.to_i32() }
+}
+
+/// Creates the folders of every package in `idx` whose directory is missing and clones them
+/// from the store in one native batch. Returns how many were cloned.
+priv fn clone_missing(vdir: str, store: str, g: bnpm.install.Graph, idx: Vec<u64>) -> u64 needs { std.sys.Fs, std.sys.Env, bnpm.sys.Native } fails { LinkError } {
+    let list: Vec<u8> = []
+    let keys: Vec<str> = []
+    let made: Set<str> = []
+    for i in idx {
+        let n = g.nodes[i]
+        if n.skip { continue }
+        let base = "$vdir/${bnpm.install.key_dir(n.key)}/node_modules"
+        let dest = "$base/${n.name}"
+        if bnpm.sys.Native.kind(dest) != 0 { continue }
+        let integ = try { bnpm.store.Integrity.parse(n.integrity)? } catch { bnpm.store.StoreError { what } => fail LinkError { what: "${n.key}: $what" } }
+        let src0 = bnpm.store.pkg_dir(store, integ.key())
+        let src = if bnpm.sys.Native.kind(src0) == 3 { real_target(src0) } else { src0 }
+        let m1 = bnpm.sys.Native.mkdir("$vdir/${bnpm.install.key_dir(n.key)}")
+        let m2 = if m1 == 0 || m1 == 17 { bnpm.sys.Native.mkdir(base) } else { m1 }
+        if m2 != 0 && m2 != 17 {
+            let ok = try { std.sys.Fs.make_dir_all(base)?; true } catch { std.sys.IoError { .. } => false }
+            if !ok { fail LinkError { what: "mkdir $base" } }
+        }
+        ensure_scope_dir(base, n.name, mut made)
+        for b in std.bytes.of_str(src) { list.push(b) }
+        list.push(0u8)
+        for b in std.bytes.of_str(dest) { list.push(b) }
+        list.push(0u8)
+        keys.push(n.key.clone())
+    }
+    if keys.is_empty() { return 0 }
+    let errs: Vec<u64> = Vec.filled(keys.len(), 0u64)
+    let _ = bnpm.sys.Native.clone_batch(list, link_threads(), mut errs)
+    let cloned: u64 = 0
+    for k in 0..keys.len() {
+        let rc = errs[k]
+        if rc != 0 && rc != 17 { fail LinkError { what: "clone ${keys[k]} failed (errno $rc)" } }
+        if rc == 0 { cloned += 1 }
+    }
+    cloned
+}
+
 priv fn link_one(vdir: str, store: str, g: bnpm.install.Graph, i: u64) -> (u64, u64, str) needs { std.sys.Fs, bnpm.sys.Native } {
     let n = g.nodes[i]
     if n.skip { return (0, 0, "") }
@@ -251,7 +298,7 @@ pub fn signature(g: bnpm.install.Graph, i: u64) -> str {
     "${g.nodes[i].key} ${std.text.join(parts, ",")}"
 }
 
-pub fn link(root: str, store: str, g: bnpm.install.Graph, global: bool, local_names: Vec<str>, unchanged: Set<str>) -> LinkStats needs { std.tasks.Tasks, std.sys.Fs, bnpm.sys.Native } fails { LinkError } {
+pub fn link(root: str, store: str, g: bnpm.install.Graph, global: bool, local_names: Vec<str>, unchanged: Set<str>) -> LinkStats needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, bnpm.sys.Native } fails { LinkError } {
     check_names(g)?
     if global { return link_global(root, store, g, local_names)? }
     let st = LinkStats {}
@@ -271,6 +318,10 @@ pub fn link(root: str, store: str, g: bnpm.install.Graph, global: bool, local_na
         if !n.skip && unchanged.contains(signature(g, i)) && bnpm.sys.Native.kind("$vdir/${bnpm.install.key_dir(n.key)}/node_modules/${n.name}") != 0 { continue }
         idx.push(i)
     }
+    // Clone every missing package first, all at once on an I/O pool wider than the CPU pool
+    // (bn_clone_batch); link_one then finds them in place and only adds the symlinks.
+    let pre = clone_missing(vdir, store, g, idx)?
+    st.cloned += pre
     let results = std.tasks.par_map_dynamic(idx, 4) { i => link_one(vdir, store, g, i) }
     for r in move results {
         let (cloned, links, err) = r

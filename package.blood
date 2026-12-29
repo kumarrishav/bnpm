@@ -11,7 +11,7 @@ Package {
     ffi: Ffi {
         symbols: [
             "bn_net_start", "bn_net_submit", "bn_net_wait", "bn_net_take",
-            "bn_sha512", "bn_sha1", "bn_clone", "bn_symlink", "bn_hardlink",
+            "bn_sha512", "bn_sha1", "bn_clone", "bn_clone_batch", "bn_symlink", "bn_hardlink",
             "bn_write_file", "bn_chmod", "bn_mkdir", "bn_kind", "bn_now_ms",
             "bn_run", "bn_unlink", "bn_readlink", "bn_write_tree", "bn_net_wait_kind", "bn_net_payload", "bn_net_submit_job", "bn_net_preconnect", "bn_net_seal", "bn_read_at", "bn_arch", "bn_libc", "bn_gunzip", "bn_inflate_all", "bn_gzip_bound", "bn_gzip", "bn_http_put", "bn_nlink", "bn_big_release", "bn_is_exec", "bn_http_post", "bn_http_len", "bn_http_take", "bn_big_inflate", "bn_big_read", "bn_net_add_auth", "bn_gz_open", "bn_gz_close", "bn_gz_step", "bn_dir_open", "bn_mkdirat", "bn_openat", "bn_write_fd", "bn_close_fd", "bn_net_allow_http", "bn_url_allowed", "bn_subdirs",
         ]
