@@ -5,6 +5,8 @@ a minor or patch release may contain breaking changes, which are listed under **
 
 ## Unreleased
 
+## 0.3.4 — 2026-12-29
+
 ### Security
 
 - A dependency alias (or lockfile entry) named like `../../x` made bnpm create links, and

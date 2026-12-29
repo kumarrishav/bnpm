@@ -33,6 +33,6 @@ body:
     id: env
     attributes:
       label: Machine and network
-      placeholder: 2 vCPU cloud VM, Linux x64, bnpm 0.3.3
+      placeholder: 2 vCPU cloud VM, Linux x64, bnpm 0.3.4
     validations:
       required: true
