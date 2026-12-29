@@ -68,4 +68,16 @@ step "add inside a member keeps one lockfile"
 has apps/api/package.json '"ms"'; [ ! -e apps/api/bnpm-lock.json ] || fail "second lockfile in apps/api"
 rm -rf node_modules apps/*/node_modules; "$bin" ci >/dev/null; req apps/api ms; ok
 
+step "pack resolves workspace: and catalog: specs and runs prepack"
+cd "$w"
+printf 'catalog:\n  ms: 2.1.3\n' > pnpm-workspace.yaml
+echo '{"name":"lib","version":"1.0.0","scripts":{"prepack":"echo built > built.txt"},"files":["built.txt"],"dependencies":{"web":"workspace:^","ms":"catalog:"}}' > apps/lib.json
+mkdir -p apps/lib && mv apps/lib.json apps/lib/package.json
+(cd apps/lib && "$bin" pack >/dev/null)
+tar -xzOf apps/lib/lib-1.0.0.tgz package/package.json > "$work/packed.json"
+has "$work/packed.json" '"web":"^1.0.0"'; has "$work/packed.json" '"ms":"2.1.3"'; lacks "$work/packed.json" 'workspace:'
+tar -tzf apps/lib/lib-1.0.0.tgz | grep -q package/built.txt || fail "prepack output not packed"
+echo '{"name":"bad","version":"1.0.0","dependencies":{"nope":"workspace:*"}}' > apps/lib/package.json
+if (cd apps/lib && "$bin" pack >/dev/null 2>&1); then fail "an unknown workspace member should fail"; fi; ok
+
 echo "e2e: $pass checks passed"

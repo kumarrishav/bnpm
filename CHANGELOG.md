@@ -5,6 +5,17 @@ a minor or patch release may contain breaking changes, which are listed under **
 
 ## Unreleased
 
+### Fixed
+
+- `bnpm pack` and `bnpm publish` copied `workspace:` and `catalog:` specs into the published
+  package.json, so nobody could install the package. They are now resolved as pnpm does
+  (`workspace:^` → `^1.2.3`, `catalog:` → the catalog's range), and a spec that cannot be
+  resolved stops the publish ([#22](https://github.com/kumarrishav/bnpm/issues/22)).
+- `bnpm pack` and `bnpm publish` now run lifecycle scripts in npm's order: `prepack`,
+  `prepare`, `postpack`, and for publish also `prepublishOnly`, `publish` and `postpublish`
+  (`--ignore-scripts` skips them). A missing token is reported before any script runs
+  ([#23](https://github.com/kumarrishav/bnpm/issues/23)).
+
 ## 0.3.4 — 2026-12-29
 
 ### Security
