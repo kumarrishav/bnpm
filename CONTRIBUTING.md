@@ -89,10 +89,10 @@ Unit tests sit next to the code as `*_tests.blood` files in the same namespace.
    `native/version.h` (CI checks they agree) and moves **Unreleased** in `CHANGELOG.md`
    under a `## <version> — <date>` heading.
 2. Merging it runs `.github/workflows/release.yml`: a draft release with that changelog
-   section as notes, and the Linux x64/arm64 binaries attached after tests and e2e pass.
-3. On a Mac, build and attach the macOS arm64 archive (`bnpm-macos-arm64.tar.gz` and its
-   `.sha256`) and a combined `SHA256SUMS`, then publish the draft. Publishing creates the
-   tag and deploys the docs site.
+   section as notes; Linux x64, Linux arm64 and macOS arm64 binaries, each tested (unit +
+   e2e) and attached; a combined `SHA256SUMS`. Only when every platform succeeded is the
+   release published (creating the tag) and the docs site deployed. Until then installs get
+   the previous release. If a build fails, fix it and run the workflow again by hand.
 
 ## Reporting bugs and security issues
 

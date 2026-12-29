@@ -1,10 +1,12 @@
 name: release
-# When a merge to main changes the version in package.blood: create a DRAFT release for that
-# version (notes from its CHANGELOG section) and attach the Linux binaries. A maintainer then
-# attaches the macOS binary and SHA256SUMS (hosted macOS runners are not available to this
-# repository) and publishes it; publishing creates the tag and deploys the docs site.
-# It stops at a draft because install.sh installs the latest published release, which must
-# already have every platform's binary. Run it by hand to retry a failed build.
+# When a merge to main changes the version in package.blood, releases that version:
+#   1. a draft release v<version> with its CHANGELOG section as notes (drafts are invisible:
+#      install.sh and "latest" keep serving the previous release),
+#   2. Linux x64, Linux arm64 and macOS arm64 binaries, each built, tested (unit + e2e) and
+#      attached with its .sha256, then a combined SHA256SUMS,
+#   3. publishes it (which creates the tag) only when every platform succeeded, and deploys
+#      the docs site from the same commit.
+# If any build fails the draft stays unpublished; fix and run this workflow again by hand.
 on:
   push:
     branches: [main]
@@ -43,7 +45,7 @@ jobs:
             gh release create "v$ver" --draft --target "$GITHUB_SHA" --title "bnpm $ver" --notes-file notes.md
           fi
           echo "build=true" >> "$GITHUB_OUTPUT"
-  linux:
+  build:
     needs: prepare
     if: needs.prepare.outputs.build == 'true'
     strategy:
@@ -53,10 +55,13 @@ jobs:
             target: linux-x64
           - runner: ubuntu-24.04-arm
             target: linux-arm64
+          - runner: macos-15
+            target: macos-arm64
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - run: sudo apt-get update && sudo apt-get install -y clang lld libcurl4-openssl-dev libssl-dev zlib1g-dev
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y clang lld libcurl4-openssl-dev libssl-dev zlib1g-dev
       - name: Install Blood
         run: |
           curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh" | sh
@@ -70,6 +75,29 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.prepare.outputs.tag }}
         run: |
-          tar -czf bnpm-${{ matrix.target }}.tar.gz bnpm README.md LICENSE THIRD_PARTY_NOTICES.md
-          sha256sum bnpm-${{ matrix.target }}.tar.gz > bnpm-${{ matrix.target }}.tar.gz.sha256
-          gh release upload "$TAG" bnpm-${{ matrix.target }}.tar.gz bnpm-${{ matrix.target }}.tar.gz.sha256 --clobber
+          f=bnpm-${{ matrix.target }}.tar.gz
+          tar -czf "$f" bnpm README.md LICENSE THIRD_PARTY_NOTICES.md
+          shasum -a 256 "$f" > "$f.sha256"
+          gh release upload "$TAG" "$f" "$f.sha256" --clobber
+  publish:
+    needs: [prepare, build]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: SHA256SUMS and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p '*.tar.gz.sha256' -D sums
+          cat sums/*.sha256 | sort -k2 > SHA256SUMS
+          [ "$(wc -l < SHA256SUMS)" -eq 3 ] || { cat SHA256SUMS; echo "expected 3 platforms" >&2; exit 1; }
+          cat SHA256SUMS
+          gh release upload "$TAG" SHA256SUMS -R "$GITHUB_REPOSITORY" --clobber
+          gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --draft=false --latest
+  docs:
+    needs: publish
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/docs.yml
