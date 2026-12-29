@@ -5,6 +5,28 @@ a minor or patch release may contain breaking changes, which are listed under **
 
 ## Unreleased
 
+### Fixed
+
+- bnpm now finds the project from any folder inside it, using the nearest `package.json` at
+  or above the current folder, as npm, pnpm and Bun do
+  ([#33](https://github.com/kumarrishav/bnpm/issues/33)).
+- Scripts get the rest of npm's environment: `INIT_CWD`, `npm_lifecycle_script`,
+  `npm_package_json`, `npm_package_config_*`, `npm_node_execpath` and `NODE`, and
+  `npm_execpath` is now the bnpm binary's full path
+  ([#34](https://github.com/kumarrishav/bnpm/issues/34)).
+- Links in workspace members' `node_modules` (and to folders inside the project) were
+  absolute, so moving or mounting the repository elsewhere broke them. They are now relative,
+  like the root's ([#36](https://github.com/kumarrishav/bnpm/issues/36)).
+- Network errors say what happened ("could not resolve the host name", "404 Not Found")
+  instead of raw libcurl codes, and unsupported dependency specs say why (`#semver:` git
+  ranges, Bitbucket, plain-http tarballs) ([#35](https://github.com/kumarrishav/bnpm/issues/35)).
+
+### Breaking
+
+- Commands run in a folder without a `package.json` now act on the nearest one above it
+  (they used to fail with "no package.json"). `init`, `dlx`, `store` and `cache` are
+  unchanged.
+
 ## 0.3.4 — 2026-12-29
 
 ### Security

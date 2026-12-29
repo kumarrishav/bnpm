@@ -23,6 +23,27 @@ bnpm -r run test
 bnpm --filter "@acme/*" build
 ```
 
+## Where it runs
+
+Run bnpm from anywhere inside a project: it uses the nearest `package.json` at or above the current folder, as npm, pnpm and Bun do. Scripts run in the project's folder.
+
+## Script environment
+
+Scripts get the variables npm sets, so tools written for npm work unchanged:
+
+| Variable | Value |
+|---|---|
+| `npm_lifecycle_event`, `npm_lifecycle_script` | The script's name and its command |
+| `npm_package_name`, `npm_package_version`, `npm_package_json` | From the project's `package.json` |
+| `npm_package_config_<key>` | Each string or number in the `config` field |
+| `npm_execpath` | The path of the bnpm binary |
+| `npm_node_execpath`, `NODE` | The first `node` on `PATH` |
+| `npm_config_user_agent` | `bnpm/<version> npm/? node/? <os> <cpu> workspaces/false` |
+| `npm_command` | `run-script`, or `install` for install scripts |
+| `INIT_CWD` | The folder you ran bnpm in |
+
+`node_modules/.bin` comes first on `PATH`. Settings from `.npmrc` are not exported as `npm_config_*`.
+
 ## bnpm exec
 
 Runs a binary from `node_modules/.bin`.

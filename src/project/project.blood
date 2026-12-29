@@ -14,3 +14,21 @@ priv fn load_lock(root: str) -> bnpm.install.Graph needs { std.sys.Fs } fails { 
     let text = read_text("$root/bnpm-lock.json") ?? fail CliError { what: "no bnpm-lock.json: run `bnpm install` first" }
     try { bnpm.lock.read(text)?.graph } catch { bnpm.lock.LockError { what } => fail CliError { what } }
 }
+
+/// Like npm, pnpm and Bun: a command run below a project's folder works on the nearest
+/// package.json above it (scripts still get INIT_CWD, the folder it was run in). `init`, `dlx`
+/// and the store and cache commands stay where they are.
+priv fn find_project(o: Opts) -> Opts needs { std.sys.Fs, bnpm.sys.Native } {
+    let c = o.cmd
+    if c == "init" || c == "dlx" || c == "help" || c == "version" || c == "store" || c == "cache" { return o.clone() }
+    let start = try { std.sys.Fs.resolve(o.dir)? } catch { std.sys.IoError { .. } => o.dir.clone() }
+    let cur = start.clone()
+    loop {
+        if bnpm.sys.Native.kind("$cur/package.json") == 2 {
+            return if cur == start { o.clone() } else { Opts { dir: cur, ..o.clone() } }
+        }
+        let slash = cur.rfind("/") ?? return o.clone()
+        if slash == 0 { return o.clone() }
+        cur = cur[0..slash].clone()
+    }
+}

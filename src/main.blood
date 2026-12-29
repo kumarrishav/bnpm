@@ -8,7 +8,7 @@ namespace bnpm
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     provide { bnpm.sys.Native } {
         try {
-            let o = workspace_route(parse_args(std.os.args())?)?
+            let o = workspace_route(find_project(parse_args(std.os.args())?))?
             if o.cmd == "install" && up_to_date(o) { return 0 }
             if needs_pool(o.cmd) {
                 // worker threads start only when there is install work

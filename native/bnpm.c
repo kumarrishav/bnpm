@@ -1516,3 +1516,26 @@ int64_t bn_nlink(const uint8_t *p, size_t n) {
     if (lstat(path, &st) != 0) return -1;
     return (int64_t)st.st_nlink;
 }
+
+// ---------------------------------------------------------------- own executable
+// The absolute, resolved path of the running bnpm binary (npm_execpath for scripts), into out;
+// returns its length, or -1.
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
+int32_t bn_self_exe(uint8_t *out, size_t cap) {
+    char raw[PATH_MAX], real[PATH_MAX];
+#ifdef __APPLE__
+    uint32_t sz = sizeof raw;
+    if (_NSGetExecutablePath(raw, &sz) != 0) return -1;
+#else
+    ssize_t l = readlink("/proc/self/exe", raw, sizeof raw - 1);
+    if (l <= 0) return -1;
+    raw[l] = 0;
+#endif
+    if (!realpath(raw, real)) return -1;
+    size_t n = strlen(real);
+    if (n > cap) return -1;
+    memcpy(out, real, n);
+    return (int32_t)n;
+}

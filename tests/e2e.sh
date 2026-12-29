@@ -7,6 +7,7 @@ set -eu
 bin=$(cd "$(dirname "${1:?usage: tests/e2e.sh path/to/bnpm}")" && pwd)/$(basename "$1")
 work=$(mktemp -d "${TMPDIR:-/tmp}/bnpm-e2e.XXXXXX")
 trap 'rm -rf "$work"' EXIT
+work=$(cd "$work" && pwd -P) # resolved (macOS: /var is /private/var), as bnpm reports paths
 export BNPM_STORE="$work/store"
 unset BNPM_GLOBAL_STORE BNPM_LINKER || true
 pass=0
@@ -46,12 +47,24 @@ echo '{"name":"esc","dependencies":{"../../escaped":"npm:ms@2.1.3"}}' > package.
 if "$bin" install >/dev/null 2>&1; then fail "expected an error"; fi
 [ ! -e "$work/esc/escaped" ] && [ ! -L "$work/esc/escaped" ] || fail "a link was created outside the project"; ok
 
+step "a subfolder finds the project; scripts get npm's environment"
+p="$work/single"; mkdir -p "$p/src/deep"; cd "$p/src/deep"
+cp "$p/package.json" "$work/single.json"
+echo '{"name":"single","version":"1.0.0","config":{"port":"8080"},"scripts":{"env":"echo $INIT_CWD $npm_package_config_port $npm_package_json"},"dependencies":{"chalk":"^4","is-number":"github:jonschlinkert/is-number#7.0.0"}}' > "$p/package.json"
+out=$("$bin" run env)
+[ "$out" = "$p/src/deep 8080 $p/package.json" ] || fail "unexpected script environment: $out"
+cp "$work/single.json" "$p/package.json"; cd "$p"; ok
+
 # --- a workspace ------------------------------------------------------------------------
 w="$work/ws"; mkdir -p "$w/apps/web" "$w/apps/api"; cd "$w"
 echo '{"name":"ws","private":true,"workspaces":["apps/*"]}' > package.json
 echo '{"name":"web","version":"1.0.0","dependencies":{"ms":"^2"}}' > apps/web/package.json
 echo '{"name":"api","version":"1.0.0"}' > apps/api/package.json
 "$bin" install >/dev/null
+
+step "members' links are relative, so the workspace can move"
+case "$(readlink apps/web/node_modules/ms)" in /*) fail "absolute link in a member" ;; esac
+mv "$w" "$work/ws-moved"; req "$work/ws-moved/apps/web" ms; mv "$work/ws-moved" "$w"; cd "$w"; ok
 
 step "--filter add edits only the member"
 "$bin" --filter web add picocolors@1 >/dev/null
