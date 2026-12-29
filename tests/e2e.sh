@@ -34,6 +34,12 @@ step "add and remove"
 "$bin" add ms@2.1.3 >/dev/null; has package.json '"ms"'; req . ms
 "$bin" remove ms >/dev/null; lacks package.json '"ms"'; [ ! -e node_modules/ms ] || fail "ms still linked"; ok
 
+step "install <pkg> adds it, like npm"
+"$bin" install ms@2.1.3 >/dev/null; has package.json '"ms"'; req . ms
+"$bin" i -D picocolors@1 >/dev/null; grep -A2 devDependencies package.json | grep -q picocolors || fail "picocolors not in devDependencies"
+if "$bin" ci ms >/dev/null 2>&1; then fail "ci with a package should fail"; fi
+"$bin" remove ms picocolors >/dev/null; ok
+
 step "global store on and off relinks"
 "$bin" install --global-store >/dev/null; req . chalk
 [ "$(cat node_modules/.bnpm/.layout)" = global ] || fail "layout not recorded as global"
