@@ -14,7 +14,7 @@ Each bnpm command next to its pnpm, Bun and npm equivalent.
 | List installed packages | `bnpm list` (`ls`) `[--depth N]` | `pnpm list` | `bun pm ls` | `npm ls` |
 | Run a script | `bnpm run <script>` or `bnpm <script>` | `pnpm run` | `bun run` | `npm run` |
 | Run a local binary | `bnpm exec <cmd>` | `pnpm exec` | `bunx` | `npx` |
-| Run a package without adding it | `bnpm dlx <pkg>` (`x`) | `pnpm dlx` | `bunx` | `npx` |
+| Run a package without adding it | `bnpm dlx <pkg>` (`x`, or `bnpx <pkg>`) | `pnpm dlx` | `bunx` | `npx` |
 | Every / selected workspace member | `bnpm -r <cmd>`, `bnpm --filter <sel> <cmd>` | `pnpm -r`, `--filter` | `bun --filter` | `npm -ws` |
 | Security audit | `bnpm audit [--json] [--audit-level L]` | `pnpm audit` | `bun audit` | `npm audit` |
 | Build the package tarball | `bnpm pack [--dry-run]` | `pnpm pack` | `bun pm pack` | `npm pack` |

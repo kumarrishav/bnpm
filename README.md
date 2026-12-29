@@ -77,7 +77,7 @@ bnpm remove lodash           # remove one
 bnpm update --latest         # move ranges to the newest versions
 bnpm run build               # run a script; also just: bnpm build
 bnpm exec tsc --noEmit       # run a local binary
-bnpm dlx cowsay hi           # run a package without adding it (also: bnpx)
+bnpm dlx cowsay hi           # run a package without adding it (also: bnpx, from install.sh)
 bnpm -r run test             # every workspace member, in dependency order
 bnpm --filter "@app/*" build # selected members
 bnpm audit                   # known vulnerabilities in installed versions
