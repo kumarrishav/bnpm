@@ -14,13 +14,13 @@ Each bnpm command next to its pnpm, Bun and npm equivalent.
 | List installed packages | `bnpm list` (`ls`) `[--depth N]` | `pnpm list` | `bun pm ls` | `npm ls` |
 | Run a script | `bnpm run <script>` or `bnpm <script>` | `pnpm run` | `bun run` | `npm run` |
 | Run a local binary | `bnpm exec <cmd>` | `pnpm exec` | `bunx` | `npx` |
-| Run a package without adding it | `bnpm dlx <pkg>` (`x`, `bnpx`) | `pnpm dlx` | `bunx` | `npx` |
+| Run a package without adding it | `bnpm dlx <pkg>` (`x`) | `pnpm dlx` | `bunx` | `npx` |
 | Every / selected workspace member | `bnpm -r <cmd>`, `bnpm --filter <sel> <cmd>` | `pnpm -r`, `--filter` | `bun --filter` | `npm -ws` |
 | Security audit | `bnpm audit [--json] [--audit-level L]` | `pnpm audit` | `bun audit` | `npm audit` |
 | Build the package tarball | `bnpm pack [--dry-run]` | `pnpm pack` | `bun pm pack` | `npm pack` |
 | Publish | `bnpm publish [--tag t] [--access a] [--dry-run]` | `pnpm publish` | `bun publish` | `npm publish` |
 | Patch a dependency | `bnpm patch <pkg>` then `bnpm patch-commit <dir>` | `pnpm patch` | `bun patch` | (patch-package) |
-| Link a local package | `bnpm link [<dir>|<name>]` | `pnpm link` | `bun link` | `npm link` |
+| Link a local package | `bnpm link [<dir>\|<name>]` | `pnpm link` | `bun link` | `npm link` |
 | Create package.json | `bnpm init` | `pnpm init` | `bun init` | `npm init` |
 | node_modules / bin path | `bnpm root`, `bnpm bin` | `pnpm root`, `pnpm bin` | `bun pm bin` | `npm root` |
 | Store / cache maintenance | `bnpm store path\|prune`, `bnpm cache clean` | `pnpm store` | `bun pm cache` | `npm cache` |
