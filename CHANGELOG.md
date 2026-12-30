@@ -112,6 +112,26 @@ a minor or patch release may contain breaking changes, which are listed under **
   AWS); it now also requests the package document, which its CDN serves (about 45 ms for small
   packages), and uses whichever arrives first. `bnpm add <pkg>@<exact version>` on AWS: 181 ms
   → 89 ms (84 ms together with the Linux CA change). `BNPM_PIN_RACE=0` turns it off.
+- Linux: TLS certificates are looked up by hash in `/etc/ssl/certs` instead of loading the
+  whole CA bundle, when that folder has OpenSSL's hash links (Debian, Ubuntu, Alpine). On AWS
+  (Ubuntu 24.04) this saved about 15 ms per `add` and 90 ms per clean install.
+  `SSL_CERT_FILE` / `SSL_CERT_DIR` are still honoured, and `BNPM_CA=bundle` restores the
+  bundle.
+- macOS: libcurl is loaded only when a command needs the network, as on Linux. Every other
+  command starts about 3.5 ms sooner: `bnpm run` 13.0 → 9.1 ms, a no-op `bnpm install`
+  7.8 → 4.3 ms, `bnpm ls` 11.0 → 8.6 ms (Apple M-series, 150-run averages).
+- `bnpm outdated` is about 2.4 times faster (Next.js app: 465 → 194 ms with a recent install,
+  490 → 278 ms with an empty cache). It reuses packuments install cached in the last 5 minutes,
+  revalidates older ones with their ETag, and asks for the registry's few-KB `/latest` document
+  instead of a multi-MB packument for exact pins and for ranges that `latest` satisfies.
+- Linux: installs from the store (lockfile and cache present, no `node_modules`) link packages
+  on a 16-thread I/O pool instead of one thread per core. Linking waits on the disk more than on
+  the CPU: on AWS (2 vCPUs, EBS) with a cold page cache, a Next.js app went from about 820–980
+  ms to about 620 ms and an Astro app from about 650 to about 290 ms (Bun: 870 and 550 ms).
+  `BNPM_LINK_THREADS` changes the count.
+- Linux: whether the store's filesystem can reflink is decided once from its type (ext4 and
+  tmpfs cannot) before the first package is linked, so the first packages no longer go
+  through the slower per-file fallback.
 - `bnpm add` and `bnpm update` open the registry connection (DNS, TCP, TLS) while the lockfile
   is still being read, instead of at the first request.
 
