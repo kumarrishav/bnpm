@@ -120,6 +120,10 @@ a minor or patch release may contain breaking changes, which are listed under **
 - macOS: libcurl is loaded only when a command needs the network, as on Linux. Every other
   command starts about 3.5 ms sooner: `bnpm run` 13.0 → 9.1 ms, a no-op `bnpm install`
   7.8 → 4.3 ms, `bnpm ls` 11.0 → 8.6 ms (Apple M-series, 150-run averages).
+- `bnpm outdated` is about 2.4 times faster (Next.js app: 465 → 194 ms with a recent install,
+  490 → 278 ms with an empty cache). It reuses packuments install cached in the last 5 minutes,
+  revalidates older ones with their ETag, and asks for the registry's few-KB `/latest` document
+  instead of a multi-MB packument for exact pins and for ranges that `latest` satisfies.
 
 ## 0.3.4 — 2026-12-29
 
