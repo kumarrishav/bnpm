@@ -215,3 +215,108 @@ pub fn check_registry(url: str, what: str) needs { bnpm.sys.Native } fails { Cli
     }
     fail CliError { what: "$what $url is not an https URL" }
 }
+
+
+/// Top-level keys of pnpm-workspace.yaml that bnpm does not read.
+priv fn unsupported_yaml_keys(y: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for raw in y.split("\n") {
+        if raw.is_empty() || raw.byte(0) == ' ' || raw.byte(0) == '\t' || raw.byte(0) == '#' || raw.byte(0) == '-' { continue }
+        let colon = raw.find(":") ?? continue
+        let key = yaml_unquote(raw[0..colon].clone())
+        let known = key == "packages" || key == "catalog" || key == "catalogs" || key == "nodeLinker" || key == "minimumReleaseAge" || key == "virtualStoreType"
+        if !known && !out.contains(key) { out.push(key.clone()) }
+    }
+    out
+}
+
+/// One line naming the project's settings bnpm ignores (its .npmrc and pnpm-workspace.yaml;
+/// ~/.npmrc is shared with other tools, so it is not checked), or "" when there are none.
+priv fn ignored_settings(root: str) -> str needs { std.sys.Fs } {
+    let parts: Vec<str> = []
+    if read_text("$root/.npmrc") is .Some(t) {
+        let ks = bnpm.npmrc.unsupported_keys(t)
+        if !ks.is_empty() { parts.push(".npmrc: ${std.text.join(ks, ", ")}") }
+    }
+    if read_text("$root/pnpm-workspace.yaml") is .Some(y) {
+        let ks = unsupported_yaml_keys(y)
+        if !ks.is_empty() { parts.push("pnpm-workspace.yaml: ${std.text.join(ks, ", ")}") }
+    }
+    if parts.is_empty() { return "" }
+    "bnpm does not support these settings and ignores them (${std.text.join(parts, "; ")}); see https://github.com/kumarrishav/bnpm/issues/52"
+}
+
+/// `engine-strict=true` in the project's .npmrc or ~/.npmrc.
+priv fn engine_strict(root: str) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let texts: Vec<str> = []
+    if std.sys.Env.var("HOME") is .Some(home) { if read_text("$home/.npmrc") is .Some(t) { texts.push(t) } }
+    if read_text("$root/.npmrc") is .Some(t) { texts.push(t) }
+    let on = false
+    for t in texts {
+        for line in t.split("\n") {
+            let x = line.trim()
+            if x.starts_with("engine-strict") && x.contains("=") { on = x[(x.find("=") ?? 0) + 1..].trim() == "true" }
+        }
+    }
+    on
+}
+
+/// `engines.node` of a package.json text, "" when it has none. An invalid package.json fails
+/// later with its own error, when the install reads it.
+priv fn engines_node(text: str) -> str fails { std.json.Bad } {
+    let c = std.json.Cursor.new(std.bytes.of_str(text))
+    if c.opt_field("engines")? is .Some(en) { if en.kind()? == .Object { return en.str_or("node", "")? } }
+    ""
+}
+
+/// The version of the `node` on PATH ("v24.13.1" -> "24.13.1"), "" when there is none.
+priv fn node_version() -> str needs { std.sys.Env, std.sys.Process, bnpm.sys.Native } {
+    // the program is started directly, not through a shell: find node on PATH first
+    let node = ""
+    for d in (std.sys.Env.var("PATH") ?? "").split(":") {
+        let k = if d.is_empty() || !node.is_empty() { 0 } else { bnpm.sys.Native.kind("$d/node") }
+        if k == 2 || k == 3 { node = "$d/node" }
+    }
+    if node.is_empty() { return "" }
+    let argv: Vec<str> = [node.clone(), "--version"]
+    let cmd = std.sys.argv_command(argv)
+    cmd.stdout = std.sys.Stream.Capture
+    cmd.stderr = std.sys.Stream.Capture
+    let out = try { std.sys.Process.run_status(cmd)? } catch { std.sys.IoError { .. } => return "" }
+    let v = out.stdout.trim().clone()
+    if v.starts_with("v") { v[1..].clone() } else { v }
+}
+
+/// `engines.node` of the project and its members against the `node` on PATH, as npm and pnpm
+/// check them: a warning, or an error with `engine-strict=true`. Node is only started when a
+/// range is declared.
+priv fn check_engines(root: str, members: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, bnpm.sys.Native } fails { CliError } {
+    let wants: Vec<(str, str)> = []
+    let own = try { engines_node(read_text("$root/package.json") ?? "{}")? } catch { std.json.Bad { .. } => fail CliError { what: "package.json is not valid JSON" } }
+    if !own.is_empty() { wants.push(("package.json", own)) }
+    for m in members {
+        let r = try { engines_node(read_text("$root/$m/package.json") ?? "{}")? } catch { std.json.Bad { .. } => fail CliError { what: "$m/package.json is not valid JSON" } }
+        if !r.is_empty() { wants.push(("$m/package.json", r)) }
+    }
+    if wants.is_empty() { return }
+    let have = node_version()
+    if have.is_empty() { return }
+    let strict = engine_strict(root)
+    for w in wants {
+        let ok = try { bnpm.semver.Range.parse(w.1)?.test(bnpm.semver.Version.parse(have)?) } catch { bnpm.semver.BadSemver { .. } => true }
+        if ok { continue }
+        let msg = "${w.0} needs node ${w.1}, but node $have is on PATH"
+        if strict { fail CliError { what: "$msg (engine-strict)" } }
+        std.sys.Stdio.eprintln("warn: $msg")
+    }
+}
+
+test "engines_node reads engines.node" {
+    assert engines_node("{\"name\":\"x\",\"engines\":{\"node\":\">=99\"}}")? == ">=99"
+    assert engines_node("{\"name\":\"x\"}")? == ""
+}
+
+test "pnpm-workspace.yaml keys bnpm does not read are named" {
+    let y = "packages:\n  - 'apps/*'\ncatalog:\n  react: ^18\nallowBuilds:\n  esbuild: true\n'onlyBuiltDependencies':\n  - sharp\nnodeLinker: hoisted\n"
+    assert unsupported_yaml_keys(y) == ["allowBuilds", "onlyBuiltDependencies"]
+}
