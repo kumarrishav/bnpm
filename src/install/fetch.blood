@@ -204,6 +204,7 @@ pub fn run(cfg: Config, wants: Vec<bnpm.meta.Dep>, wants_optional: Vec<bnpm.meta
         // workers can publish global-store entries as each package lands.
         resolve(mut e, false)
         fix_optional(mut e)
+        finish_swr(mut e)
         e.stats.resolved_at = bnpm.sys.Native.now_ms() - e.now_ms
         bnpm.sys.Native.net_seal()
         let plan = build_plan(e)
@@ -222,6 +223,7 @@ pub fn run(cfg: Config, wants: Vec<bnpm.meta.Dep>, wants_optional: Vec<bnpm.meta
         resolve(mut e, true)
         if e.tar_submitted == 0 {
             fix_optional(mut e)
+            finish_swr(mut e)
         e.stats.resolved_at = bnpm.sys.Native.now_ms() - e.now_ms
             bnpm.sys.Native.net_seal()
             finish_background(mut e)
@@ -232,6 +234,7 @@ pub fn run(cfg: Config, wants: Vec<bnpm.meta.Dep>, wants_optional: Vec<bnpm.meta
                 let t = fork { std.tasks.par_map_dynamic(half, 1) { k => extract_worker(store, none, vd) } }
                 resolve(mut e, false)
                 fix_optional(mut e)
+                finish_swr(mut e)
         e.stats.resolved_at = bnpm.sys.Native.now_ms() - e.now_ms
                 bnpm.sys.Native.net_seal()
                 finish_background(mut e)

@@ -5,6 +5,15 @@ a minor or patch release may contain breaking changes, which are listed under **
 
 ## Unreleased
 
+### Performance
+
+- `bnpm install` no longer waits for the registry before using metadata cached more than 5
+  minutes ago (stale-while-revalidate). It resolves with the cached documents at once while
+  revalidating them all in parallel. If a document changed in a way that changes a pick, the
+  install resolves once more with the fresh data, so the result is the same as before. `add`
+  and `update` still revalidate first. `BNPM_STALE_WHILE_REVALIDATE=0` turns it off
+  ([#81](https://github.com/kumarrishav/bnpm/issues/81)).
+
 ## 0.3.4 — 2026-12-29
 
 ### Security
