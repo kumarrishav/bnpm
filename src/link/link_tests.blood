@@ -1,0 +1,9 @@
+namespace bnpm.link
+
+test "links inside the project are relative; links to the global store stay absolute" {
+    let root = "/w/ws"
+    assert link_target(root, "/w/ws/node_modules/.bnpm/react@17.0.2/node_modules/react", "/w/ws/packages/b/node_modules/react") == "../../../node_modules/.bnpm/react@17.0.2/node_modules/react"
+    assert link_target(root, "/w/ws/packages/a", "/w/ws/packages/b/node_modules/@x/a") == "../../../a"
+    assert link_target(root, "/cache/bnpm/gvs/react", "/w/ws/packages/b/node_modules/react") == "/cache/bnpm/gvs/react"
+    assert link_target(root, "/w/wsx/lib", "/w/ws/node_modules/lib") == "/w/wsx/lib"
+}

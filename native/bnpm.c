@@ -145,8 +145,18 @@ static struct {
     int tar_sealed;        // the resolver will submit no more tarballs
     char user_agent[64];
     int http1;
+    int trace_net;         // BNPM_NET_TRACE=1: per-request phase timings on stderr
+    struct timespec t0;    // engine start, for trace timestamps
+
     int ca_path;           // Linux: verify with /etc/ssl/certs' hashed links (see ca_dir_usable)
 } G = { .mu = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER };
+
+static double ms_since(const struct timespec *a) {
+    struct timespec b;
+    clock_gettime(CLOCK_MONOTONIC, &b);
+    return (double)(b.tv_sec - a->tv_sec) * 1e3 + (double)(b.tv_nsec - a->tv_nsec) / 1e6;
+}
+
 
 // Captures the ETag of metadata responses so the cache can revalidate with If-None-Match.
 static size_t on_header(char *data, size_t sz, size_t nm, void *ud) {
@@ -275,6 +285,19 @@ static void *engine(void *arg) {
             long code = 0;
             curl_easy_getinfo(m->easy_handle, CURLINFO_RESPONSE_CODE, &code);
             int64_t st = m->data.result == CURLE_OK ? (int64_t)code : -(int64_t)m->data.result;
+            if (G.trace_net) {
+                curl_off_t dns = 0, tcp = 0, tls = 0, ttfb = 0, total = 0, size = 0;
+                curl_easy_getinfo(m->easy_handle, CURLINFO_NAMELOOKUP_TIME_T, &dns);
+                curl_easy_getinfo(m->easy_handle, CURLINFO_CONNECT_TIME_T, &tcp);
+                curl_easy_getinfo(m->easy_handle, CURLINFO_APPCONNECT_TIME_T, &tls);
+                curl_easy_getinfo(m->easy_handle, CURLINFO_STARTTRANSFER_TIME_T, &ttfb);
+                curl_easy_getinfo(m->easy_handle, CURLINFO_TOTAL_TIME_T, &total);
+                curl_easy_getinfo(m->easy_handle, CURLINFO_SIZE_DOWNLOAD_T, &size);
+                char *url = NULL;
+                curl_easy_getinfo(m->easy_handle, CURLINFO_EFFECTIVE_URL, &url);
+                fprintf(stderr, "net: done@%.1fms kind %u status %lld dns %.1f tcp %.1f tls %.1f ttfb %.1f total %.1f ms %lld B %s\n",
+                        ms_since(&G.t0), r->kind, (long long)st, dns / 1e3, tcp / 1e3, tls / 1e3, ttfb / 1e3, total / 1e3, (long long)size, url ? url : "");
+            }
             curl_multi_remove_handle(G.multi, m->easy_handle);
             curl_easy_cleanup(m->easy_handle);
             push_done(r, st);
@@ -326,6 +349,10 @@ static int http_host(const char *u, char *out, size_t cap) {
 static int loopback_host(const char *h) {
     return !strcmp(h, "localhost") || !strcmp(h, "127.0.0.1") || !strcmp(h, "[::1]");
 }
+
+// --offline: every request fails at once (-9), so an install uses only the cache and store.
+static int offline_mode;
+void bn_net_offline(void) { offline_mode = 1; }
 
 // 1 when a request to u may be made: any https URL, or http to an allowed host.
 static int url_allowed(const char *u) {
@@ -481,8 +508,14 @@ static int ca_dir_usable(void) {
 static int engine_start(void) {
     int32_t max_conns = G.max_conns;
     if (!G.configured) return -5;
+    clock_gettime(CLOCK_MONOTONIC, &G.t0);
+    const char *et = getenv("BNPM_NET_TRACE");
+    G.trace_net = et && et[0] == '1';
     if (load_curl() != 0) return -4;
+    double t_load = ms_since(&G.t0);
     if (curl_global_init(CURL_GLOBAL_DEFAULT) != 0) return -1;
+    if (G.trace_net) fprintf(stderr, "net: load libcurl %.1fms, global init %.1fms\n", t_load, ms_since(&G.t0) - t_load);
+
 #ifndef __APPLE__
     G.ca_path = ca_dir_usable();
 #endif
@@ -562,6 +595,16 @@ static int32_t submit_job(uint64_t id, const uint8_t *url, size_t url_len, uint3
         if (!r->payload) { free(r); return -2; }
         memcpy(r->payload, payload, payload_len);
         r->payload_len = payload_len;
+    }
+    if (offline_mode) {
+        // --offline: fail through the normal completion path (status -9), so the resolver and
+        // the extraction workers see an error instead of waiting for a reply
+        pthread_mutex_lock(&G.mu);
+        G.inflight[CLS(kind)]++;
+        pthread_mutex_unlock(&G.mu);
+        push_done(r, -9);
+        free(r);
+        return 0;
     }
     CURL *e = curl_easy_init();
     if (!e) { free(r->payload); free(r); return -2; }
@@ -1423,6 +1466,7 @@ int64_t bn_http_post(const uint8_t *url, size_t ul, const uint8_t *body, size_t 
     char u[4097];
     memcpy(u, url, ul);
     u[ul] = 0;
+    if (offline_mode) return -9;
     if (!url_allowed(u)) return -3;
     post_len = 0;
     CURL *e = curl_easy_init();
@@ -1492,6 +1536,7 @@ int64_t bn_http_put(const uint8_t *url, size_t ul, const uint8_t *body, size_t b
     char u[4097];
     memcpy(u, url, ul);
     u[ul] = 0;
+    if (offline_mode) return -9;
     if (!url_allowed(u)) return -3;
     if (tl > 0 && !token_allowed(u)) return -6; // never send a token over plain http off this machine
     post_len = 0;
@@ -1550,4 +1595,27 @@ int64_t bn_nlink(const uint8_t *p, size_t n) {
     struct stat st;
     if (lstat(path, &st) != 0) return -1;
     return (int64_t)st.st_nlink;
+}
+
+// ---------------------------------------------------------------- own executable
+// The absolute, resolved path of the running bnpm binary (npm_execpath for scripts), into out;
+// returns its length, or -1.
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
+int32_t bn_self_exe(uint8_t *out, size_t cap) {
+    char raw[PATH_MAX], real[PATH_MAX];
+#ifdef __APPLE__
+    uint32_t sz = sizeof raw;
+    if (_NSGetExecutablePath(raw, &sz) != 0) return -1;
+#else
+    ssize_t l = readlink("/proc/self/exe", raw, sizeof raw - 1);
+    if (l <= 0) return -1;
+    raw[l] = 0;
+#endif
+    if (!realpath(raw, real)) return -1;
+    size_t n = strlen(real);
+    if (n > cap) return -1;
+    memcpy(out, real, n);
+    return (int32_t)n;
 }
