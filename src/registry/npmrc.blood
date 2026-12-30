@@ -27,6 +27,19 @@ pub struct NpmRc {
     /// dependencies; the default) or `none`
     pub allow_git: str = "root"
     pub allow_remote: str = "root"
+    /// Network settings (#45): npm's proxy / https-proxy / noproxy, cafile and ca (a CA bundle
+    /// that replaces the system's), and the hosts of `//host/:strict-ssl=false`.
+    pub proxy: str = ""
+    pub https_proxy: str = ""
+    pub noproxy: str = ""
+    pub cafile: str = ""
+    pub ca: Vec<str> = []
+    pub insecure_hosts: Vec<str> = []
+    /// Basic auth parts: `//host/:username` and `//host/:_password` (base64), by prefix.
+    pub users: Vec<bnpm.meta.Dep> = []
+    pub passwords: Vec<bnpm.meta.Dep> = []
+    /// Settings bnpm refuses (an unscoped token, a global strict-ssl=false), as messages.
+    pub errors: Vec<str> = []
 
     /// pnpm's `package-import-method`: auto, clone, clone-or-copy, hardlink or copy (#49)
     pub import_method: str = ""
@@ -82,7 +95,6 @@ pub fn apply(mut rc: NpmRc, text: str) needs { std.sys.Env } {
             rc.allow_git = val.clone()
         } else if key == "allow-remote" {
             rc.allow_remote = val.clone()
-
         } else if key == "package-import-method" {
             rc.import_method = val.clone()
         } else if key == "lockfile" || key == "package-lock" {
@@ -104,6 +116,37 @@ pub fn apply(mut rc: NpmRc, text: str) needs { std.sys.Env } {
             let scope = key[0..key.len() - 9].clone()
             rc.scopes.retain { d => d.name != scope }
             rc.scopes.push(bnpm.meta.Dep { name: scope, spec: with_slash(val) })
+        } else if key == "proxy" || key == "http-proxy" {
+            rc.proxy = val.clone()
+        } else if key == "https-proxy" {
+            rc.https_proxy = val.clone()
+        } else if key == "noproxy" || key == "no-proxy" {
+            rc.noproxy = val.clone()
+        } else if key == "cafile" {
+            rc.cafile = val.clone()
+        } else if key == "ca" || key == "ca[]" {
+            // npm writes the PEM on one line with \n escapes
+            if key == "ca" { rc.ca = [] }
+            if !val.is_empty() && val != "null" { rc.ca.push(val.replace("\\n", "\n")) }
+        } else if key == "strict-ssl" {
+            if val == "false" { rc.errors.push("strict-ssl=false would turn off certificate checks for every registry; bnpm allows it only per host: //registry.internal/:strict-ssl=false") }
+        } else if key.starts_with("//") && key.ends_with(":strict-ssl") {
+            let host = host_of(key[0..key.len() - 11].clone())
+            if val == "false" && !host.is_empty() && !rc.insecure_hosts.contains(host) { rc.insecure_hosts.push(host) }
+        } else if key == "_authToken" || key == "_auth" || key == "username" || key == "_password" {
+            rc.errors.push("an .npmrc $key without a registry is refused (as in pnpm 13), because it would go to every registry: write //registry.example.com/:$key=...")
+        } else if key.starts_with("//") && key.ends_with(":_auth") {
+            let prefix = with_slash("https:${key[0..key.len() - 6]}")
+            rc.tokens.retain { d => d.name != prefix }
+            rc.tokens.push(bnpm.meta.Dep { name: prefix, spec: "Basic $val" })
+        } else if key.starts_with("//") && key.ends_with(":username") {
+            let prefix = with_slash("https:${key[0..key.len() - 9]}")
+            rc.users.retain { d => d.name != prefix }
+            rc.users.push(bnpm.meta.Dep { name: prefix, spec: val })
+        } else if key.starts_with("//") && key.ends_with(":_password") {
+            let prefix = with_slash("https:${key[0..key.len() - 10]}")
+            rc.passwords.retain { d => d.name != prefix }
+            rc.passwords.push(bnpm.meta.Dep { name: prefix, spec: val })
         } else if key.starts_with("//") && key.ends_with(":_authToken") {
             // "//host:_authToken" and "//host/:_authToken" both cover //host/ only: without the
             // slash the prefix would also match //host.evil.example/ and //host:8443/
@@ -112,6 +155,34 @@ pub fn apply(mut rc: NpmRc, text: str) needs { std.sys.Env } {
             rc.tokens.push(bnpm.meta.Dep { name: prefix, spec: val })
         }
     }
+    combine_basic(mut rc)
+}
+
+/// npm's username + _password (base64) pairs as basic-auth tokens, after each file is applied.
+priv fn combine_basic(mut rc: NpmRc) {
+    for u in rc.users {
+        for p in rc.passwords {
+            if p.name != u.name { continue }
+            let decoded = try { Option.Some(std.enc.base64_decode_vec(std.bytes.of_str(p.spec), .Standard)?) } catch { std.Malformed { .. } => Option<Vec<u8>>.None }
+            let pw = if decoded is .Some(b) { std.text.from_utf8(b) ?? "" } else { "" }
+            if pw.is_empty() {
+                rc.errors.push("${u.name}:_password in .npmrc is not base64")
+                continue
+            }
+            let cred = std.enc.base64_str(std.bytes.of_str("${u.spec}:$pw"), .Standard)
+            rc.tokens.retain { d => d.name != u.name }
+            rc.tokens.push(bnpm.meta.Dep { name: u.name.clone(), spec: "Basic $cred" })
+        }
+    }
+}
+
+/// `//host:8443/path` -> `host`.
+priv fn host_of(k: str) -> str {
+    let s = if k.starts_with("//") { k[2..].clone() } else { k.clone() }
+    let end = s.find("/") ?? s.len()
+    let hp = s[0..end].clone()
+    let colon = hp.find(":") ?? hp.len()
+    hp[0..colon].lower()
 }
 
 /// The registry serving `name`: its scope's registry if configured, else the default.
@@ -157,6 +228,10 @@ pub fn unsupported_keys(text: str) -> Vec<str> {
             key == "save-exact" || key == "save-prefix" || key == "ignore-scripts" || key == "lockfile" || key == "package-lock" ||
             key == "min-release-age-exclude" || key == "min-release-age-exclude[]" ||
             key == "allow-git" || key == "allow-remote" ||
+            key == "proxy" || key == "http-proxy" || key == "https-proxy" || key == "noproxy" || key == "no-proxy" ||
+            key == "cafile" || key == "ca" || key == "ca[]" || key == "strict-ssl" ||
+            key == "_authToken" || key == "_auth" || key == "username" || key == "_password" ||
+            (key.starts_with("//") && (key.ends_with(":_auth") || key.ends_with(":username") || key.ends_with(":_password") || key.ends_with(":strict-ssl"))) ||
 
             key == "package-import-method" ||
             (key.starts_with("@") && key.ends_with(":registry")) || (key.starts_with("//") && key.ends_with(":_authToken"))

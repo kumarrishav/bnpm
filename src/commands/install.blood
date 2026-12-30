@@ -237,7 +237,7 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
     let auth = std.sys.Env.var("NPM_TOKEN") ?? ""
     if !auth.is_empty() { add_auth("${cfg.registry}/", auth) }
     // Refuse a registry the engine won't fetch from up front, instead of waiting on a request it refused.
-    apply_http_policy(rc)
+    apply_http_policy(rc)?
     if o.offline { bnpm.sys.Native.net_offline() }
     check_registry(cfg.registry, "registry")?
     for s in rc.scopes { check_registry(s.spec, "registry for ${s.name}")? }

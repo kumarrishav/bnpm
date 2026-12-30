@@ -134,6 +134,16 @@ mkdir -p "$work/nogit"; cd "$work/nogit"; echo '{"name":"nogit","dependencies":{
 printf 'allow-git=none\n' > .npmrc
 if "$bin" install > "$work/nogit.out" 2>&1; then fail "allow-git=none should refuse a git dependency"; fi; has "$work/nogit.out" 'allow-git=none'; ok
 
+step ".npmrc proxy, noproxy, cafile and refused settings"
+mkdir -p "$work/net"; cd "$work/net"; echo '{"name":"net","dependencies":{"left-pad":"1.3.0"}}' > package.json
+printf 'https-proxy=http://127.0.0.1:9\n' > .npmrc
+if BNPM_STORE="$work/net-store" "$bin" install >/dev/null 2>&1; then fail "a dead https-proxy should make the install fail"; fi
+printf 'https-proxy=http://127.0.0.1:9\nnoproxy=registry.npmjs.org\n' > .npmrc
+BNPM_STORE="$work/net-store" "$bin" install >/dev/null 2>&1 || fail "noproxy should bypass the proxy"
+printf 'cafile=/nonexistent/ca.pem\n' > .npmrc; rm -rf node_modules; if "$bin" install --frozen-lockfile >/dev/null 2>&1; then fail "a missing cafile should be an error"; fi
+printf 'strict-ssl=false\n' > .npmrc; rm -rf node_modules
+if "$bin" install > "$work/net.out" 2>&1; then fail "a global strict-ssl=false should be refused"; fi; has "$work/net.out" ':strict-ssl=false'; ok
+
 step "add flags: -E, --save-prefix=, -O, --save-peer; run --if-present; -C"
 mkdir -p "$work/flags"; cd "$work/flags"; echo '{"name":"flags","version":"1.0.0","scripts":{"hi":"echo hi"}}' > package.json
 "$bin" add -E ms >/dev/null; has package.json '"ms":"2.1.3"'
