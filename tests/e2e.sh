@@ -164,6 +164,17 @@ if "$bin" --filter nope add ms >/dev/null 2>&1; then fail "expected an error"; f
 step "--filter remove"
 "$bin" --filter web remove picocolors >/dev/null; lacks apps/web/package.json picocolors; ok
 
+step "members with different peers get their own copies (react 17 and 18)"
+pw="$work/peerws"; mkdir -p "$pw/apps/a" "$pw/apps/b"; cd "$pw"
+echo '{"name":"pw","private":true,"workspaces":["apps/*"]}' > package.json
+echo '{"name":"a","version":"1.0.0","dependencies":{"react":"18.3.1","use-sync-external-store":"1.2.0"}}' > apps/a/package.json
+echo '{"name":"b","version":"1.0.0","dependencies":{"react":"17.0.2","use-sync-external-store":"1.2.0"}}' > apps/b/package.json
+peer_react() { (cd "apps/$1" && node -p "const p=require.resolve('use-sync-external-store'); require(require.resolve('react/package.json',{paths:[p]})).version"); }
+"$bin" install >/dev/null; [ "$(peer_react a)" = 18.3.1 ] && [ "$(peer_react b)" = 17.0.2 ] || fail "a member got the other member's react"
+has bnpm-lock.json '"lockfileVersion": 1'; has bnpm-lock.json 'use-sync-external-store@1.2.0(react@17.0.2)'
+rm -rf node_modules apps/*/node_modules; "$bin" ci >/dev/null; [ "$(peer_react b)" = 17.0.2 ] || fail "ci lost the peer variant"
+cd "$w"; ok
+
 step "add inside a member keeps one lockfile"
 (cd apps/api && "$bin" add ms@2.1.3 >/dev/null)
 has apps/api/package.json '"ms"'; [ ! -e apps/api/bnpm-lock.json ] || fail "second lockfile in apps/api"

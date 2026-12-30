@@ -162,7 +162,6 @@ arm64) with the projects above, large real-world dependency trees, a Turborepo m
 and the repository's own test suite. That is not the same as years of production use.
 Known gaps:
 
-- No per-peer-dependency package variants.
 - `bnpm publish` is experimental: token-based only, with no `--otp`, `publishConfig`
   overrides, trusted publishing (OIDC), provenance or `publish -r` yet
   ([#50](https://github.com/kumarrishav/bnpm/issues/50)).
