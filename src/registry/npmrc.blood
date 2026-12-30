@@ -23,6 +23,11 @@ pub struct NpmRc {
     pub ignore_scripts: bool = false
     /// `lockfile=false` (pnpm) or `package-lock=false` (npm): no bnpm-lock.json
     pub lockfile: bool = true
+    /// npm 12's `allow-git` / `allow-remote` (#48): `all`, `root` (only the project's own
+    /// dependencies; the default) or `none`
+    pub allow_git: str = "root"
+    pub allow_remote: str = "root"
+
     /// pnpm's `package-import-method`: auto, clone, clone-or-copy, hardlink or copy (#49)
     pub import_method: str = ""
     /// npm's `min-release-age-exclude` (comma-separated, or repeated with `[]`)
@@ -73,6 +78,11 @@ pub fn apply(mut rc: NpmRc, text: str) needs { std.sys.Env } {
             rc.save_prefix = val.clone()
         } else if key == "ignore-scripts" {
             rc.ignore_scripts = val == "true"
+        } else if key == "allow-git" {
+            rc.allow_git = val.clone()
+        } else if key == "allow-remote" {
+            rc.allow_remote = val.clone()
+
         } else if key == "package-import-method" {
             rc.import_method = val.clone()
         } else if key == "lockfile" || key == "package-lock" {
@@ -146,6 +156,8 @@ pub fn unsupported_keys(text: str) -> Vec<str> {
         let known = key == "registry" || key == "node-linker" || key == "bnpm-allow-http" || key == "global-virtual-store" || key == "engine-strict" ||
             key == "save-exact" || key == "save-prefix" || key == "ignore-scripts" || key == "lockfile" || key == "package-lock" ||
             key == "min-release-age-exclude" || key == "min-release-age-exclude[]" ||
+            key == "allow-git" || key == "allow-remote" ||
+
             key == "package-import-method" ||
             (key.starts_with("@") && key.ends_with(":registry")) || (key.starts_with("//") && key.ends_with(":_authToken"))
         let cosmetic = key == "fund" || key == "update-notifier" || key == "progress" || key == "loglevel" || key == "color" || key == "audit"

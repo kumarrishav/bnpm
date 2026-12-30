@@ -54,7 +54,7 @@ pub struct Config {
     /// instead of in a separate phase at the end.
     pub local_vdir: str = ""
     /// Packages allowed to run lifecycle scripts; any of them in the graph keeps the project local.
-    pub trusted: Vec<str> = []
+    pub trusted: Vec<bnpm.lock.BuildRule> = []
     /// `overrides` / `resolutions` / `pnpm.overrides`: name -> spec, applied everywhere.
     pub overrides: Vec<bnpm.meta.Dep> = []
     /// Direct dependencies resolved fresh instead of from the lockfile (`update`; "*" = all).
@@ -88,6 +88,10 @@ pub struct Config {
     /// Minimum release age in ms (0: off). Versions younger than this are never picked;
     /// metadata then comes from full packuments, which carry publish times.
     pub min_age_ms: i64 = 0
+    /// Versions from another package manager's lockfile (name, version), preferred wherever
+    /// they satisfy the range (#42), and the file they came from.
+    pub imported: Vec<bnpm.meta.Dep> = []
+    pub imported_from: str = ""
 }
 
 pub struct Stats {
@@ -259,6 +263,10 @@ priv struct Engine {
     /// Background revalidations of stale documents already in use (request id -> name), and
     /// every spec each name answered, to re-check them if the document changed.
     swr_ids: Map<u64, str> = []
+    /// cfg.imported by name, highest version first
+    prefer: Map<str, Vec<str>> = []
+    /// names whose imported versions fit none of the ranges asked for them
+    import_misses: Vec<str> = []
     spec_log: Map<str, Vec<str>> = []
     stats: Stats = Stats {}
     now_ms: i64 = 0

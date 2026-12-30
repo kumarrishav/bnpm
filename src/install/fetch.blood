@@ -86,7 +86,7 @@ priv fn want_tarball(mut e: Engine, i: u64) needs { std.sys.Fs, bnpm.sys.Native 
 priv fn build_plan(e: Engine) -> Plan needs { bnpm.sys.Native } {
     if !e.cfg.global { return Plan { g: Graph {} } }
     for n in e.g.nodes {
-        if n.has_install_script && e.cfg.trusted.contains(n.name) && !n.skip { return Plan { g: Graph {} } }
+        if n.has_install_script && !n.skip && bnpm.lock.build_allowed(e.cfg.trusted, n.name, n.version, n.source) is .Some(a) && a { return Plan { g: Graph {} } }
     }
     let hashes = bnpm.gvs.closure_hashes(e.g)
     let owner: Vec<bool> = []
@@ -101,9 +101,10 @@ priv fn build_plan(e: Engine) -> Plan needs { bnpm.sys.Native } {
 /// The project-local copy of a freshly unpacked package (the same files `bnpm.link` would
 /// create later, which then finds them in place).
 priv fn early_local_copy(vdir: str, store: str, key: str, store_key: str) needs { std.sys.Fs, bnpm.sys.Native } {
-    let at = if key.starts_with("@") { (key[1..].rfind("@") ?? 0) + 1 } else { key.rfind("@") ?? 0 }
+    let bk = base_key(key)
+    let at = if bk.starts_with("@") { (bk[1..].rfind("@") ?? 0) + 1 } else { bk.rfind("@") ?? 0 }
     if at == 0 { return }
-    let name = key[0..at].clone()
+    let name = bk[0..at].clone()
     if !bnpm.meta.valid_name(name) { return }
     let base = "$vdir/${key_dir(key)}/node_modules"
     let dest = "$base/$name"
@@ -172,6 +173,11 @@ priv fn extract_worker(store: str, plan: Plan, vdir: str) -> Vec<Outcome> needs 
 pub fn run(cfg: Config, wants: Vec<bnpm.meta.Dep>, wants_optional: Vec<bnpm.meta.Dep>, members: Vec<MemberWant>, move lock: Graph) -> (Graph, Stats, Vec<str>) needs { std.tasks.Tasks, std.sys.Fs, bnpm.sys.Native } fails { InstallError } {
     let e = Engine { cfg: cfg.clone(), g: Graph {}, lock }
     e.now_ms = bnpm.sys.Native.now_ms()
+    for d in cfg.imported {
+        let vs = e.prefer.remove(d.name) ?? []
+        vs.push(d.spec.clone())
+        e.prefer.insert(d.name.clone(), move vs)
+    }
     e.stats.tracing = cfg.trace
     // one metadata folder per registry in use (default and .npmrc scopes)
     bnpm.sys.best_effort_mkdirs("${cfg.store}/meta/${reg_dir(cfg, "x")}")
@@ -254,10 +260,13 @@ pub fn run(cfg: Config, wants: Vec<bnpm.meta.Dep>, wants_optional: Vec<bnpm.meta
             if !r.err.is_empty() { e.errors.push(r.err) }
         }
     }
+    for b in blocked_sources(e.g, cfg.npmrc.clone()) { e.errors.push(b.clone()) }
     if !e.errors.is_empty() {
         let msg = std.text.join(e.errors, "\n  ")
         fail InstallError { what: msg }
     }
+    // one copy per set of peers where importers need different ones (#41)
+    e.g = peer_variants(e.g)
     (e.g, e.stats, final_warnings(e))
 }
 
@@ -280,4 +289,50 @@ pub fn status_text(status: i64) -> str {
     if status == -52 { return "the server sent no reply" }
     if status == -60 { return "the server's TLS certificate could not be verified" }
     "network error (curl code ${0 - status})"
+}
+
+/// Whether a tarball URL is a git host's archive (a git dependency) rather than a plain URL.
+priv fn is_git_source(url: str) -> bool {
+    url.starts_with("https://codeload.github.com/") || (url.starts_with("https://gitlab.com/") && url.contains("/-/archive/"))
+}
+
+/// npm 12's allow-git / allow-remote (#48): git and tarball-URL dependencies are allowed as the
+/// project's own dependencies ("root", the default), everywhere ("all") or nowhere ("none").
+/// A dependency of a dependency from git or a URL is refused by default, so a registry
+/// package cannot pull in code that bypasses the registry.
+priv fn blocked_sources(g: Graph, rc: bnpm.npmrc.NpmRc) -> Vec<str> {
+    let direct: Set<str> = []
+    for d in g.root_deps { let _ = direct.insert(d.spec.clone()) }
+    for im in g.importers { for d in im.deps { let _ = direct.insert(d.spec.clone()) } }
+    let out: Vec<str> = []
+    for n in g.nodes {
+        if n.source.is_empty() || n.skip { continue }
+        let git = is_git_source(n.source)
+        let all = if git { rc.allow_git == "all" } else { rc.allow_remote == "all" }
+        let none = if git { rc.allow_git == "none" } else { rc.allow_remote == "none" }
+        let setting = if git { "allow-git" } else { "allow-remote" }
+        let what = if git { "git" } else { "tarball URL" }
+        if all || (!none && direct.contains(n.key)) { continue }
+        let mode = if none { "none" } else { "root" }
+        let by = ""
+        for p in g.nodes { for d in p.deps { if d.spec == n.key && by.is_empty() { by = p.key.clone() } } }
+        let place = if direct.contains(n.key) { "a dependency of this project" } else if by.is_empty() { "a dependency of a dependency" } else { "needed by $by" }
+        let fix = if none { "set $setting=root or $setting=all in .npmrc to allow it" } else { "set $setting=all in .npmrc to allow it" }
+        out.push("${n.name} comes from a $what (${n.source}), $place: blocked by $setting=$mode; $fix")
+    }
+    out
+}
+
+test "git and tarball-URL dependencies: allowed for the project, blocked deeper by default" {
+    let g = Graph {}
+    let _ = g.add(Node { key: "app-dep@1.0.0", name: "app-dep", version: "1.0.0", tarball: "", integrity: "", deps: [bnpm.meta.Dep { name: "deep", spec: "deep@1.0.0" }, bnpm.meta.Dep { name: "deepurl", spec: "deepurl@1.0.0" }] })
+    let _ = g.add(Node { key: "deep@1.0.0", name: "deep", version: "1.0.0", tarball: "", integrity: "", source: "https://codeload.github.com/o/deep/tar.gz/abc" })
+    let _ = g.add(Node { key: "deepurl@1.0.0", name: "deepurl", version: "1.0.0", tarball: "", integrity: "", source: "https://example.com/deepurl.tgz" })
+    let _ = g.add(Node { key: "mine@1.0.0", name: "mine", version: "1.0.0", tarball: "", integrity: "", source: "https://codeload.github.com/o/mine/tar.gz/def" })
+    g.root_deps = [bnpm.meta.Dep { name: "app-dep", spec: "app-dep@1.0.0" }, bnpm.meta.Dep { name: "mine", spec: "mine@1.0.0" }]
+    let def = blocked_sources(g, bnpm.npmrc.NpmRc {})
+    assert def.len() == 2 && def[0].starts_with("deep comes from a git") && def[0].contains("needed by app-dep@1.0.0") && def[1].contains("allow-remote=root")
+    assert blocked_sources(g, bnpm.npmrc.NpmRc { allow_git: "all", allow_remote: "all" }).is_empty()
+    let none = blocked_sources(g, bnpm.npmrc.NpmRc { allow_git: "none", allow_remote: "all" })
+    assert none.len() == 2 && none[1].starts_with("mine comes from a git")
 }

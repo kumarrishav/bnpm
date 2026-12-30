@@ -7,22 +7,56 @@ When it skips one, it tells you:
 ```console
 $ bnpm add -D esbuild
 Ignored build scripts: esbuild.
-  Add them to "trustedDependencies" in package.json to allow them to run.
+  Run `bnpm approve-builds esbuild` to allow them (or `bnpm approve-builds !<name>` to deny one).
 ```
 
-Many packages work without their script. If one does not, trust it.
+Many packages work without their script. If one does not, approve it.
 
-## Trust a package
+## Approve or deny a package
 
-Add its name to `package.json` and run `bnpm install` again:
+```sh
+bnpm approve-builds esbuild sharp   # allow these, and build them now
+bnpm approve-builds '!core-js'      # deny one (quote the ! in your shell)
+bnpm approve-builds --all           # allow everything the last install skipped
+bnpm approve-builds                 # list what the last install skipped
+```
+
+The decisions go to pnpm's `allowBuilds` in `pnpm-workspace.yaml` when the project has one,
+and to npm's `allowScripts` in `package.json` otherwise:
+
+```yaml
+# pnpm-workspace.yaml
+allowBuilds:
+  esbuild: true
+  core-js: false
+  nx@21.6.4 || 21.6.5: true
+```
 
 ```json
 {
-  "trustedDependencies": ["esbuild"]
+  "allowScripts": { "esbuild": true, "core-js": false }
 }
 ```
 
-pnpm's `pnpm.onlyBuiltDependencies` works too.
+bnpm reads every format other package managers use, together, so a project keeps working
+whichever one it was set up with:
+
+| Setting | Where | Notes |
+| --- | --- | --- |
+| `allowBuilds` | pnpm-workspace.yaml (pnpm 11+) | `true` allows, `false` denies |
+| `allowScripts` | package.json (npm 12+) | `true` allows, `false` denies |
+| `trustedDependencies` | package.json (Bun) | a list of names |
+| `onlyBuiltDependencies` / `neverBuiltDependencies` | pnpm-workspace.yaml, or `pnpm` in package.json (pnpm 10 and earlier) | lists of names to allow / deny |
+
+A key can be a name (`esbuild`), a name with versions (`nx@21.6.4 || 21.6.5`, or a range), or a
+git or tarball URL (`foo@git+https://github.com/org/foo.git`, optionally with `#<commit>`). A
+denial always wins over an approval. As in npm and pnpm, a name alone in `allowBuilds` or
+`allowScripts` approves only packages from the registry, not a git or tarball dependency of
+that name. Names in `trustedDependencies` and `onlyBuiltDependencies` approve any source, as
+they always have.
+
+Editing these settings by hand works too: the next `bnpm install` notices the change and
+builds what is newly approved.
 
 A trusted package that ships a `binding.gyp` but no `install` or `preinstall` script is built
 with `node-gyp rebuild`, as npm does (unless its package.json sets `"gypfile": false`). bnpm

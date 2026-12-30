@@ -9,8 +9,10 @@ priv fn run_scripts(root: str, g: bnpm.install.Graph, dirs: Vec<str>, p: bnpm.lo
     for ni in 0..g.nodes.len() {
         let n = g.nodes[ni]
         if !n.has_install_script || n.skip { continue }
-        if !p.trusted.contains(n.name) {
-            if !ignored.contains(n.name) { ignored.push(n.name.clone()) }
+        let verdict = bnpm.lock.build_allowed(p.trusted, n.name, n.version, n.source)
+        if !(verdict is .Some(a) && a) {
+            // a denied package is skipped quietly; an unreviewed one is reported
+            if verdict is .None && !ignored.contains(n.name) { ignored.push(n.name.clone()) }
             continue
         }
         let dir = dirs[ni].clone()
@@ -53,9 +55,11 @@ priv fn run_scripts(root: str, g: bnpm.install.Graph, dirs: Vec<str>, p: bnpm.lo
             }
         }
     }
+    // what `bnpm approve-builds --all` approves
+    ignored.sort()
+    let _ = bnpm.sys.Native.write_file("$root/node_modules/.bnpm/.ignored-builds", std.text.join(ignored, "\n"), 420)
     if !ignored.is_empty() {
-        ignored.sort()
-        std.sys.Stdio.eprintln("Ignored build scripts: ${std.text.join(ignored, ", ")}.\n  Add them to \"trustedDependencies\" in package.json to allow them to run.")
+        std.sys.Stdio.eprintln("Ignored build scripts: ${std.text.join(ignored, ", ")}.\n  Run `bnpm approve-builds ${std.text.join(ignored, " ")}` to allow them (or `bnpm approve-builds !<name>` to deny one).")
     }
     ran
 }

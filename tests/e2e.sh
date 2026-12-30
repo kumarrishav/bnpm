@@ -96,6 +96,44 @@ echo '{"name":"bundle","version":"1.0.0","dependencies":{"debug":"4.3.4"},"bundl
 tar -tzf bundle-1.0.0.tgz > "$work/bundle.list"
 has "$work/bundle.list" 'package/node_modules/debug/package.json'; has "$work/bundle.list" 'package/node_modules/ms/package.json'; ok
 
+step "build approvals: skipped, approve-builds, deny, pnpm-workspace.yaml"
+mkdir -p "$work/builds"; cd "$work/builds"; echo '{"name":"builds","version":"1.0.0","dependencies":{"es5-ext":"0.10.64"}}' > package.json
+built() { find -L node_modules -maxdepth 6 -name .bnpm-built 2>/dev/null | grep -c . || true; }
+"$bin" install > "$work/builds.out" 2>&1; has "$work/builds.out" 'approve-builds es5-ext'; [ "$(built)" = 0 ] || fail "an unapproved package was built"
+"$bin" approve-builds --all >/dev/null 2>&1; has package.json '"allowScripts":{"es5-ext":true}'; [ "$(built)" != 0 ] || fail "approve-builds did not build es5-ext"
+rm -rf node_modules; "$bin" approve-builds '!es5-ext' >/dev/null; "$bin" install > "$work/builds.out" 2>&1
+lacks "$work/builds.out" 'Ignored build'; [ "$(built)" = 0 ] || fail "a denied package was built"
+rm -rf node_modules package.json bnpm-lock.json; echo '{"name":"builds","version":"1.0.0","dependencies":{"es5-ext":"0.10.64"}}' > package.json
+printf 'packages:\n  - "."\n' > pnpm-workspace.yaml; "$bin" install >/dev/null 2>&1
+printf 'packages:\n  - "."\nallowBuilds:\n  es5-ext: true\n' > pnpm-workspace.yaml; "$bin" install >/dev/null 2>&1
+[ "$(built)" != 0 ] || fail "a hand-edited allowBuilds was not noticed"; ok
+
+step "another package manager's lockfile: versions kept, misses warned, ci points to import"
+mkdir -p "$work/imp"; cd "$work/imp"; echo '{"name":"imp","version":"1.0.0","dependencies":{"ms":"^2.0.0"}}' > package.json
+echo '{"name":"imp","lockfileVersion":3,"packages":{"":{"name":"imp"},"node_modules/ms":{"version":"2.1.2","resolved":"https://registry.npmjs.org/ms/-/ms-2.1.2.tgz"}}}' > package-lock.json
+if "$bin" ci >/dev/null 2> "$work/imp.err"; then fail "ci without bnpm-lock.json should fail"; fi; has "$work/imp.err" 'bnpm import'
+"$bin" install > "$work/imp.out" 2>&1; has "$work/imp.out" 'Importing versions from package-lock.json'
+[ "$(node -p "require('./node_modules/ms/package.json').version")" = 2.1.2 ] || fail "package-lock.json's ms@2.1.2 was not kept"
+has bnpm-lock.json '"ms@2.1.2"'; [ -f package-lock.json ] || fail "the old lockfile was removed"
+rm -rf node_modules bnpm-lock.json package-lock.json; printf "lockfileVersion: '9.0'\npackages:\n  ms@2.1.1:\n    resolution: {integrity: sha512-x}\n" > pnpm-lock.yaml
+"$bin" import >/dev/null 2>&1; [ "$(node -p "require('./node_modules/ms/package.json').version")" = 2.1.1 ] || fail "pnpm-lock.yaml's ms@2.1.1 was not kept"
+echo '{"name":"imp","version":"1.0.0","dependencies":{"ms":"^3.0.0-canary"}}' > package.json; rm -f bnpm-lock.json
+"$bin" install > "$work/imp.out" 2>&1 || true; has "$work/imp.out" 'did not fit the ranges'; ok
+
+step "packageManager and devEngines pins"
+mkdir -p "$work/pins"; cd "$work/pins"
+echo '{"name":"pins","packageManager":"pnpm@10.0.0","dependencies":{"ms":"2.1.3"}}' > package.json
+"$bin" install > "$work/pins.out" 2>&1 || fail "another packageManager should only warn"; has "$work/pins.out" 'pins pnpm@10.0.0'
+echo '{"name":"pins","packageManager":"bnpm@0.0.1","dependencies":{"ms":"2.1.3"}}' > package.json
+if "$bin" install >/dev/null 2>&1; then fail "an incompatible bnpm pin should stop the install"; fi
+echo '{"name":"pins","devEngines":{"packageManager":{"name":"bnpm","version":">=999","onFail":"error"}},"dependencies":{"ms":"2.1.3"}}' > package.json
+if "$bin" install >/dev/null 2>&1; then fail "devEngines onFail error should stop the install"; fi; ok
+
+step "allow-git=none refuses a git dependency"
+mkdir -p "$work/nogit"; cd "$work/nogit"; echo '{"name":"nogit","dependencies":{"is-number":"github:jonschlinkert/is-number#7.0.0"}}' > package.json
+printf 'allow-git=none\n' > .npmrc
+if "$bin" install > "$work/nogit.out" 2>&1; then fail "allow-git=none should refuse a git dependency"; fi; has "$work/nogit.out" 'allow-git=none'; ok
+
 step "add flags: -E, --save-prefix=, -O, --save-peer; run --if-present; -C"
 mkdir -p "$work/flags"; cd "$work/flags"; echo '{"name":"flags","version":"1.0.0","scripts":{"hi":"echo hi"}}' > package.json
 "$bin" add -E ms >/dev/null; has package.json '"ms":"2.1.3"'
@@ -139,6 +177,17 @@ if "$bin" --filter nope add ms >/dev/null 2>&1; then fail "expected an error"; f
 
 step "--filter remove"
 "$bin" --filter web remove picocolors >/dev/null; lacks apps/web/package.json picocolors; ok
+
+step "members with different peers get their own copies (react 17 and 18)"
+pw="$work/peerws"; mkdir -p "$pw/apps/a" "$pw/apps/b"; cd "$pw"
+echo '{"name":"pw","private":true,"workspaces":["apps/*"]}' > package.json
+echo '{"name":"a","version":"1.0.0","dependencies":{"react":"18.3.1","use-sync-external-store":"1.2.0"}}' > apps/a/package.json
+echo '{"name":"b","version":"1.0.0","dependencies":{"react":"17.0.2","use-sync-external-store":"1.2.0"}}' > apps/b/package.json
+peer_react() { (cd "apps/$1" && node -p "const p=require.resolve('use-sync-external-store'); require(require.resolve('react/package.json',{paths:[p]})).version"); }
+"$bin" install >/dev/null; [ "$(peer_react a)" = 18.3.1 ] && [ "$(peer_react b)" = 17.0.2 ] || fail "a member got the other member's react"
+has bnpm-lock.json '"lockfileVersion": 1'; has bnpm-lock.json 'use-sync-external-store@1.2.0(react@17.0.2)'
+rm -rf node_modules apps/*/node_modules; "$bin" ci >/dev/null; [ "$(peer_react b)" = 17.0.2 ] || fail "ci lost the peer variant"
+cd "$w"; ok
 
 step "add inside a member keeps one lockfile"
 (cd apps/api && "$bin" add ms@2.1.3 >/dev/null)

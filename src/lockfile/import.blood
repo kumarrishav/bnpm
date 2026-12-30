@@ -1,0 +1,206 @@
+/// Versions from another package manager's lockfile (#42). The first install of a project that
+/// has package-lock.json, pnpm-lock.yaml, bun.lock or yarn.lock but no bnpm-lock.json resolves
+/// to the versions that lockfile recorded wherever they satisfy package.json's ranges, so
+/// switching to bnpm does not upgrade anything. Only (name, version) pairs are taken: the
+/// tarball URLs and integrity come from the registry's metadata, as for any resolution.
+namespace bnpm.lock
+
+/// The lockfile found in `root` (in this order) and its registry versions as (name, version)
+/// pairs; ("", []) when there is none.
+pub fn import_versions(root: str) -> (str, Vec<bnpm.meta.Dep>) needs { std.sys.Fs } {
+    for f in ["package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "bun.lock", "yarn.lock"] {
+        let bytes = try { std.sys.Fs.read("$root/$f")? } catch { std.sys.IoError { .. } => continue }
+        let text = std.text.from_utf8(bytes) ?? continue
+        let out = if f.ends_with(".json") { npm_lock_versions(text) }
+            else if f == "pnpm-lock.yaml" { pnpm_lock_versions(text) }
+            else if f == "bun.lock" { bun_lock_versions(text) }
+            else { yarn_lock_versions(text) }
+        if !out.is_empty() { return (f.clone(), out) }
+    }
+    ("", [])
+}
+
+/// Adds (name, version) once, for registry versions only (git, file, link and workspace
+/// entries carry no semver version and are resolved as usual).
+priv fn add_version(mut out: Vec<bnpm.meta.Dep>, name: str, version: str) {
+    if name.is_empty() || version.is_empty() || name.contains(":") { return }
+    let ok = try { bnpm.semver.Version.parse(version)?; true } catch { bnpm.semver.BadSemver { .. } => false }
+    if !ok { return }
+    for d in out { if d.name == name && d.spec == version { return } }
+    out.push(bnpm.meta.Dep { name: name.clone(), spec: version.clone() })
+}
+
+/// `name@version` -> (name, version), keeping a scope's leading `@`.
+priv fn split_at_version(s: str) -> (str, str) {
+    let at = if s.len() > 1 { s[1..].rfind("@") ?? return (s.clone(), "") } else { return (s.clone(), "") }
+    (s[0..at + 1].clone(), s[at + 2..].clone())
+}
+
+/// package-lock.json / npm-shrinkwrap.json: v2 and v3 `packages` (keys are install paths,
+/// `node_modules/a/node_modules/b`), or v1's nested `dependencies`.
+priv fn npm_lock_versions(text: str) -> Vec<bnpm.meta.Dep> {
+    let out: Vec<bnpm.meta.Dep> = []
+    try {
+        let c = std.json.Cursor.new(std.bytes.of_str(text))
+        if c.opt_field("packages")? is .Some(ps) {
+            if ps.kind()? == .Object {
+                let it = ps
+                while it.next_field()? is .Some(f) {
+                    let path = std.json.key_str(f.key_raw)?
+                    if f.value.kind()? != .Object || path.is_empty() { continue }
+                    if f.value.bool_or("link", false)? { continue }
+                    let resolved = f.value.str_or("resolved", "")?
+                    if resolved.starts_with("git") || resolved.starts_with("file:") { continue }
+                    let nm = path.rfind("node_modules/") ?? continue
+                    // an alias (`"x": "npm:real@1"`) records the real name in "name"
+                    let real = f.value.str_or("name", "")?
+                    let name = if real.is_empty() { path[nm + 13..].clone() } else { real }
+                    add_version(mut out, name, f.value.str_or("version", "")?)
+                }
+            }
+        } else if c.opt_field("dependencies")? is .Some(ds) {
+            npm_v1_versions(ds, mut out)?
+        }
+    } catch {
+        std.json.Bad { .. } => return []
+    }
+    out
+}
+
+priv fn npm_v1_versions(c: std.json.Cursor, mut out: Vec<bnpm.meta.Dep>) fails { std.json.Bad } {
+    if c.kind()? != .Object { return }
+    let it = c
+    while it.next_field()? is .Some(f) {
+        if f.value.kind()? != .Object { continue }
+        let v = f.value.str_or("version", "")?
+        // v1 aliases: "version": "npm:real@1.2.3"
+        if v.starts_with("npm:") {
+            let (n, ver) = split_at_version(v[4..].clone())
+            add_version(mut out, n, ver)
+        } else {
+            add_version(mut out, std.json.key_str(f.key_raw)?, v)
+        }
+        if f.value.opt_field("dependencies")? is .Some(d) { npm_v1_versions(d, mut out)? }
+    }
+}
+
+/// pnpm-lock.yaml: the keys of the top-level `packages:` map. v9 writes `name@1.2.3` (quoted
+/// when scoped); v6 `/name@1.2.3(peer@1.0.0)`; v5 `/name/1.2.3`.
+priv fn pnpm_lock_versions(text: str) -> Vec<bnpm.meta.Dep> {
+    let out: Vec<bnpm.meta.Dep> = []
+    let inside = false
+    for line in text.split("\n") {
+        if !line.is_empty() && line.byte(0) != ' ' {
+            inside = line.trim() == "packages:"
+            continue
+        }
+        if !inside || !line.starts_with("  ") || line.starts_with("   ") { continue }
+        let t = line.trim()
+        if !t.ends_with(":") { continue }
+        let k = t[0..t.len() - 1].trim().clone()
+        if (k.starts_with("'") && k.ends_with("'")) || (k.starts_with("\"") && k.ends_with("\"")) { k = k[1..k.len() - 1].clone() }
+        if k.starts_with("/") { k = k[1..].clone() }
+        // drop the peer suffix of v6 keys
+        let paren = k.find("(") ?? k.len()
+        k = k[0..paren].clone()
+        let (n, v) = split_at_version(k)
+        if !v.is_empty() {
+            add_version(mut out, n, v)
+        } else {
+            // v5: name/1.2.3 (scoped: @scope/name/1.2.3)
+            let slash = k.rfind("/") ?? continue
+            add_version(mut out, k[0..slash].clone(), k[slash + 1..].clone())
+        }
+    }
+    out
+}
+
+/// bun.lock (JSON with trailing commas): each `packages` entry is
+/// `"key": ["name@version", ...]`.
+priv fn bun_lock_versions(text: str) -> Vec<bnpm.meta.Dep> {
+    let out: Vec<bnpm.meta.Dep> = []
+    let start = text.find("\"packages\"") ?? return out
+    let tail = text[start..].clone()
+    for line in tail.split("\n") {
+        let t = line.trim()
+        let open = t.find("[\"") ?? continue
+        if !t.starts_with("\"") { continue }
+        let rest = t[open + 2..].clone()
+        let close = rest.find("\"") ?? continue
+        let (n, v) = split_at_version(rest[0..close].clone())
+        add_version(mut out, n, v)
+    }
+    out
+}
+
+/// yarn.lock, v1 (`version "1.2.3"`) and Berry (`version: 1.2.3`): the name comes from the
+/// block's first descriptor (`"@scope/name@^1.0.0", @scope/name@~1.1:` or `name@npm:^1`).
+priv fn yarn_lock_versions(text: str) -> Vec<bnpm.meta.Dep> {
+    let out: Vec<bnpm.meta.Dep> = []
+    let name = ""
+    for line in text.split("\n") {
+        if line.is_empty() || line.starts_with("#") { continue }
+        if line.byte(0) != ' ' {
+            let first = line.split(",")[0].trim().clone()
+            if first.starts_with("\"") { first = first[1..].clone() }
+            if first.ends_with(":") { first = first[0..first.len() - 1].clone() }
+            if first.ends_with("\"") { first = first[0..first.len() - 1].clone() }
+            let at = if first.len() > 1 { first[1..].find("@") ?? first.len() } else { first.len() }
+            name = if at < first.len() { first[0..at + 1].clone() } else { "" }
+            if name == "__metadata" { name = "" }
+            // Berry: workspaces, patches, links and folders are not registry versions
+            for proto in ["@workspace:", "@patch:", "@link:", "@portal:", "@file:", "@exec:"] { if first.contains(proto) { name = "" } }
+            continue
+        }
+        let t = line.trim()
+        if name.is_empty() || !t.starts_with("version") { continue }
+        let v = t[7..].trim().clone()
+        if v.starts_with(":") { v = v[1..].trim().clone() }
+        if v.starts_with("\"") && v.ends_with("\"") && v.len() >= 2 { v = v[1..v.len() - 1].clone() }
+        add_version(mut out, name, v)
+        name = ""
+    }
+    out
+}
+
+test "package-lock v3: install paths, nested copies, aliases; git and links skipped" {
+    let t = "{\"lockfileVersion\":3,\"packages\":{\"\":{\"name\":\"app\"},\"node_modules/ms\":{\"version\":\"2.1.3\"},\"node_modules/debug/node_modules/ms\":{\"version\":\"2.0.0\"},\"node_modules/@types/node\":{\"version\":\"20.1.0\"},\"node_modules/lp\":{\"name\":\"left-pad\",\"version\":\"1.3.0\"},\"node_modules/g\":{\"version\":\"1.0.0\",\"resolved\":\"git+ssh://git@github.com/o/g.git#abc\"},\"node_modules/web\":{\"resolved\":\"apps/web\",\"link\":true}}}"
+    let v = npm_lock_versions(t)
+    assert v.len() == 4
+    assert v[0].name == "ms" && v[0].spec == "2.1.3"
+    assert v[1].name == "ms" && v[1].spec == "2.0.0"
+    assert v[2].name == "@types/node"
+    assert v[3].name == "left-pad" && v[3].spec == "1.3.0"
+}
+
+test "package-lock v1: nested dependencies and npm: aliases" {
+    let t = "{\"lockfileVersion\":1,\"dependencies\":{\"debug\":{\"version\":\"4.3.4\",\"dependencies\":{\"ms\":{\"version\":\"2.1.2\"}}},\"lp\":{\"version\":\"npm:left-pad@1.3.0\"}}}"
+    let v = npm_lock_versions(t)
+    assert v.len() == 3 && v[1].name == "ms" && v[2].name == "left-pad"
+}
+
+test "pnpm-lock v9, v6 and v5 package keys" {
+    let v9 = "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      ms:\n        specifier: ^2\n        version: 2.1.3\npackages:\n  '@babel/core@7.24.0':\n    resolution: {integrity: sha512-x}\n  ms@2.1.3:\n    resolution: {integrity: sha512-y}\nsnapshots:\n  ms@2.1.3: {}\n"
+    let a = pnpm_lock_versions(v9)
+    assert a.len() == 2 && a[0].name == "@babel/core" && a[0].spec == "7.24.0" && a[1].name == "ms"
+    let v6 = "lockfileVersion: '6.0'\npackages:\n  /react-dom@18.3.1(react@18.3.1):\n    resolution: {integrity: sha512-z}\n"
+    assert pnpm_lock_versions(v6)[0].name == "react-dom"
+    let v5 = "lockfileVersion: 5.4\npackages:\n  /@scope/pkg/1.2.3:\n    resolution: {integrity: sha512-w}\n"
+    let c = pnpm_lock_versions(v5)
+    assert c[0].name == "@scope/pkg" && c[0].spec == "1.2.3"
+}
+
+test "bun.lock packages entries" {
+    let t = "{\n  \"lockfileVersion\": 1,\n  \"workspaces\": {\n    \"\": { \"name\": \"app\", \"dependencies\": { \"ms\": \"^2\" } },\n  },\n  \"packages\": {\n    \"ms\": [\"ms@2.1.3\", \"\", {}, \"sha512-a\"],\n    \"@types/node\": [\"@types/node@20.1.0\", \"\", {}, \"sha512-b\"],\n    \"web\": [\"web@workspace:apps/web\"],\n  }\n}\n"
+    let v = bun_lock_versions(t)
+    assert v.len() == 2 && v[1].name == "@types/node" && v[1].spec == "20.1.0"
+}
+
+test "yarn.lock v1 and Berry blocks" {
+    let v1 = "# yarn lockfile v1\n\n\"@babel/core@^7.0.0\", \"@babel/core@^7.1.0\":\n  version \"7.24.0\"\n  resolved \"https://r/x.tgz\"\n\nms@^2.1.1:\n  version \"2.1.3\"\n"
+    let a = yarn_lock_versions(v1)
+    assert a.len() == 2 && a[0].name == "@babel/core" && a[0].spec == "7.24.0" && a[1].name == "ms"
+    let berry = "__metadata:\n  version: 8\n\n\"ms@npm:^2.1.1\":\n  version: 2.1.3\n  resolution: \"ms@npm:2.1.3\"\n\n\"app@workspace:.\":\n  version: 0.0.0-use.local\n"
+    let b = yarn_lock_versions(berry)
+    assert b.len() == 1 && b[0].name == "ms" && b[0].spec == "2.1.3"
+}
