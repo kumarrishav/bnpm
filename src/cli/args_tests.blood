@@ -19,5 +19,6 @@ test "npm spellings: --omit, -C, --workspace, --if-present inside run" {
     let w = parsed(["--workspace", "web", "run", "build"])
     assert w.recursive && w.filters == ["web"]
     let r = parsed(["run", "build", "--if-present", "--", "--if-present"])
-    assert r.if_present && r.rest == ["build", "--", "--if-present"]
+    // the `--` itself is dropped (#28); what follows it goes to the script
+    assert r.if_present && r.rest == ["build", "--if-present"]
 }
