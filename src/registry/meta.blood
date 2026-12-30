@@ -42,6 +42,8 @@ pub struct Manifest {
     pub cpu: Vec<str> = []
     pub libc: Vec<str> = []
     pub has_install_script: bool = false
+    /// The version's `deprecated` message ("" when it is not deprecated).
+    pub deprecated: str = ""
     /// `dist.unpackedSize` when the registry gives it (0 otherwise).
     pub size: u64 = 0
 }
@@ -366,6 +368,8 @@ pub fn decode_manifest(c: std.json.Cursor, fallback_name: str) -> Manifest fails
             m.name = v.as_str()?
         } else if f.key_eq("version") && v.kind()? == .Str {
             m.version = v.as_str()?
+        } else if f.key_eq("deprecated") && v.kind()? == .Str {
+            m.deprecated = v.as_str()?
         } else if f.key_eq("dependencies") {
             str_map(v, mut m.deps)?
         } else if f.key_eq("optionalDependencies") {

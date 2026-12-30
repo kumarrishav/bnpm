@@ -3,19 +3,29 @@
 namespace bnpm
 
 /// The package.json edits of add (`o.adds`) and remove (`o.removes`), applied to `text`; names
-/// added without a range go into `bumped`, to get the resolved version written back.
+/// added without a range (or with -E / --save-prefix) go into `bumped`, to get the resolved
+/// version written back.
 priv fn edit_manifest(text: str, o: Opts, mut bumped: Vec<str>) -> str {
     let t = text.clone()
     for r in o.removes { t = remove_from_manifest(t, r) }
     if !o.adds.is_empty() && o.cmd == "add" {
-        let section = if o.add_dev { "devDependencies" } else { "dependencies" }
+        // -O, --save-peer (pnpm: peerDependencies plus devDependencies, so it is installed), -D
+        let sections: Vec<str> = if o.add_peer { ["peerDependencies", "devDependencies"] } else if o.add_optional { ["optionalDependencies"] } else if o.add_dev { ["devDependencies"] } else { ["dependencies"] }
         for a in o.adds {
             let (n, r) = split_add(a)
-            if r == "latest" && !bumped.contains(n) { bumped.push(n.clone()) }
-            t = add_to_manifest(t, section, n, r)
+            let registry_spec = !r.contains(":") && !r.contains("/")
+            if (r == "latest" || ((o.save_exact || !o.save_prefix.is_empty()) && registry_spec)) && !bumped.contains(n) { bumped.push(n.clone()) }
+            for section in sections { t = add_to_manifest(t, section, n, r) }
         }
     }
     t
+}
+
+/// The range written back for a resolved version: exact with -E, else --save-prefix, else `^`.
+priv fn saved_range(o: Opts, version: str) -> str {
+    if o.save_exact { return version.clone() }
+    let prefix = if o.save_prefix.is_empty() { "^" } else { o.save_prefix.clone() }
+    "$prefix$version"
 }
 
 /// Members as `members` read them from disk, with the edited package.json of each in `edits`.
@@ -46,9 +56,11 @@ priv fn with_update_names(o: Opts, root: str) -> Opts needs { std.sys.Fs } {
     Opts { adds: names, ..o.clone() }
 }
 
-priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, bnpm.sys.Native } fails { CliError } {
+priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, bnpm.sys.Native } fails { CliError } {
     let t0 = now()
-    let root = try { std.sys.Fs.resolve(o.dir)? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot resolve ${o.dir}" } }
+    let root = try { std.sys.Fs.resolve(o0.dir)? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot resolve ${o0.dir}" } }
+    // .npmrc defaults (save-exact, save-prefix, ignore-scripts) under the command line's flags
+    let o = with_npmrc_defaults(o0, load_npmrc(root, o0.registry))
     let pj_path = "$root/package.json"
     let pj_text = read_text(pj_path) ?? fail CliError { what: "no package.json in $root (run `bnpm init`)" }
     let original_pj = pj_text.clone()
@@ -88,6 +100,13 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
     }
     let include_dev = !o.prod
     let ms = members(root, project)
+    let member_paths: Vec<str> = []
+    for m in ms { member_paths.push(m.path.clone()) }
+    check_engines(root, member_paths)?
+    if !o.quiet {
+        let ignored = ignored_settings(root)
+        if !ignored.is_empty() { std.sys.Stdio.eprintln("warn: $ignored") }
+    }
     with_edits(mut ms, edits)?
     if o.update && o.latest && !edits.is_empty() {
         // --latest in members: their (named) registry deps resolve at latest
@@ -107,7 +126,9 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
     }
     let specs = workspace_specs(project, ms, include_dev)
     let lock_path = "$root/bnpm-lock.json"
-    let lock_text = read_text(lock_path) ?? ""
+    // lockfile=false / package-lock=false: no bnpm-lock.json is read or written
+    let use_lockfile = load_npmrc(root, o.registry).lockfile
+    let lock_text = if use_lockfile { read_text(lock_path) ?? "" } else { "" }
     // what is on disk (lock_text may come from the resolution memo instead)
     let disk_lock = lock_text.clone()
     // The hidden lockfile, as npm keeps node_modules/.package-lock.json: node_modules/.bnpm/.state
@@ -127,7 +148,7 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
     // Resolution memo: with no lockfile, reuse the resolution of these exact inputs when it is
     // as fresh as cached metadata may be (5 minutes) - the same answer a resolution would give.
     // (the key reads every member again, so it is only computed when there is no lockfile)
-    let memo_path = if lock_text.is_empty() { "${store_root()}/memo/${memo_key(root, specs, project, include_dev)}" } else { "" }
+    let memo_path = if lock_text.is_empty() { "${store_root()}/memo/${memo_key(root, specs, project, include_dev, o.registry)}" } else { "" }
     let from_memo = false
     // (A minimum release age changes which versions are allowed, so it never uses the memo.)
     if lock_text.is_empty() && !o.update && !o.frozen && min_release_age_ms(root, o) == 0 && (std.sys.Env.var("BNPM_RESOLUTION_MEMO") ?? "1") != "0" {
@@ -148,7 +169,7 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
     if o.frozen && !fresh {
         fail CliError { what: "bnpm-lock.json is missing or out of date with package.json (--frozen-lockfile)" }
     }
-    let rc = load_npmrc(root)
+    let rc = load_npmrc(root, o.registry)
     // Known before resolving: will this project get the project-local layout? (Next.js,
     // patches, --no-global-store.) Then workers copy packages into it as they unpack.
     let want_global = global_store_requested(root, o) && project.patches.is_empty()
@@ -166,6 +187,8 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
         pin_family: (std.sys.Env.var("BNPM_PIN_FAMILY") ?? "1") != "0",
         min_age_ms: min_release_age_ms(root, o),
         catalog: catalogs(root, project),
+        extensions: project.extensions.clone(),
+        min_age_exclude: min_age_exclude(root, rc),
         registry: default_registry,
         store: store_root(),
         prefer_offline: o.prefer_offline,
@@ -186,6 +209,7 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
     if !auth.is_empty() { add_auth("${cfg.registry}/", auth) }
     // Refuse a registry the engine won't fetch from up front, instead of waiting on a request it refused.
     apply_http_policy(rc)
+    if o.offline { bnpm.sys.Native.net_offline() }
     check_registry(cfg.registry, "registry")?
     for s in rc.scopes { check_registry(s.spec, "registry for ${s.name}")? }
     if bnpm.sys.Native.net_start(64, "") != 0 { fail CliError { what: "cannot start the HTTP engine" } }
@@ -221,12 +245,12 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
     }
     let t_fetched = now()
     if !bumped.is_empty() {
-        // write the resolved versions back as caret ranges
+        // write the resolved versions back (`^x.y.z`, or as -E / --save-prefix ask)
         for b in bumped {
             if edits.is_empty() {
                 for d in g.root_deps {
                     if d.name == b {
-                        if g.find(d.spec) is .Some(ni) { pj_text = set_spec_anywhere(pj_text, b, "^${g.nodes[ni].version}") }
+                        if g.find(d.spec) is .Some(ni) { pj_text = set_spec_anywhere(pj_text, b, saved_range(o, g.nodes[ni].version)) }
                     }
                 }
             }
@@ -235,7 +259,7 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
                     if im.path != edits[k].0 { continue }
                     for d in im.deps {
                         if d.name == b {
-                            if g.find(d.spec) is .Some(ni) { edits[k].2 = set_spec_anywhere(edits[k].2, b, "^${g.nodes[ni].version}") }
+                            if g.find(d.spec) is .Some(ni) { edits[k].2 = set_spec_anywhere(edits[k].2, b, saved_range(o, g.nodes[ni].version)) }
                         }
                     }
                 }
@@ -249,11 +273,11 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
     let new_lock = bnpm.lock.write(g, specs)
     if !from_memo && !fresh && bumped.is_empty() && min_release_age_ms(root, o) == 0 {
         bnpm.sys.best_effort_mkdirs("${store_root()}/memo")
-        let mp = if memo_path.is_empty() { "${store_root()}/memo/${memo_key(root, specs, project, include_dev)}" } else { memo_path.clone() }
+        let mp = if memo_path.is_empty() { "${store_root()}/memo/${memo_key(root, specs, project, include_dev, o.registry)}" } else { memo_path.clone() }
         bnpm.sys.best_effort_write(mp, "${now()}\n$new_lock")
     }
     // --frozen-lockfile / ci never rewrite the lockfile (it already matched package.json)
-    if new_lock != disk_lock && !o.frozen {
+    if new_lock != disk_lock && !o.frozen && use_lockfile {
         let _ = try { std.sys.Fs.write_atomic(lock_path, new_lock)? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot write bnpm-lock.json" } }
     }
     if pj_text != original_pj && !o.frozen {
@@ -380,6 +404,9 @@ priv fn requests(root: str, project: bnpm.lock.Project, ms: Vec<Member>, include
     }
     for d in project.optional_deps {
         if is_local(d.spec) { locals.push(d.clone()) } else { opt_wants.push(d.clone()) }
+    }
+    for d in bnpm.lock.required_peers(project) {
+        if is_local(d.spec) { locals.push(d.clone()) } else { wants.push(d.clone()) }
     }
     // workspace members: registry deps join the one shared resolution; sibling members link
     let member_wants: Vec<bnpm.install.MemberWant> = []
