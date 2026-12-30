@@ -32,6 +32,7 @@
 #else
 #include <dirent.h>
 #include <linux/fs.h>
+#include <sys/statfs.h>
 #include <openssl/sha.h>
 #include <sys/ioctl.h>
 #endif
@@ -810,6 +811,20 @@ int32_t bn_sha1(const uint8_t *p, size_t n, uint8_t *out, size_t out_len) {
 // link() call instead of open/open/ioctl/close/unlink/link.
 static int no_reflink;
 
+// Decides no_reflink up front from the store's filesystem, before the first package is linked:
+// ext2/3/4 and tmpfs never reflink. Without this, the first packages (the largest, such as
+// next with 6,790 files) went through the per-file lstat + reflink attempt + path link()
+// fallback on one thread before the first failed reflink flipped the flag; with a cold page
+// cache that made warm installs about 2x slower than Bun on AWS (ext4).
+static int reflink_probed;
+static void probe_reflink(const char *store_path) {
+    if (__atomic_exchange_n(&reflink_probed, 1, __ATOMIC_ACQ_REL)) return;
+    struct statfs fs;
+    if (statfs(store_path, &fs) != 0) return;
+    if (fs.f_type == 0xEF53 /* ext2/3/4 */ || fs.f_type == 0x01021994 /* tmpfs */)
+        __atomic_store_n(&no_reflink, 1, __ATOMIC_RELAXED);
+}
+
 static int copy_one(const char *s, const char *d, mode_t mode) {
     if (__atomic_load_n(&no_reflink, __ATOMIC_RELAXED)) {
         if (link(s, d) == 0) return 0;
@@ -971,9 +986,61 @@ static int link_from_list(const char *s, const char *d) {
 
 // Copy of a file or whole directory tree. macOS: one clonefile (APFS copy-on-write).
 // Linux: per-file reflink, falling back to an in-kernel copy. Returns 0 or errno.
+static int clone_paths(const char *s, const char *d);
+
 int32_t bn_clone(const uint8_t *src, size_t sn, const uint8_t *dst, size_t dn) {
     char s[PATH_MAX], d[PATH_MAX];
     if (cpath(s, src, sn) || cpath(d, dst, dn)) return EINVAL;
+    return clone_paths(s, d);
+}
+
+// Clones many store packages into the project at once. Linking is I/O-bound: with a cold page
+// cache every link and directory read waits on the disk, and the disk serves many requests at
+// once, so this uses more threads than cores (on AWS, 2 vCPUs: a warm Next.js install with a
+// cold cache took 942 ms on 2 threads and 634 ms on 8; Bun 873 ms). `list` holds NUL-separated
+// "src", "dst" pairs; errs[i] gets pair i's result (0, or an errno; EEXIST: already there).
+typedef struct { char **src, **dst; uint64_t *errs; size_t n; size_t next; } CloneBatch;
+static void *clone_batch_worker(void *arg) {
+    CloneBatch *b = arg;
+    for (;;) {
+        size_t i = __atomic_fetch_add(&b->next, 1, __ATOMIC_RELAXED);
+        if (i >= b->n) break;
+        b->errs[i] = (uint64_t)clone_paths(b->src[i], b->dst[i]);
+    }
+    return NULL;
+}
+int32_t bn_clone_batch(const uint8_t *list, size_t ln, int32_t threads, uint64_t *errs, size_t ne) {
+    char *buf = malloc(ln + 1);
+    if (!buf) return ENOMEM;
+    memcpy(buf, list, ln);
+    buf[ln] = 0;
+    size_t cap = ne, n = 0;
+    char **src = calloc(cap ? cap : 1, sizeof(char *)), **dst = calloc(cap ? cap : 1, sizeof(char *));
+    if (!src || !dst) { free(buf); free(src); free(dst); return ENOMEM; }
+    size_t at = 0;
+    while (at < ln && n < cap) {
+        char *a = buf + at; at += strlen(a) + 1;
+        if (at > ln) break;
+        char *b = buf + at; at += strlen(b) + 1;
+        src[n] = a; dst[n] = b; n++;
+    }
+    CloneBatch cb = { src, dst, errs, n, 0 };
+#ifndef __APPLE__
+    // decide reflink support before the threads start, so none of them races the probe
+    if (n > 0) probe_reflink(src[0]);
+#endif
+    int t = threads < 1 ? 1 : threads > 64 ? 64 : threads;
+    if ((size_t)t > n) t = (int)n;
+    pthread_t th[64];
+    int started = 0;
+    for (int k = 1; k < t; k++) if (pthread_create(&th[started], NULL, clone_batch_worker, &cb) == 0) started++;
+    clone_batch_worker(&cb);
+    for (int k = 0; k < started; k++) pthread_join(th[k], NULL);
+    free(buf); free(src); free(dst);
+    return 0;
+}
+
+static int clone_paths(const char *s, const char *d) {
 #ifdef __APPLE__
     if (clonefile(s, d, CLONE_NOFOLLOW | CLONE_NOOWNERCOPY) == 0) return 0;
     int e = errno;
@@ -983,6 +1050,7 @@ int32_t bn_clone(const uint8_t *src, size_t sn, const uint8_t *dst, size_t dn) {
 #else
     struct stat st;
     if (lstat(d, &st) == 0) return EEXIST;
+    probe_reflink(s);
     if (__atomic_load_n(&no_reflink, __ATOMIC_RELAXED)) {
         int lr = link_from_list(s, d);
         if (lr == 0) return 0;

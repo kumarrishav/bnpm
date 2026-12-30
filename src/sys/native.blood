@@ -14,6 +14,7 @@ pub shareable extern service Native {
     fn sha512(data: [u8], mut out: [u8]) -> i32 = "bn_sha512";
     fn sha1(data: [u8], mut out: [u8]) -> i32 = "bn_sha1";
     fn clone_tree(src: [u8], dst: [u8]) -> i32 = "bn_clone";
+    fn clone_batch(list: [u8], threads: i32, mut errs: [u64]) -> i32 = "bn_clone_batch";
     fn symlink(target: [u8], link: [u8]) -> i32 = "bn_symlink";
     fn hardlink(from: [u8], to: [u8]) -> i32 = "bn_hardlink";
     fn write_file(path: [u8], data: [u8], mode: u32) -> i32 = "bn_write_file";
