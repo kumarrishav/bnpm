@@ -219,9 +219,10 @@ priv fn bundled_files(root: str, pj: [u8]) -> Vec<(str, str)> needs { std.sys.Fs
     out
 }
 
-/// Builds the tarball in memory.
-pub fn pack(root: str) -> Packed needs { std.sys.Fs, bnpm.sys.Native } fails { PackError } {
-    let pj = try { std.sys.Fs.read("$root/package.json")? } catch { std.sys.IoError { .. } => fail PackError { what: "no package.json in $root" } }
+/// Builds the tarball in memory. `manifest` is the package.json to ship (with `workspace:` and
+/// `catalog:` specs already resolved); every other file is read from `root`.
+pub fn pack(root: str, manifest: str) -> Packed needs { std.sys.Fs, bnpm.sys.Native } fails { PackError } {
+    let pj = std.bytes.of_str(manifest)
     let (name, version) = try {
         let c = std.json.Cursor.new(pj)
         (c.str_or("name", "")?, c.str_or("version", "")?)
@@ -241,8 +242,14 @@ pub fn pack(root: str) -> Packed needs { std.sys.Fs, bnpm.sys.Native } fails { P
     try {
         for en in entries {
             let (rel, src) = en.clone()
-            let data = try { std.sys.Fs.read(src)? } catch { std.sys.IoError { .. } => fail PackError { what: "cannot read $rel" } }
             let mode: u32 = if bnpm.sys.Native.is_exec_raw(src) == 1 { 493 } else { 420 }
+            if rel == "package.json" {
+                // the manifest as published, not the file on disk
+                w.write_entry(tar.Header { path: "package/$rel", size: pj.len(), mode, mtime: MTIME }, pj, mut tarb)?
+                unpacked += pj.len()
+                continue
+            }
+            let data = try { std.sys.Fs.read(src)? } catch { std.sys.IoError { .. } => fail PackError { what: "cannot read $rel" } }
             let h = tar.Header { path: "package/$rel", size: data.len(), mode, mtime: MTIME }
             w.write_entry(h, data, mut tarb)?
             unpacked += data.len()

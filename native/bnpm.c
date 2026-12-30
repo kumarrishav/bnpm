@@ -326,6 +326,10 @@ static int loopback_host(const char *h) {
     return !strcmp(h, "localhost") || !strcmp(h, "127.0.0.1") || !strcmp(h, "[::1]");
 }
 
+// --offline: every request fails at once (-9), so an install uses only the cache and store.
+static int offline_mode;
+void bn_net_offline(void) { offline_mode = 1; }
+
 // 1 when a request to u may be made: any https URL, or http to an allowed host.
 static int url_allowed(const char *u) {
     if (strncmp(u, "https://", 8) == 0) return 1;
@@ -531,6 +535,16 @@ static int32_t submit_job(uint64_t id, const uint8_t *url, size_t url_len, uint3
         if (!r->payload) { free(r); return -2; }
         memcpy(r->payload, payload, payload_len);
         r->payload_len = payload_len;
+    }
+    if (offline_mode) {
+        // --offline: fail through the normal completion path (status -9), so the resolver and
+        // the extraction workers see an error instead of waiting for a reply
+        pthread_mutex_lock(&G.mu);
+        G.inflight[CLS(kind)]++;
+        pthread_mutex_unlock(&G.mu);
+        push_done(r, -9);
+        free(r);
+        return 0;
     }
     CURL *e = curl_easy_init();
     if (!e) { free(r->payload); free(r); return -2; }
@@ -1388,6 +1402,7 @@ int64_t bn_http_post(const uint8_t *url, size_t ul, const uint8_t *body, size_t 
     char u[4097];
     memcpy(u, url, ul);
     u[ul] = 0;
+    if (offline_mode) return -9;
     if (!url_allowed(u)) return -3;
     post_len = 0;
     CURL *e = curl_easy_init();
@@ -1457,6 +1472,7 @@ int64_t bn_http_put(const uint8_t *url, size_t ul, const uint8_t *body, size_t b
     char u[4097];
     memcpy(u, url, ul);
     u[ul] = 0;
+    if (offline_mode) return -9;
     if (!url_allowed(u)) return -3;
     if (tl > 0 && !token_allowed(u)) return -6; // never send a token over plain http off this machine
     post_len = 0;
@@ -1515,4 +1531,27 @@ int64_t bn_nlink(const uint8_t *p, size_t n) {
     struct stat st;
     if (lstat(path, &st) != 0) return -1;
     return (int64_t)st.st_nlink;
+}
+
+// ---------------------------------------------------------------- own executable
+// The absolute, resolved path of the running bnpm binary (npm_execpath for scripts), into out;
+// returns its length, or -1.
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
+int32_t bn_self_exe(uint8_t *out, size_t cap) {
+    char raw[PATH_MAX], real[PATH_MAX];
+#ifdef __APPLE__
+    uint32_t sz = sizeof raw;
+    if (_NSGetExecutablePath(raw, &sz) != 0) return -1;
+#else
+    ssize_t l = readlink("/proc/self/exe", raw, sizeof raw - 1);
+    if (l <= 0) return -1;
+    raw[l] = 0;
+#endif
+    if (!realpath(raw, real)) return -1;
+    size_t n = strlen(real);
+    if (n > cap) return -1;
+    memcpy(out, real, n);
+    return (int32_t)n;
 }

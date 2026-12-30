@@ -34,6 +34,7 @@ Unlike `npm ci`, it does not delete `node_modules` first.
 | `--no-optional` | Skip `optionalDependencies` |
 | `--ignore-scripts` | Run no install scripts, including your project's own |
 | `--prefer-offline` | Use cached registry data even when it is more than 5 minutes old |
+| `--offline` | Never use the network: install only from the metadata cache and the store, and fail on anything missing |
 | `--global-store` | Use the shared [global store](/guide/layouts#global-store) |
 | `--no-global-store` | Use the isolated layout, even if `.npmrc` turns the global store on |
 | `--linker hoisted` | Use a flat, npm-style [layout](/guide/layouts#hoisted) |

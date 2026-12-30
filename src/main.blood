@@ -5,10 +5,10 @@
 ///   store path | prune, cache clean, version, help              maintenance
 namespace bnpm
 
-pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } {
     provide { bnpm.sys.Native } {
         try {
-            let o = workspace_route(parse_args(std.os.args())?)?
+            let o = workspace_route(find_project(parse_args(std.os.args())?))?
             if o.cmd == "install" && up_to_date(o) { return 0 }
             if needs_pool(o.cmd) {
                 // worker threads start only when there is install work
@@ -30,7 +30,7 @@ priv fn needs_pool(cmd: str) -> bool {
     cmd == "install" || cmd == "add" || cmd == "remove" || cmd == "update" || cmd == "dlx"
 }
 
-priv fn dispatch_install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, bnpm.sys.Native } fails { CliError } {
+priv fn dispatch_install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, bnpm.sys.Native } fails { CliError } {
     let c = o.cmd
     if c == "add" && o.adds.is_empty() { fail CliError { what: "usage: bnpm add <pkg>[@range] [-D]" } }
     if c == "remove" {
@@ -65,6 +65,8 @@ priv fn dispatch(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, 
     if c == "store" { return cmd_store(o)? }
     if c == "cache" { return cmd_cache(o)? }
     if c == "version" {
+        // npm's `version <bump>` is not implemented yet (#55): never pretend it worked
+        if !o.adds.is_empty() { fail CliError { what: "bnpm version ${o.adds[0]}: bumping the package version is not supported yet (use npm version)" } }
         std.sys.Stdio.write_out("bnpm $VERSION (blood)\n") ?? ()
         return 0
     }
