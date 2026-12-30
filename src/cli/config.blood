@@ -246,6 +246,40 @@ test "yaml_map reads keys with quotes, colons and version lists" {
     assert m[3].0 == "foo@git+ssh://git@example.com/org/foo.git" && m[3].1 == "true"
 }
 
+/// Overrides whose value is `catalog:` or `catalog:<name>` take the version from that catalog
+/// (#52), as pnpm resolves them: the entry for the overridden package (`child` in
+/// `parent>child`). `catalog` holds `<catalog>:<package>` entries (see catalogs).
+priv fn catalog_overrides(ovs: Vec<bnpm.meta.Dep>, catalog: Vec<bnpm.meta.Dep>) -> Vec<bnpm.meta.Dep> fails { CliError } {
+    let out: Vec<bnpm.meta.Dep> = []
+    for ov in ovs {
+        if !ov.spec.starts_with("catalog:") {
+            out.push(ov.clone())
+            continue
+        }
+        let cat0 = ov.spec[8..].trim().clone()
+        let cat = if cat0.is_empty() { "default" } else { cat0 }
+        let gt = ov.name.rfind(">") ?? ov.name.len()
+        let child = if gt < ov.name.len() { ov.name[gt + 1..].clone() } else { ov.name.clone() }
+        // `name@range` keys name the package without the range
+        let at = if child.starts_with("@") { (child[1..].find("@") ?? child.len()) + 1 } else { child.find("@") ?? child.len() }
+        let pkg = if at < child.len() { child[0..at].clone() } else { child }
+        let found = ""
+        for c in catalog { if c.name == "$cat:$pkg" && found.is_empty() { found = c.spec.clone() } }
+        if found.is_empty() { fail CliError { what: "overrides: ${ov.name} uses catalog:${if cat == "default" { "" } else { cat }} but that catalog has no entry for $pkg" } }
+        out.push(bnpm.meta.Dep { name: ov.name.clone(), spec: found })
+    }
+    out
+}
+
+test "catalog: values in overrides take the catalog's version" {
+    let cat: Vec<bnpm.meta.Dep> = [bnpm.meta.Dep { name: "default:react", spec: "^18.3.1" }, bnpm.meta.Dep { name: "legacy:react", spec: "^17.0.2" }]
+    let ovs: Vec<bnpm.meta.Dep> = [bnpm.meta.Dep { name: "react", spec: "catalog:" }, bnpm.meta.Dep { name: "foo>react", spec: "catalog:legacy" }, bnpm.meta.Dep { name: "ms", spec: "2.1.3" }]
+    let out = catalog_overrides(ovs, cat)?
+    assert out[0].spec == "^18.3.1" && out[1].spec == "^17.0.2" && out[2].spec == "2.1.3"
+    let bad = try { catalog_overrides([bnpm.meta.Dep { name: "vue", spec: "catalog:" }], cat)?; false } catch { CliError { .. } => true }
+    assert bad
+}
+
 priv fn yaml_unquote(v: str) -> str {
     let t = v.trim()
     if t.len() >= 2 && ((t.starts_with("'") && t.ends_with("'")) || (t.starts_with("\"") && t.ends_with("\""))) { return t[1..t.len() - 1].clone() }

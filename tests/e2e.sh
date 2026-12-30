@@ -189,6 +189,11 @@ printf 'public-hoist-pattern=scheduler\n' > .npmrc; "$bin" install >/dev/null 2>
 printf 'shamefully-hoist=true\n' > .npmrc; "$bin" install >/dev/null 2>&1; req . js-tokens
 rm .npmrc; "$bin" install >/dev/null 2>&1; [ ! -e node_modules/scheduler ] || fail "hoisted links should go when the setting does"; ok
 
+step "overrides with catalog: values"
+mkdir -p "$work/catov"; cd "$work/catov"; printf 'packages:\n  - "."\ncatalog:\n  ms: 2.1.1\n' > pnpm-workspace.yaml
+echo '{"name":"catov","dependencies":{"debug":"4.3.4"},"pnpm":{"overrides":{"ms":"catalog:"}}}' > package.json
+"$bin" install >/dev/null 2>&1; has bnpm-lock.json '"ms@2.1.1"'; lacks bnpm-lock.json '"ms@2.1.2"'; ok
+
 step "add flags: -E, --save-prefix=, -O, --save-peer; run --if-present; -C"
 mkdir -p "$work/flags"; cd "$work/flags"; echo '{"name":"flags","version":"1.0.0","scripts":{"hi":"echo hi"}}' > package.json
 "$bin" add -E ms >/dev/null; has package.json '"ms":"2.1.3"'
