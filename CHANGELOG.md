@@ -112,6 +112,11 @@ a minor or patch release may contain breaking changes, which are listed under **
   AWS); it now also requests the package document, which its CDN serves (about 45 ms for small
   packages), and uses whichever arrives first. `bnpm add <pkg>@<exact version>` on AWS: 181 ms
   → 89 ms (84 ms together with the Linux CA change). `BNPM_PIN_RACE=0` turns it off.
+- Linux: TLS certificates are looked up by hash in `/etc/ssl/certs` instead of loading the
+  whole CA bundle, when that folder has OpenSSL's hash links (Debian, Ubuntu, Alpine). On AWS
+  (Ubuntu 24.04) this saved about 15 ms per `add` and 90 ms per clean install.
+  `SSL_CERT_FILE` / `SSL_CERT_DIR` are still honoured, and `BNPM_CA=bundle` restores the
+  bundle.
 
 ## 0.3.4 — 2026-12-29
 
