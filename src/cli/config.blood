@@ -95,6 +95,70 @@ priv fn global_store_requested(root: str, o: Opts) -> bool needs { std.sys.Fs, s
 
 /// Flat npm-style node_modules: --linker hoisted (bun), node-linker=hoisted in .npmrc or
 /// nodeLinker: hoisted in pnpm-workspace.yaml (pnpm), or BNPM_LINKER=hoisted.
+/// pnpm's public hoisting (#52): name patterns whose packages are also linked into the root
+/// node_modules of the isolated layout. shamefully-hoist is the pattern `*`. Nothing by default.
+priv fn hoist_patterns(root: str, rc: bnpm.npmrc.NpmRc) -> Vec<str> needs { std.sys.Fs } {
+    let out = rc.hoist_patterns.clone()
+    let shameful = rc.shamefully_hoist
+    if read_text("$root/pnpm-workspace.yaml") is .Some(y) {
+        if out.is_empty() { for p in yaml_list(y, "publicHoistPattern") { out.push(p.clone()) } }
+        for line in y.split("\n") {
+            let t = line.trim()
+            if t.starts_with("shamefullyHoist:") && yaml_unquote(t[16..].clone()) == "true" { shameful = true }
+        }
+    }
+    if shameful { return ["*"] }
+    out
+}
+
+/// How peer dependencies are handled (#52), from .npmrc, pnpm-workspace.yaml and the command
+/// line: auto-installed (pnpm's auto-install-peers, npm's legacy-peer-deps, --omit peer),
+/// strict (strict-peer-dependencies: unmet peers fail the install) and quiet (legacy-peer-deps:
+/// no peer warnings, as npm).
+priv struct PeerPolicy {
+    auto: bool = true
+    strict: bool = false
+    quiet: bool = false
+}
+
+priv fn peer_policy(root: str, o: Opts, rc: bnpm.npmrc.NpmRc) -> PeerPolicy needs { std.sys.Fs } {
+    let p = PeerPolicy {}
+    if read_text("$root/pnpm-workspace.yaml") is .Some(y) {
+        for line in y.split("\n") {
+            let t = line.trim()
+            if t.starts_with("autoInstallPeers:") { p.auto = yaml_unquote(t[17..].clone()) != "false" }
+            if t.starts_with("strictPeerDependencies:") { p.strict = yaml_unquote(t[23..].clone()) == "true" }
+        }
+    }
+    if rc.auto_install_peers == "false" { p.auto = false }
+    if rc.auto_install_peers == "true" { p.auto = true }
+    if rc.strict_peers { p.strict = true }
+    if rc.legacy_peer_deps {
+        p.auto = false
+        p.quiet = true
+    }
+    if o.omit_peer { p.auto = false }
+    p
+}
+
+/// The lockfile's inputs plus the peer settings that change what gets installed, so changing
+/// one makes the lockfile (and the resolution memo and node_modules' own lockfile) out of date,
+/// as pnpm records its settings in pnpm-lock.yaml. Default settings add nothing.
+priv fn with_peer_settings(specs: Vec<str>, p: PeerPolicy) -> Vec<str> {
+    let out = specs.clone()
+    if !p.auto { out.push("setting auto-install-peers false") }
+    if p.strict { out.push("setting strict-peer-dependencies true") }
+    out
+}
+
+/// A project without its own peers (when peers are not auto-installed, they are neither
+/// installed nor part of the lockfile's inputs).
+priv fn without_own_peers(p: bnpm.lock.Project) -> bnpm.lock.Project {
+    let q = p.clone()
+    q.peer_deps = []
+    q
+}
+
 /// How packages are copied from the store into node_modules (#49): pnpm's
 /// package-import-method from .npmrc, or packageImportMethod in pnpm-workspace.yaml.
 /// Returns the mode number the native linker takes (see import_mode in native/bnpm.c).
@@ -180,6 +244,40 @@ test "yaml_map reads keys with quotes, colons and version lists" {
     assert m[0].0 == "esbuild" && m[0].1 == "true"
     assert m[2].0 == "nx@21.6.4 || 21.6.5" && m[2].1 == "true"
     assert m[3].0 == "foo@git+ssh://git@example.com/org/foo.git" && m[3].1 == "true"
+}
+
+/// Overrides whose value is `catalog:` or `catalog:<name>` take the version from that catalog
+/// (#52), as pnpm resolves them: the entry for the overridden package (`child` in
+/// `parent>child`). `catalog` holds `<catalog>:<package>` entries (see catalogs).
+priv fn catalog_overrides(ovs: Vec<bnpm.meta.Dep>, catalog: Vec<bnpm.meta.Dep>) -> Vec<bnpm.meta.Dep> fails { CliError } {
+    let out: Vec<bnpm.meta.Dep> = []
+    for ov in ovs {
+        if !ov.spec.starts_with("catalog:") {
+            out.push(ov.clone())
+            continue
+        }
+        let cat0 = ov.spec[8..].trim().clone()
+        let cat = if cat0.is_empty() { "default" } else { cat0 }
+        let gt = ov.name.rfind(">") ?? ov.name.len()
+        let child = if gt < ov.name.len() { ov.name[gt + 1..].clone() } else { ov.name.clone() }
+        // `name@range` keys name the package without the range
+        let at = if child.starts_with("@") { (child[1..].find("@") ?? child.len()) + 1 } else { child.find("@") ?? child.len() }
+        let pkg = if at < child.len() { child[0..at].clone() } else { child }
+        let found = ""
+        for c in catalog { if c.name == "$cat:$pkg" && found.is_empty() { found = c.spec.clone() } }
+        if found.is_empty() { fail CliError { what: "overrides: ${ov.name} uses catalog:${if cat == "default" { "" } else { cat }} but that catalog has no entry for $pkg" } }
+        out.push(bnpm.meta.Dep { name: ov.name.clone(), spec: found })
+    }
+    out
+}
+
+test "catalog: values in overrides take the catalog's version" {
+    let cat: Vec<bnpm.meta.Dep> = [bnpm.meta.Dep { name: "default:react", spec: "^18.3.1" }, bnpm.meta.Dep { name: "legacy:react", spec: "^17.0.2" }]
+    let ovs: Vec<bnpm.meta.Dep> = [bnpm.meta.Dep { name: "react", spec: "catalog:" }, bnpm.meta.Dep { name: "foo>react", spec: "catalog:legacy" }, bnpm.meta.Dep { name: "ms", spec: "2.1.3" }]
+    let out = catalog_overrides(ovs, cat)?
+    assert out[0].spec == "^18.3.1" && out[1].spec == "^17.0.2" && out[2].spec == "2.1.3"
+    let bad = try { catalog_overrides([bnpm.meta.Dep { name: "vue", spec: "catalog:" }], cat)?; false } catch { CliError { .. } => true }
+    assert bad
 }
 
 priv fn yaml_unquote(v: str) -> str {
@@ -335,7 +433,7 @@ priv fn unsupported_yaml_keys(y: str) -> Vec<str> {
         let colon = raw.find(":") ?? continue
         let key = yaml_unquote(raw[0..colon].clone())
         let known = key == "packages" || key == "catalog" || key == "catalogs" || key == "nodeLinker" || key == "minimumReleaseAge" || key == "minimumReleaseAgeExclude" || key == "virtualStoreType" ||
-            key == "allowBuilds" || key == "onlyBuiltDependencies" || key == "neverBuiltDependencies" || key == "packageImportMethod"
+            key == "allowBuilds" || key == "onlyBuiltDependencies" || key == "neverBuiltDependencies" || key == "packageImportMethod" || key == "autoInstallPeers" || key == "strictPeerDependencies" || key == "publicHoistPattern" || key == "shamefullyHoist"
         if !known && !out.contains(key) { out.push(key.clone()) }
     }
     out
@@ -549,6 +647,6 @@ test "engines_node reads engines.node" {
 }
 
 test "pnpm-workspace.yaml keys bnpm does not read are named" {
-    let y = "packages:\n  - 'apps/*'\ncatalog:\n  react: ^18\nallowBuilds:\n  esbuild: true\n'publicHoistPattern':\n  - '*eslint*'\nstrictPeerDependencies: true\nnodeLinker: hoisted\n"
-    assert unsupported_yaml_keys(y) == ["publicHoistPattern", "strictPeerDependencies"]
+    let y = "packages:\n  - 'apps/*'\ncatalog:\n  react: ^18\nallowBuilds:\n  esbuild: true\n'publicHoistPattern':\n  - '*eslint*'\ndedupePeerDependents: true\nnodeLinker: hoisted\n"
+    assert unsupported_yaml_keys(y) == ["dedupePeerDependents"]
 }

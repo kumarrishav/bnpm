@@ -80,6 +80,11 @@ pub struct Config {
     pub pin_family: bool = true
     /// Catalog entries `<catalog>:<package>` -> range, for `catalog:` specs.
     pub catalog: Vec<bnpm.meta.Dep> = []
+    /// Peer policy (#52): install missing peers, fail on unmet peers, report unmet peers.
+    pub auto_peers: bool = true
+    pub strict_peers: bool = false
+    pub quiet_peers: bool = false
+
     /// Folders packed as packages (file: folders, injected members): spec -> the package.json
     /// to pack them with, with workspace:/catalog: specs already rewritten (#46, #52)
     pub local_manifests: Vec<bnpm.meta.Dep> = []

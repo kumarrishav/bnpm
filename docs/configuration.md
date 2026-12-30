@@ -9,7 +9,7 @@ bnpm reads the same files as npm and pnpm, so existing projects need no changes.
 | `dependencies`, `devDependencies`, `optionalDependencies` | What to install. Specs can be npm ranges, dist-tags, `npm:` aliases, `workspace:`, `link:`, `file:` (folders or `.tgz`), `catalog:`, tarball URLs, and git (`github:o/r#ref`, `o/r`, `git+https://...`, GitLab). `link:` folders and workspace members are symlinked. A `file:` folder is packed as `bnpm pack` would (its `files` list and `.npmignore` apply) and installed like a registry package, with its own dependencies, as pnpm does; it is packed again on every install, so edits show up. `bin` commands of all of them are linked into `node_modules/.bin`. |
 | `peerDependencies` | The project's own required peers are installed too, as npm, pnpm and Bun do, unless `peerDependenciesMeta` marks them optional or they are also listed above (then that listing decides, so `--prod` skips a peer that is also a devDependency). |
 | `trustedDependencies` (Bun) / `pnpm.onlyBuiltDependencies` | Packages allowed to run install scripts. Others are skipped, with a warning naming them. |
-| `overrides` (npm) / `resolutions` (Yarn) / `pnpm.overrides` | Force versions. Supports `"pkg": "1.2.3"`, npm's nested `{"parent": {"pkg": "1.2.3"}}`, pnpm's `"parent>pkg"` and Yarn's `"**/pkg"`. |
+| `overrides` (npm) / `resolutions` (Yarn) / `pnpm.overrides` | Force versions. Supports `"pkg": "1.2.3"`, npm's nested `{"parent": {"pkg": "1.2.3"}}`, pnpm's `"parent>pkg"` and Yarn's `"**/pkg"`. A value of `catalog:` (or `catalog:<name>`) takes the version from that catalog, as in pnpm. |
 | `patchedDependencies` (Bun) / `pnpm.patchedDependencies` | `"name@version": "patches/x.patch"`, applied on install. |
 | `pnpm.packageExtensions` | Dependencies a package forgot to declare: `{"react-redux@7": {"peerDependencies": {"react-dom": "*"}}}`. The key is a name or `name@range`; `dependencies`, `optionalDependencies` and `peerDependencies` can be added, and the package's own entries win. |
 | `workspaces` (array or `{ packages, catalog, catalogs }`) | Workspace members and Bun-style catalogs. |
@@ -50,6 +50,37 @@ These are the keys bnpm reads, plus `global-virtual-store` and `engine-strict`. 
 names any other key in the project's `.npmrc` (and any `pnpm-workspace.yaml` setting it does
 not read) in one warning, so you know it has no effect. `fund`, `audit`, `loglevel`,
 `progress`, `color` and `update-notifier` only change npm's own output and are not listed.
+
+### Peer dependencies
+
+bnpm installs a package's missing peer dependencies and warns about wrong versions, as pnpm
+and npm do by default. These settings change that (the pnpm and npm spellings both work):
+
+| Setting | Effect |
+| --- | --- |
+| `auto-install-peers=false` (`.npmrc`), `autoInstallPeers: false` (pnpm-workspace.yaml), `--omit peer` | Do not install missing peers; warn about them instead |
+| `legacy-peer-deps=true` (npm) | Do not install missing peers, and do not warn about peers at all |
+| `strict-peer-dependencies=true` (`.npmrc`), `strictPeerDependencies: true` (pnpm-workspace.yaml) | A missing or wrong-version peer fails the install |
+
+A peer the project or another package provides is always linked. Changing one of these
+settings makes the next install resolve again, as the lockfile records it.
+
+### Hoisting into the root node_modules
+
+In the default isolated layout, a package sees only what it declares, and the root
+`node_modules` holds only your own dependencies. Some tools load packages they never declared
+(older ESLint plugin setups, for example). pnpm's settings for that work in bnpm:
+
+```ini
+public-hoist-pattern[]=*eslint*      # link matching packages into the root node_modules too
+public-hoist-pattern[]=!eslint-config-legacy   # ! excludes
+shamefully-hoist=true                # every package (same as the pattern *)
+```
+
+`publicHoistPattern` and `shamefullyHoist` in `pnpm-workspace.yaml` work too. Nothing is hoisted
+by default. Your own dependencies always win, and each name is hoisted once (your version when
+you depend on it, else the first one resolved). For a fully flat, npm-style tree, use
+`--linker hoisted` instead.
 
 ### Corporate networks
 

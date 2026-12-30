@@ -7,6 +7,25 @@ priv fn adopt_locked(mut e: Engine, key: str) -> bool needs { std.sys.Fs, bnpm.s
     let .Some(li) = e.lock.find(key) else { return false }
     let n = e.lock.nodes[li].clone()
     n.peers_done = true
+    // peers not auto-installed (#52): a locked package's peer edges may point at peers an
+    // earlier install added; drop them and attach peers again from what the graph has
+    if !e.cfg.auto_peers && !n.peers.is_empty() {
+        let kept: Vec<bnpm.meta.Dep> = []
+        for d in n.deps {
+            let peer = false
+            for p in n.peers { if p.name == d.name { peer = true } }
+            if !peer { kept.push(d.clone()) }
+        }
+        n.deps = kept
+        n.peers_done = false
+    }
+    // a required peer without an edge (locked while peers were not auto-installed): resolve it
+    for p in n.peers {
+        if n.peer_optional.contains(p.name) { continue }
+        let has = false
+        for d in n.deps { if d.name == p.name { has = true } }
+        if !has { n.peers_done = false }
+    }
     n.skip = n.optional && !fits_here(n.os, n.cpu, n.libc)
     let skipped = n.skip
     let deps = n.deps.clone()
@@ -297,7 +316,7 @@ priv fn resolve_peers(mut e: Engine) -> bool {
             }
             if chosen is .Some(k) {
                 attach(mut e, key, p.name, k)
-            } else if !e.g.nodes[i].peer_optional.contains(p.name) {
+            } else if !e.g.nodes[i].peer_optional.contains(p.name) && e.cfg.auto_peers {
                 e.work.push(Want { parent: key.clone(), alias: p.name.clone(), name: real, spec, optional: false })
                 added = true
             }
@@ -482,7 +501,7 @@ priv fn final_warnings(e: Engine) -> Vec<str> needs { bnpm.sys.Native } {
         let more = if m.len() > 8 { " and ${m.len() - 8} more" } else { "" }
         out.push("${m.len()} packages in ${e.cfg.imported_from} did not fit the ranges in package.json and were resolved again: ${std.text.join(shown, ", ")}$more")
     }
-    for w in peer_warnings(e) { out.push(w.clone()) }
+    if !e.cfg.quiet_peers && !e.cfg.strict_peers { for w in peer_warnings(e) { out.push(w.clone()) } }
     let direct = e.deprecated_direct.clone()
     direct.sort()
     for d in direct { out.push("deprecated $d") }
