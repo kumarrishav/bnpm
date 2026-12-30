@@ -1,0 +1,130 @@
+/// `bnpm approve-builds`: approve or deny dependencies' install scripts (pnpm's command of the
+/// same name, npm 12's approve-scripts / deny-scripts).
+namespace bnpm
+
+/// Sets `key: value` under the top-level `section:` map of a pnpm-workspace.yaml text, replacing
+/// the key's line if it is there, adding the section at the end if it is not. Other lines,
+/// comments and order are kept.
+priv fn yaml_set(text: str, section: str, key: str, value: str) -> str {
+    let entry = "  ${yaml_key(key)}: $value"
+    let out: Vec<str> = []
+    let inside = false
+    let found = false
+    let replaced = false
+    // where a new entry goes: after the section's last entry
+    let insert_at: u64 = 0
+    for line in text.split("\n") {
+        let t = line.trim()
+        if !line.is_empty() && line.byte(0) != ' ' && line.byte(0) != '#' {
+            inside = t == "$section:"
+            out.push(line.clone())
+            if inside {
+                found = true
+                insert_at = out.len()
+            }
+            continue
+        }
+        if inside && !replaced && !t.is_empty() && !t.starts_with("#") {
+            let pairs = yaml_map("$section:\n$line\n", section)
+            if pairs.len() == 1 && pairs[0].0 == key {
+                out.push(entry.clone())
+                replaced = true
+                continue
+            }
+            out.push(line.clone())
+            insert_at = out.len()
+            continue
+        }
+        out.push(line.clone())
+    }
+    if replaced { return std.text.join(out, "\n") }
+    if found {
+        let _ = try { out.insert(insert_at, entry.clone())? } catch { std.NotFound { .. } => out.push(entry) }
+        return std.text.join(out, "\n")
+    }
+    let base = if text.is_empty() || text.ends_with("\n") { text.clone() } else { "$text\n" }
+    "$base$section:\n$entry\n"
+}
+
+/// A YAML map key: plain when it is a simple package name, single-quoted otherwise (`@scope`
+/// starts with a YAML indicator; URLs and `||` ranges hold `:` or spaces).
+priv fn yaml_key(k: str) -> str {
+    let plain = !k.is_empty() && !k.starts_with("@") && !k.starts_with("!")
+    let simple = plain && !k.contains(":") && !k.contains(" ") && !k.contains("#") && !k.contains("'") && !k.contains("\"")
+    if simple { k.clone() } else { "'${k.replace("'", "''")}'" }
+}
+
+/// Approves (`name`) or denies (`!name`) the named dependencies' install scripts, or with
+/// --all every dependency the last install skipped, then builds the newly approved ones.
+/// Writes pnpm's `allowBuilds` when the project has a pnpm-workspace.yaml, npm's
+/// `allowScripts` in package.json otherwise. Returns whether anything was approved.
+priv fn approve_builds(o: Opts) -> bool needs { std.sys.Fs, std.sys.Stdio, bnpm.sys.Native } fails { CliError } {
+    let root = project_root(o)?
+    let pending: Vec<str> = []
+    for l in (read_text("$root/node_modules/.bnpm/.ignored-builds") ?? "").split("\n") { if !l.trim().is_empty() { pending.push(l.trim().clone()) } }
+    if o.adds.is_empty() && !o.all {
+        let msg = if pending.is_empty() { "No dependency builds are waiting for approval.\n" } else { "Builds skipped by the last install: ${std.text.join(pending, ", ")}\n" }
+        std.sys.Stdio.write_out("${msg}usage: bnpm approve-builds <name>... (!<name> denies) | --all\n") ?? ()
+        return false
+    }
+    if o.all && !o.adds.is_empty() { fail CliError { what: "approve-builds: --all takes no package names" } }
+    let allow: Vec<str> = []
+    let deny: Vec<str> = []
+    for a in (if o.all { pending.clone() } else { o.adds.clone() }) {
+        if a.starts_with("!") { deny.push(a[1..].clone()) } else { allow.push(a.clone()) }
+    }
+    for a in allow { if deny.contains(a) { fail CliError { what: "approve-builds: $a is both approved and denied" } } }
+    if allow.is_empty() && deny.is_empty() {
+        std.sys.Stdio.write_out("No dependency builds are waiting for approval.\n") ?? ()
+        return false
+    }
+    let ypath = "$root/pnpm-workspace.yaml"
+    let where = if bnpm.sys.Native.kind(ypath) == 2 {
+        let y = read_text(ypath) ?? ""
+        for n in allow { y = yaml_set(y, "allowBuilds", n, "true") }
+        for n in deny { y = yaml_set(y, "allowBuilds", n, "false") }
+        let _ = try { std.sys.Fs.write_atomic(ypath, y)? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot write pnpm-workspace.yaml" } }
+        "allowBuilds in pnpm-workspace.yaml"
+    } else {
+        let pj = read_text("$root/package.json") ?? fail CliError { what: "no package.json in $root" }
+        for n in allow { pj = add_raw_to_manifest(pj, "allowScripts", n, "true") }
+        for n in deny { pj = add_raw_to_manifest(pj, "allowScripts", n, "false") }
+        let _ = try { std.sys.Fs.write_atomic("$root/package.json", pj)? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot write package.json" } }
+        "allowScripts in package.json"
+    }
+    let parts: Vec<str> = []
+    if !allow.is_empty() { parts.push("approved ${std.text.join(allow, ", ")}") }
+    if !deny.is_empty() { parts.push("denied ${std.text.join(deny, ", ")}") }
+    if !o.quiet { std.sys.Stdio.write_out("${std.text.join(parts, "; ")} ($where)\n") ?? () }
+    !allow.is_empty()
+}
+
+test "yaml_set replaces, appends to, or adds the allowBuilds map" {
+    let y = "packages:\n  - 'apps/*'\nallowBuilds:\n  esbuild: false\n  sharp: true\ncatalog:\n  react: ^18\n"
+    let a = yaml_set(y, "allowBuilds", "esbuild", "true")
+    assert a == "packages:\n  - 'apps/*'\nallowBuilds:\n  esbuild: true\n  sharp: true\ncatalog:\n  react: ^18\n"
+    let b = yaml_set(y, "allowBuilds", "@swc/core", "true")
+    assert b == "packages:\n  - 'apps/*'\nallowBuilds:\n  esbuild: false\n  sharp: true\n  '@swc/core': true\ncatalog:\n  react: ^18\n"
+    let c = yaml_set("packages:\n  - 'apps/*'\n", "allowBuilds", "esbuild", "true")
+    assert c == "packages:\n  - 'apps/*'\nallowBuilds:\n  esbuild: true\n"
+    assert yaml_map(b, "allowBuilds")[2].0 == "@swc/core"
+}
+
+test "build rules: a denial wins, versions and ranges match, a bare name skips git" {
+    let rules: Vec<bnpm.lock.BuildRule> = [
+        bnpm.lock.BuildRule { key: "esbuild" },
+        bnpm.lock.BuildRule { key: "nx@21.6.4 || 21.6.5" },
+        bnpm.lock.BuildRule { key: "core-js", allow: false },
+        bnpm.lock.BuildRule { key: "core-js@3.1.0" },
+        bnpm.lock.BuildRule { key: "legacy", any_source: true },
+        bnpm.lock.BuildRule { key: "gitpkg@git+https://github.com/o/gitpkg.git" }
+    ]
+    assert bnpm.lock.build_allowed(rules, "esbuild", "0.25.0", "") == .Some(true)
+    assert bnpm.lock.build_allowed(rules, "nx", "21.6.5", "") == .Some(true)
+    assert bnpm.lock.build_allowed(rules, "nx", "21.6.6", "") == .None
+    assert bnpm.lock.build_allowed(rules, "core-js", "3.1.0", "") == .Some(false)
+    assert bnpm.lock.build_allowed(rules, "esbuild", "1.0.0", "git+https://github.com/x/esbuild.git#abc") == .None
+    assert bnpm.lock.build_allowed(rules, "legacy", "1.0.0", "https://example.com/legacy.tgz") == .Some(true)
+    assert bnpm.lock.build_allowed(rules, "gitpkg", "1.0.0", "git+https://github.com/o/gitpkg.git#abc123") == .Some(true)
+    assert bnpm.lock.build_allowed(rules, "other", "1.0.0", "") == .None
+}

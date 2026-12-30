@@ -1,0 +1,201 @@
+/// Peer-dependency variants (#41). A package whose peer dependencies (directly, or through what
+/// it depends on) resolve differently for different importers gets one copy per set of peers,
+/// as pnpm does: `use-sync-external-store@1.2.0(react@17.0.2)` and `...(react@18.3.1)`. Peers
+/// come from the importer's own dependencies (pnpm 13's rule); a peer that the importer does
+/// not list keeps the copy resolution chose for the whole graph. A package with only one set of
+/// peers keeps its plain `name@version` key, so a project without conflicting peers gets the
+/// same graph and lockfile as before.
+namespace bnpm.install
+
+/// A key without its peer suffix: `a@1.0.0(react@17.0.2)` -> `a@1.0.0`.
+pub fn base_key(key: str) -> str {
+    let p = key.find("(") ?? return key.clone()
+    key[0..p].clone()
+}
+
+/// Peer names needed by `base` or anything below it (through regular dependency edges).
+priv fn needed_peers(g: Graph, bases: Map<str, u64>, base: str, mut memo: Map<str, Vec<str>>, mut busy: Set<str>) -> Vec<str> {
+    if memo.lookup(base) is .Some(v) { return v.clone() }
+    let .Some(i) = bases.lookup(base) else { return [] }
+    if !busy.insert(base.clone()) { return [] }
+    let n = g.nodes[i].clone()
+    let out: Vec<str> = []
+    for p in n.peers { if !out.contains(p.name) { out.push(p.name.clone()) } }
+    for d in n.deps {
+        if is_peer_edge(n, d.name) { continue }
+        for x in needed_peers(g, bases, base_key(d.spec), mut memo, mut busy) {
+            if !out.contains(x) { out.push(x.clone()) }
+        }
+    }
+    out.sort()
+    let _ = busy.remove(base)
+    memo.insert(base.clone(), out.clone())
+    out
+}
+
+priv fn is_peer_edge(n: Node, alias: str) -> bool {
+    for p in n.peers { if p.name == alias { return true } }
+    false
+}
+
+/// What the importer provides for each peer name: name -> base key ("" when it does not list it).
+priv fn binding(needed: Vec<str>, ctx: Map<str, str>) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for name in needed { out.push((name.clone(), ctx.lookup(name) ?? "")) }
+    out
+}
+
+priv fn variant_id(base: str, b: Vec<(str, str)>) -> str {
+    let parts: Vec<str> = []
+    for (k, v) in b { parts.push("$k=$v") }
+    "$base|${std.text.join(parts, ",")}"
+}
+
+/// The key of `base`'s variant for this importer context.
+priv fn find_key(g: Graph, bases: Map<str, u64>, key_of: Map<str, str>, ctx: Map<str, str>, base: str, mut memo: Map<str, Vec<str>>, mut busy: Set<str>) -> str {
+    let b = binding(needed_peers(g, bases, base, mut memo, mut busy), ctx)
+    key_of.lookup(variant_id(base, b)) ?? base.clone()
+}
+
+/// Splits packages into peer variants where importers need different peers (see the file doc).
+priv fn peer_variants(g: Graph) -> Graph {
+    let bases: Map<str, u64> = []
+    for i in 0..g.nodes.len() {
+        let b = base_key(g.nodes[i].key)
+        if bases.lookup(b).is_none() { bases.insert(b.clone(), i) }
+    }
+    // importers: the root, then workspace members, each with its own dependencies as context
+    let ctxs: Vec<Map<str, str>> = []
+    let roots: Vec<Vec<bnpm.meta.Dep>> = [g.root_deps.clone()]
+    for im in g.importers { roots.push(im.deps.clone()) }
+    for deps in roots {
+        let c: Map<str, str> = []
+        for d in deps { c.insert(d.name.clone(), base_key(d.spec)) }
+        ctxs.push(move c)
+    }
+    let memo: Map<str, Vec<str>> = []
+    let busy: Set<str> = []
+    // every (package, importer context) reachable, as variant ids, and each base's distinct ids
+    let seen: Set<str> = []
+    // discovery order, so the graph and lockfile come out the same every run
+    let order: Vec<str> = []
+    let base_order: Vec<str> = []
+    let ids_of: Map<str, Vec<str>> = []
+    let binding_of: Map<str, Vec<(str, str)>> = []
+    let ctx_of: Map<str, u64> = []
+    for ci in 0..ctxs.len() {
+        let todo: Vec<str> = []
+        for d in roots[ci] { todo.push(base_key(d.spec)) }
+        while !todo.is_empty() {
+            let base = todo.pop() ?? break
+            let .Some(i) = bases.lookup(base) else { continue }
+            let b = binding(needed_peers(g, bases, base, mut memo, mut busy), ctxs[ci])
+            let id = variant_id(base, b)
+            if !seen.insert(id.clone()) { continue }
+            order.push(id.clone())
+            let ids = ids_of.remove(base) ?? []
+            if ids.is_empty() { base_order.push(base.clone()) }
+            ids.push(id.clone())
+            ids_of.insert(base.clone(), move ids)
+            binding_of.insert(id.clone(), b.clone())
+            ctx_of.insert(id.clone(), ci)
+            let n = g.nodes[i].clone()
+            for d in n.deps {
+                let t = if is_peer_edge(n, d.name) { ctxs[ci].lookup(d.name) ?? base_key(d.spec) } else { base_key(d.spec) }
+                todo.push(t)
+            }
+            for p in n.peers {
+                if ctxs[ci].lookup(p.name) is .Some(t) { todo.push(t) }
+            }
+        }
+    }
+    // keys: plain for a single variant, `name@version(peer@version)...` otherwise
+    let key_of: Map<str, str> = []
+    for base in base_order {
+        let ids = ids_of.lookup(base) ?? []
+        ids.sort()
+        if ids.len() == 1 {
+            key_of.insert(ids[0].clone(), base.clone())
+            continue
+        }
+        let used: Set<str> = []
+        for id in ids {
+            let suffix = ""
+            for (_, t) in binding_of.lookup(id) ?? [] { if !t.is_empty() { suffix = "$suffix($t)" } }
+            let k = "$base$suffix"
+            let n: u64 = 2
+            while !used.insert(k.clone()) {
+                k = "$base$suffix(#$n)"
+                n += 1
+            }
+            key_of.insert(id.clone(), k)
+        }
+    }
+    // the new graph: one node per variant, edges to the variants of the same importer context
+    let out = Graph {}
+    for id in order {
+        let ci = ctx_of.lookup(id) ?? 0
+        let base = id[0..(id.find("|") ?? id.len())].clone()
+        let .Some(i) = bases.lookup(base) else { continue }
+        let n = g.nodes[i].clone()
+        n.key = key_of.lookup(id) ?? base.clone()
+        let deps: Vec<bnpm.meta.Dep> = []
+        for d in g.nodes[i].deps {
+            let peer = is_peer_edge(g.nodes[i], d.name)
+            let t = if peer { ctxs[ci].lookup(d.name) ?? base_key(d.spec) } else { base_key(d.spec) }
+            deps.push(bnpm.meta.Dep { name: d.name.clone(), spec: if bases.lookup(t).is_some() { find_key(g, bases, key_of, ctxs[ci], t, mut memo, mut busy) } else { d.spec.clone() } })
+        }
+        // an optional peer the importer provides is linked too
+        for p in g.nodes[i].peers {
+            let has = false
+            for d in deps { if d.name == p.name { has = true } }
+            if !has { if ctxs[ci].lookup(p.name) is .Some(t) { deps.push(bnpm.meta.Dep { name: p.name.clone(), spec: find_key(g, bases, key_of, ctxs[ci], t, mut memo, mut busy) }) } }
+        }
+        n.deps = deps
+        let _ = out.add(move n)
+    }
+    // unreachable nodes (another platform's binaries, leftovers) keep their plain key
+    for i in 0..g.nodes.len() {
+        let b = base_key(g.nodes[i].key)
+        if ids_of.lookup(b).is_none() && out.find(b).is_none() {
+            let n = g.nodes[i].clone()
+            n.key = b
+            let _ = out.add(move n)
+        }
+    }
+    for d in g.root_deps { out.root_deps.push(bnpm.meta.Dep { name: d.name.clone(), spec: find_key(g, bases, key_of, ctxs[0], base_key(d.spec), mut memo, mut busy) }) }
+    for k in 0..g.importers.len() {
+        let im = Importer { path: g.importers[k].path.clone() }
+        for d in g.importers[k].deps { im.deps.push(bnpm.meta.Dep { name: d.name.clone(), spec: find_key(g, bases, key_of, ctxs[k + 1], base_key(d.spec), mut memo, mut busy) }) }
+        out.importers.push(move im)
+    }
+    out
+}
+
+test "importers with different peers get variants; one set of peers keeps the plain key" {
+    let g = Graph {}
+    let _ = g.add(Node { key: "react@17.0.2", name: "react", version: "17.0.2", tarball: "", integrity: "" })
+    let _ = g.add(Node { key: "react@18.3.1", name: "react", version: "18.3.1", tarball: "", integrity: "" })
+    let _ = g.add(Node { key: "ms@2.1.3", name: "ms", version: "2.1.3", tarball: "", integrity: "" })
+    let _ = g.add(Node { key: "use@1.0.0", name: "use", version: "1.0.0", tarball: "", integrity: "", peers: [bnpm.meta.Dep { name: "react", spec: "*" }], deps: [bnpm.meta.Dep { name: "react", spec: "react@18.3.1" }] })
+    let _ = g.add(Node { key: "swr@2.0.0", name: "swr", version: "2.0.0", tarball: "", integrity: "", deps: [bnpm.meta.Dep { name: "use", spec: "use@1.0.0" }, bnpm.meta.Dep { name: "ms", spec: "ms@2.1.3" }] })
+    g.importers.push(Importer { path: "apps/a", deps: [bnpm.meta.Dep { name: "react", spec: "react@18.3.1" }, bnpm.meta.Dep { name: "swr", spec: "swr@2.0.0" }] })
+    g.importers.push(Importer { path: "apps/b", deps: [bnpm.meta.Dep { name: "react", spec: "react@17.0.2" }, bnpm.meta.Dep { name: "swr", spec: "swr@2.0.0" }] })
+    let v = peer_variants(g)
+    assert v.importers[0].deps[1].spec == "swr@2.0.0(react@18.3.1)"
+    assert v.importers[1].deps[1].spec == "swr@2.0.0(react@17.0.2)"
+    let .Some(b) = v.find("swr@2.0.0(react@17.0.2)") else { assert false; return }
+    assert v.nodes[b].deps[0].spec == "use@1.0.0(react@17.0.2)"
+    let .Some(u) = v.find("use@1.0.0(react@17.0.2)") else { assert false; return }
+    assert v.nodes[u].deps[0].spec == "react@17.0.2"
+    // no peers involved: one copy, plain key
+    assert v.find("ms@2.1.3").is_some() && v.nodes[b].deps[1].spec == "ms@2.1.3"
+    // running it again on its own output changes nothing
+    let again = peer_variants(v)
+    assert again.importers[1].deps[1].spec == "swr@2.0.0(react@17.0.2)" && again.nodes.len() == v.nodes.len()
+}
+
+test "base_key strips the peer suffix" {
+    assert base_key("a@1.0.0(react@17.0.2)(b@1.0.0)") == "a@1.0.0"
+    assert base_key("@s/a@1.0.0") == "@s/a@1.0.0"
+}

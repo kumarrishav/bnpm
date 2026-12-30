@@ -27,6 +27,12 @@ a minor or patch release may contain breaking changes, which are listed under **
 
 ### Breaking
 
+- A `bnpm-lock.json` with peer variants (above) cannot be read by bnpm 0.3.4 and earlier, which
+  reject the `name@version(peer@version)` keys; it stays `"lockfileVersion": 1`. bnpm now refuses
+  a lockfile version newer than it knows, with a clear message, for future format changes.
+  Lockfiles also record each package's `peerDependencies` (a new field older versions ignore),
+  so they change once on the next resolution. An existing workspace lockfile written before this gets its variants at the
+  next resolution (for example after changing a dependency).
 - A project with its own required `peerDependencies` gets `peer` lines in `bnpm-lock.json`'s
   `specs`, so its lockfile must be refreshed once with `bnpm install` (`bnpm ci` reports it
   as out of date until then).
@@ -69,6 +75,28 @@ a minor or patch release may contain breaking changes, which are listed under **
 
 ### Added
 
+- `bnpm approve-builds <pkg>...` approves dependencies' install scripts (`!pkg` denies,
+  `--all` approves everything the last install skipped) and builds them right away. It writes
+  pnpm's `allowBuilds` to pnpm-workspace.yaml when the project has one, npm's `allowScripts`
+  to package.json otherwise ([#43](https://github.com/kumarrishav/bnpm/issues/43)).
+- Build approvals are read from every format, together: pnpm's `allowBuilds` (pnpm 11+), npm
+  12's `allowScripts`, Bun's `trustedDependencies`, and pnpm's `onlyBuiltDependencies` /
+  `neverBuiltDependencies` (in pnpm-workspace.yaml or package.json). Keys can pin versions
+  (`nx@21.6.4 || 21.6.5`) or name a git/tarball URL, and a denial wins. Projects that had moved
+  to `allowBuilds` or `allowScripts` no longer have their builds silently skipped. Editing the
+  approvals makes the next `bnpm install` build what is newly allowed.
+- The first `bnpm install` of a project with no `bnpm-lock.json` keeps the versions recorded in
+  its `package-lock.json` / `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `bun.lock` or `yarn.lock`
+  (Yarn 1 and 2+), so switching to bnpm upgrades nothing. Versions that no longer fit
+  package.json are resolved again and named in a warning. `bnpm import` does the same on
+  purpose; `bnpm ci` without a `bnpm-lock.json` points to it
+  ([#42](https://github.com/kumarrishav/bnpm/issues/42)).
+- Workspace members that use different versions of a peer dependency (React 17 in one member,
+  18 in another) get one copy of each package that needs it per version, as pnpm does
+  (`use-sync-external-store@1.2.0(react@17.0.2)`), so a member no longer loads another
+  member's React ("Invalid hook call"). Peers come from each member's own dependencies;
+  packages with one set of peers keep their plain key
+  ([#41](https://github.com/kumarrishav/bnpm/issues/41)).
 - package.json's package manager pins are checked on every install: `"packageManager":
   "bnpm@x"` stops an incompatible bnpm (`^x`), another package manager there is a warning, and
   npm's `devEngines.packageManager` / `devEngines.runtime` warn on a mismatch (an error with
