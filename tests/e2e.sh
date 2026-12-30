@@ -134,6 +134,14 @@ mkdir -p "$work/nogit"; cd "$work/nogit"; echo '{"name":"nogit","dependencies":{
 printf 'allow-git=none\n' > .npmrc
 if "$bin" install > "$work/nogit.out" 2>&1; then fail "allow-git=none should refuse a git dependency"; fi; has "$work/nogit.out" 'allow-git=none'; ok
 
+step "--lockfile-only, add --no-save, --network-concurrency"
+mkdir -p "$work/lfo"; cd "$work/lfo"; echo '{"name":"lfo","version":"1.0.0","dependencies":{"ms":"2.1.3"}}' > package.json
+"$bin" install --lockfile-only >/dev/null; [ -f bnpm-lock.json ] && [ ! -e node_modules ] || fail "--lockfile-only should write only the lockfile"
+"$bin" install --network-concurrency=4 >/dev/null; req . ms
+cp package.json "$work/lfo.pj"; cp bnpm-lock.json "$work/lfo.lock"
+"$bin" add left-pad@1.3.0 --no-save >/dev/null 2>&1; req . left-pad
+cmp -s package.json "$work/lfo.pj" && cmp -s bnpm-lock.json "$work/lfo.lock" || fail "--no-save changed package.json or the lockfile"; ok
+
 step "add flags: -E, --save-prefix=, -O, --save-peer; run --if-present; -C"
 mkdir -p "$work/flags"; cd "$work/flags"; echo '{"name":"flags","version":"1.0.0","scripts":{"hi":"echo hi"}}' > package.json
 "$bin" add -E ms >/dev/null; has package.json '"ms":"2.1.3"'

@@ -26,6 +26,14 @@ priv struct Opts {
     registry: str = ""
     /// run: --if-present exits 0 when the script is missing
     if_present: bool = false
+    /// --no-save: add installs without writing package.json or the lockfile (npm)
+    no_save: bool = false
+    /// --lockfile-only: resolve and write bnpm-lock.json, leave node_modules alone (pnpm)
+    lockfile_only: bool = false
+    /// --ignore-workspace: install the current folder as a project of its own (pnpm)
+    ignore_workspace: bool = false
+    /// --network-concurrency N: at most N connections (0: the default)
+    net_conns: u64 = 0
     /// approve-builds --all: every build the last install skipped
     all: bool = false
 
@@ -78,7 +86,7 @@ priv fn takes_value(f: str) -> bool {
     f == "--depth" || f == "--minimum-release-age" || f == "--linker" || f == "--tag" || f == "--access" ||
     f == "--audit-level" || f == "--filter" || f == "--save-prefix" || f == "--registry" || f == "--omit" ||
     f == "--workspace" || f == "--dir" || f == "--prefix" || f == "--loglevel" || f == "--reporter" ||
-    f == "--workspace-concurrency"
+    f == "--workspace-concurrency" || f == "--network-concurrency"
 }
 
 priv fn parse_args(args0: Vec<str>) -> Opts fails { CliError } {
@@ -189,6 +197,13 @@ priv fn parse_args(args0: Vec<str>) -> Opts fails { CliError } {
         else if a == "--include-workspace-root" { o.include_root = true }
         else if a == "--if-present" { o.if_present = true }
         else if a == "--all" { o.all = true }
+        else if a == "--no-save" { o.no_save = true }
+        else if a == "--lockfile-only" || a == "--package-lock-only" { o.lockfile_only = true }
+        else if a == "--ignore-workspace" { o.ignore_workspace = true }
+        else if a == "--network-concurrency" {
+            o.net_conns = std.num.parse_u64(args[i]) ?? fail CliError { what: "--network-concurrency needs a number" }
+            i += 1
+        }
         else if a == "--no-frozen-lockfile" { o.frozen = false }
         else if a == "--prefer-frozen-lockfile" { }
         else if a == "--loglevel" || a == "--reporter" {

@@ -80,6 +80,9 @@ a minor or patch release may contain breaking changes, which are listed under **
 
 ### Added
 
+- More npm/pnpm flags: `--lockfile-only` (also npm's `--package-lock-only`),
+  `--ignore-workspace`, `--network-concurrency <n>`, and `add --no-save`
+  ([#51](https://github.com/kumarrishav/bnpm/issues/51)).
 - `bnpm approve-builds <pkg>...` approves dependencies' install scripts (`!pkg` denies,
   `--all` approves everything the last install skipped) and builds them right away. It writes
   pnpm's `allowBuilds` to pnpm-workspace.yaml when the project has one, npm's `allowScripts`
