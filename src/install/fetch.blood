@@ -86,7 +86,7 @@ priv fn want_tarball(mut e: Engine, i: u64) needs { std.sys.Fs, bnpm.sys.Native 
 priv fn build_plan(e: Engine) -> Plan needs { bnpm.sys.Native } {
     if !e.cfg.global { return Plan { g: Graph {} } }
     for n in e.g.nodes {
-        if n.has_install_script && e.cfg.trusted.contains(n.name) && !n.skip { return Plan { g: Graph {} } }
+        if n.has_install_script && !n.skip && bnpm.lock.build_allowed(e.cfg.trusted, n.name, n.version, n.source) is .Some(a) && a { return Plan { g: Graph {} } }
     }
     let hashes = bnpm.gvs.closure_hashes(e.g)
     let owner: Vec<bool> = []

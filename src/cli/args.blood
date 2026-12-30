@@ -26,6 +26,9 @@ priv struct Opts {
     registry: str = ""
     /// run: --if-present exits 0 when the script is missing
     if_present: bool = false
+    /// approve-builds --all: every build the last install skipped
+    all: bool = false
+
     /// bnpm import: resolve from another package manager's lockfile even if bnpm-lock.json exists
     import_lock: bool = false
     /// -w/--workspace-root: add/remove/update edit the workspace root, not the member
@@ -185,6 +188,7 @@ priv fn parse_args(args0: Vec<str>) -> Opts fails { CliError } {
         else if a == "-w" || a == "--workspace-root" { o.workspace_root = true }
         else if a == "--include-workspace-root" { o.include_root = true }
         else if a == "--if-present" { o.if_present = true }
+        else if a == "--all" { o.all = true }
         else if a == "--no-frozen-lockfile" { o.frozen = false }
         else if a == "--prefer-frozen-lockfile" { }
         else if a == "--loglevel" || a == "--reporter" {
@@ -207,6 +211,7 @@ priv fn parse_args(args0: Vec<str>) -> Opts fails { CliError } {
 
     // flags only some commands implement: elsewhere they would be silently ignored
     if o.dry_run && o.cmd != "pack" && o.cmd != "publish" { fail CliError { what: "--dry-run is not supported by bnpm ${o.cmd}" } }
+    if o.all && o.cmd != "approve-builds" { fail CliError { what: "--all is not supported by bnpm ${o.cmd}" } }
     if o.json && o.cmd != "audit" { fail CliError { what: "--json is not supported by bnpm ${o.cmd}" } }
     // exec/dlx/run: a leading `--` only separates bnpm's flags from the command, as in npm
     if (o.cmd == "exec" || o.cmd == "dlx" || o.cmd == "x" || o.cmd == "bnpx") && !o.rest.is_empty() && o.rest[0] == "--" { let _ = o.rest.remove(0) ?? "" }

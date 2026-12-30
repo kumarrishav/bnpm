@@ -69,6 +69,16 @@ a minor or patch release may contain breaking changes, which are listed under **
 
 ### Added
 
+- `bnpm approve-builds <pkg>...` approves dependencies' install scripts (`!pkg` denies,
+  `--all` approves everything the last install skipped) and builds them right away. It writes
+  pnpm's `allowBuilds` to pnpm-workspace.yaml when the project has one, npm's `allowScripts`
+  to package.json otherwise ([#43](https://github.com/kumarrishav/bnpm/issues/43)).
+- Build approvals are read from every format, together: pnpm's `allowBuilds` (pnpm 11+), npm
+  12's `allowScripts`, Bun's `trustedDependencies`, and pnpm's `onlyBuiltDependencies` /
+  `neverBuiltDependencies` (in pnpm-workspace.yaml or package.json). Keys can pin versions
+  (`nx@21.6.4 || 21.6.5`) or name a git/tarball URL, and a denial wins. Projects that had moved
+  to `allowBuilds` or `allowScripts` no longer have their builds silently skipped. Editing the
+  approvals makes the next `bnpm install` build what is newly allowed.
 - The first `bnpm install` of a project with no `bnpm-lock.json` keeps the versions recorded in
   its `package-lock.json` / `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `bun.lock` or `yarn.lock`
   (Yarn 1 and 2+), so switching to bnpm upgrades nothing. Versions that no longer fit

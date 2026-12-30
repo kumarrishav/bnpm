@@ -109,6 +109,58 @@ priv fn hoisted_layout(root: str, o: Opts, rc: bnpm.npmrc.NpmRc) -> bool needs {
     v == "hoisted"
 }
 
+/// The `key: value` pairs under a top-level map of pnpm-workspace.yaml (such as
+/// `allowBuilds:`), quotes removed. Keys may be quoted and contain `:` (git URLs) or `||`.
+priv fn yaml_map(text: str, key: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let inside = false
+    for line in text.split("\n") {
+        let t = line.trim()
+        if !line.is_empty() && line.byte(0) != ' ' && line.byte(0) != '#' {
+            inside = t == "$key:"
+            continue
+        }
+        if !inside || t.is_empty() || t.starts_with("#") { continue }
+        let quoted = t.starts_with("'") || t.starts_with("\"")
+        // the end of the key: the closing quote, or the last `:` (values hold none)
+        let end = if quoted { (t[1..].find(t[0..1]) ?? t.len()) + 1 } else { t.rfind(":") ?? t.len() }
+        if end >= t.len() { continue }
+        let k = if quoted { t[1..end].clone() } else { t[0..end].trim().clone() }
+        let rest = (if quoted { t[end + 1..].clone() } else { t[end..].clone() }).trim().clone()
+        if !rest.starts_with(":") { continue }
+        out.push((k, yaml_unquote(rest[1..].clone())))
+    }
+    out
+}
+
+/// Every build-approval rule of the project: package.json (trustedDependencies, allowScripts,
+/// pnpm.*) and pnpm-workspace.yaml (allowBuilds, onlyBuiltDependencies,
+/// neverBuiltDependencies), read together as one policy.
+priv fn build_rules(root: str, p: bnpm.lock.Project) -> Vec<bnpm.lock.BuildRule> needs { std.sys.Fs } {
+    let out = p.trusted.clone()
+    let y = read_text("$root/pnpm-workspace.yaml") ?? return out
+    for (k, v) in yaml_map(y, "allowBuilds") {
+        if v == "true" || v == "false" { out.push(bnpm.lock.BuildRule { key: k.clone(), allow: v == "true" }) }
+    }
+    for n in yaml_list(y, "onlyBuiltDependencies") { out.push(bnpm.lock.BuildRule { key: n.clone(), allow: true, any_source: true }) }
+    for n in yaml_list(y, "neverBuiltDependencies") { out.push(bnpm.lock.BuildRule { key: n.clone(), allow: false, any_source: true }) }
+    out
+}
+
+/// Whether the rules approve this package's install scripts.
+priv fn may_build(rules: Vec<bnpm.lock.BuildRule>, n: bnpm.install.Node) -> bool {
+    bnpm.lock.build_allowed(rules, n.name, n.version, n.source) is .Some(a) && a
+}
+
+test "yaml_map reads keys with quotes, colons and version lists" {
+    let y = "packages:\n  - 'apps/*'\nallowBuilds:\n  esbuild: true\n  core-js: false\n  nx@21.6.4 || 21.6.5: true\n  'foo@git+ssh://git@example.com/org/foo.git': true\n  sharp: set this to true or false\ncatalog:\n  react: ^18\n"
+    let m = yaml_map(y, "allowBuilds")
+    assert m.len() == 5
+    assert m[0].0 == "esbuild" && m[0].1 == "true"
+    assert m[2].0 == "nx@21.6.4 || 21.6.5" && m[2].1 == "true"
+    assert m[3].0 == "foo@git+ssh://git@example.com/org/foo.git" && m[3].1 == "true"
+}
+
 priv fn yaml_unquote(v: str) -> str {
     let t = v.trim()
     if t.len() >= 2 && ((t.starts_with("'") && t.ends_with("'")) || (t.starts_with("\"") && t.ends_with("\""))) { return t[1..t.len() - 1].clone() }
@@ -240,7 +292,8 @@ priv fn unsupported_yaml_keys(y: str) -> Vec<str> {
         if raw.is_empty() || raw.byte(0) == ' ' || raw.byte(0) == '\t' || raw.byte(0) == '#' || raw.byte(0) == '-' { continue }
         let colon = raw.find(":") ?? continue
         let key = yaml_unquote(raw[0..colon].clone())
-        let known = key == "packages" || key == "catalog" || key == "catalogs" || key == "nodeLinker" || key == "minimumReleaseAge" || key == "minimumReleaseAgeExclude" || key == "virtualStoreType"
+        let known = key == "packages" || key == "catalog" || key == "catalogs" || key == "nodeLinker" || key == "minimumReleaseAge" || key == "minimumReleaseAgeExclude" || key == "virtualStoreType" ||
+            key == "allowBuilds" || key == "onlyBuiltDependencies" || key == "neverBuiltDependencies"
         if !known && !out.contains(key) { out.push(key.clone()) }
     }
     out
@@ -359,6 +412,6 @@ test "engines_node reads engines.node" {
 }
 
 test "pnpm-workspace.yaml keys bnpm does not read are named" {
-    let y = "packages:\n  - 'apps/*'\ncatalog:\n  react: ^18\nallowBuilds:\n  esbuild: true\n'onlyBuiltDependencies':\n  - sharp\nnodeLinker: hoisted\n"
-    assert unsupported_yaml_keys(y) == ["allowBuilds", "onlyBuiltDependencies"]
+    let y = "packages:\n  - 'apps/*'\ncatalog:\n  react: ^18\nallowBuilds:\n  esbuild: true\n'publicHoistPattern':\n  - '*eslint*'\nstrictPeerDependencies: true\nnodeLinker: hoisted\n"
+    assert unsupported_yaml_keys(y) == ["publicHoistPattern", "strictPeerDependencies"]
 }

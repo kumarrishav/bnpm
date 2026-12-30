@@ -2,6 +2,17 @@
 /// root specs it was made from, so an unchanged project installs without resolving.
 namespace bnpm.lock
 
+/// One build-approval entry: `key` is a package name, `name@<version or range>`, or
+/// `name@<git or tarball URL>`; `allow` false denies. `any_source`: a bare name also covers git
+/// and tarball dependencies (Bun's `trustedDependencies`, pnpm's legacy
+/// `onlyBuiltDependencies`); npm's `allowScripts` and pnpm's `allowBuilds` cover only registry
+/// packages by name, because a name does not identify a git or tarball artifact.
+pub struct BuildRule {
+    pub key: str
+    pub allow: bool = true
+    pub any_source: bool = false
+}
+
 pub struct Project {
     pub name: str = ""
     /// `version`, used to decide whether a workspace member satisfies a sibling's range.
@@ -13,9 +24,8 @@ pub struct Project {
     /// member's required peers are installed for it, as npm, pnpm and bun do.
     pub peer_deps: Vec<bnpm.meta.Dep> = []
     pub peer_optional: Vec<str> = []
-    /// Packages allowed to run lifecycle scripts (`trustedDependencies` /
-    /// `pnpm.onlyBuiltDependencies`).
-    pub trusted: Vec<str> = []
+    /// Which dependencies may run install scripts (see BuildRule and build_allowed).
+    pub trusted: Vec<BuildRule> = []
     pub scripts: Vec<bnpm.meta.Dep> = []
     pub overrides: Vec<bnpm.meta.Dep> = []
     /// Catalog entries (`catalog:` protocol), named `<catalog>:<package>`; the default
@@ -42,6 +52,60 @@ priv fn str_map(c: std.json.Cursor, mut out: Vec<bnpm.meta.Dep>) fails { std.jso
             out.push(bnpm.meta.Dep { name: std.json.key_str(f.key_raw)?, spec: f.value.as_str()? })
         }
     }
+}
+
+/// A list of names, all allowed (or all denied).
+priv fn rule_list(c: std.json.Cursor, allow: bool, any_source: bool, mut out: Vec<BuildRule>) fails { std.json.Bad } {
+    let names: Vec<str> = []
+    str_list(c, mut names)?
+    for n in names { out.push(BuildRule { key: n.clone(), allow, any_source }) }
+}
+
+/// npm's `allowScripts` / pnpm's `allowBuilds`: `{ "key": true | false }`. Other values (pnpm's
+/// "set this to true or false" placeholder) are undecided and skipped.
+priv fn rule_map(c: std.json.Cursor, mut out: Vec<BuildRule>) fails { std.json.Bad } {
+    if c.kind()? != .Object { return }
+    let it = c
+    while it.next_field()? is .Some(f) {
+        if f.value.kind()? == .Bool { out.push(BuildRule { key: std.json.key_str(f.key_raw)?, allow: f.value.as_bool()? }) }
+    }
+}
+
+/// Whether a package may run its install scripts: .Some(true) approved, .Some(false) denied,
+/// .None not reviewed. A denial wins over any approval, as in npm and pnpm. `source` is the
+/// git or tarball URL of a non-registry package ("" for the registry).
+pub fn build_allowed(rules: Vec<BuildRule>, name: str, version: str, source: str) -> Option<bool> {
+    let allow = false
+    for r in rules {
+        let at = if r.key.starts_with("@") { r.key[1..].find("@") ?? r.key.len() } else { r.key.find("@") ?? r.key.len() }
+        let cut = if r.key.starts_with("@") && at < r.key.len() { at + 1 } else { at }
+        let rname = if cut < r.key.len() { r.key[0..cut].clone() } else { r.key.clone() }
+        if rname != name { continue }
+        let matched = if cut >= r.key.len() {
+            // a bare name: registry packages, or any source for legacy lists and for denials
+            source.is_empty() || r.any_source || !r.allow
+        } else {
+            let sel = r.key[cut + 1..].clone()
+            if !source.is_empty() {
+                // the exact URL (with its commit), or the repository without a #ref
+                sel == source || (!sel.contains("#") && source.starts_with("$sel#"))
+            } else {
+                try { bnpm.semver.Range.parse(sel)?.test(bnpm.semver.Version.parse(version)?) } catch { bnpm.semver.BadSemver { .. } => false }
+            }
+        }
+        if !matched { continue }
+        if !r.allow { return .Some(false) }
+        allow = true
+    }
+    if allow { .Some(true) } else { .None }
+}
+
+/// The rules as one line each, to notice a changed policy (see install's up-to-date check).
+pub fn build_policy_text(rules: Vec<BuildRule>) -> str {
+    let lines: Vec<str> = []
+    for r in rules { lines.push("${r.key}\t${r.allow}\t${r.any_source}") }
+    lines.sort()
+    std.text.join(lines, "\n")
 }
 
 priv fn str_list(c: std.json.Cursor, mut out: Vec<str>) fails { std.json.Bad } {
@@ -97,7 +161,8 @@ pub fn read_project(text: str) -> Project fails { LockError } {
                     if pf.value.kind()? == .Object && pf.value.bool_or("optional", false)? { p.peer_optional.push(std.json.key_str(pf.key_raw)?) }
                 }
             }
-            else if f.key_eq("trustedDependencies") { str_list(f.value, mut p.trusted)? }
+            else if f.key_eq("trustedDependencies") { rule_list(f.value, true, true, mut p.trusted)? }
+            else if f.key_eq("allowScripts") { rule_map(f.value, mut p.trusted)? }
             else if f.key_eq("patchedDependencies") { str_map(f.value, mut p.patches)? }
             else if f.key_eq("scripts") { str_map(f.value, mut p.scripts)? }
             else if f.key_eq("overrides") || f.key_eq("resolutions") { override_map(f.value, "", mut p.overrides)? }
@@ -122,7 +187,9 @@ pub fn read_project(text: str) -> Project fails { LockError } {
             }
             else if f.key_eq("bin") && f.value.kind()? == .Object { str_map(f.value, mut p.bins)? }
             else if f.key_eq("pnpm") && f.value.kind()? == .Object {
-                if f.value.opt_field("onlyBuiltDependencies")? is .Some(b) { str_list(b, mut p.trusted)? }
+                if f.value.opt_field("onlyBuiltDependencies")? is .Some(b) { rule_list(b, true, true, mut p.trusted)? }
+                if f.value.opt_field("neverBuiltDependencies")? is .Some(b) { rule_list(b, false, true, mut p.trusted)? }
+                if f.value.opt_field("allowBuilds")? is .Some(b) { rule_map(b, mut p.trusted)? }
                 if f.value.opt_field("patchedDependencies")? is .Some(pd) { str_map(pd, mut p.patches)? }
                 if f.value.opt_field("overrides")? is .Some(ov) { override_map(ov, "", mut p.overrides)? }
                 if f.value.opt_field("packageExtensions")? is .Some(px) { extension_map(px, mut p.extensions)? }

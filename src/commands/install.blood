@@ -86,6 +86,8 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
         }
     }
     let project = try { bnpm.lock.read_project(pj_text)? } catch { bnpm.lock.LockError { what } => fail CliError { what } }
+    // build approvals from package.json and pnpm-workspace.yaml, as one policy
+    project.trusted = build_rules(root, project)
     // `update --latest`: resolve the named (or all) direct deps at their latest version and
     // write `^<version>` back afterwards.
     if o.update && o.latest {
@@ -255,7 +257,9 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
     let links_path = "$root/node_modules/.bnpm/.links"
     let links = links_record(root, locals, member_locals)
     let links_ok = links.is_empty() || ((read_text(links_path) ?? "") == links && links_intact(links))
-    if fresh && !from_memo && same_layout && (read_text(state_path) ?? "") == lock_text && links_ok {
+    // changed build approvals: newly approved packages must build (see run_scripts)
+    let builds_ok = o.ignore_scripts || (read_text("$root/node_modules/.bnpm/.builds") ?? "") == bnpm.lock.build_policy_text(project.trusted)
+    if fresh && !from_memo && same_layout && (read_text(state_path) ?? "") == lock_text && links_ok && builds_ok {
         if from_hidden {
             let _ = try { std.sys.Fs.write_atomic(lock_path, lock_text)? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot write bnpm-lock.json" } }
         }
@@ -335,7 +339,7 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
     let runs_scripts = false
     if !o.ignore_scripts {
         for n in g.nodes {
-            if n.has_install_script && project.trusted.contains(n.name) { runs_scripts = true }
+            if n.has_install_script && may_build(project.trusted, n) { runs_scripts = true }
         }
     }
     // trusted install scripts and patches rewrite package folders: never in the shared store
@@ -372,6 +376,8 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
     apply_patches(root, cfg.store, g, ls.dirs, project)?
     let t_linked = now()
     let scripts = run_scripts(root, g, ls.dirs, project, o)?
+    // the policy these builds ran under (see up_to_date); --ignore-scripts ran none of them
+    if !o.ignore_scripts { let _ = write_record("$root/node_modules/.bnpm/.builds", bnpm.lock.build_policy_text(project.trusted)) }
     // .state lets the next install skip all work, so it is written only when the layout and
     // link records beside it are current; otherwise the next install relinks.
     if !records_ok || !write_record(state_path, if o.frozen { lock_text.clone() } else { new_lock.clone() }) {
@@ -516,6 +522,9 @@ priv fn up_to_date(o: Opts) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Std
     // a different node_modules layout was asked for than the one on disk
     let layout = read_text("$root/node_modules/.bnpm/.layout") ?? "isolated"
     if layout != requested_layout(root, o) { return false }
+    // the build approvals changed since the last install: newly approved packages must build
+    let policy = bnpm.lock.build_policy_text(build_rules(root, project))
+    if policy != (read_text("$root/node_modules/.bnpm/.builds") ?? "") { return false }
     if !ms.is_empty() { return false }
     for d in project.deps { if is_local(d.spec) || d.spec.starts_with("workspace:") { return false } }
     if !o.quiet { std.sys.Stdio.write_out("Already up to date (${now() - t0}ms)\n") ?? () }
