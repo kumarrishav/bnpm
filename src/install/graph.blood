@@ -54,7 +54,7 @@ pub struct Config {
     /// instead of in a separate phase at the end.
     pub local_vdir: str = ""
     /// Packages allowed to run lifecycle scripts; any of them in the graph keeps the project local.
-    pub trusted: Vec<str> = []
+    pub trusted: Vec<bnpm.lock.BuildRule> = []
     /// `overrides` / `resolutions` / `pnpm.overrides`: name -> spec, applied everywhere.
     pub overrides: Vec<bnpm.meta.Dep> = []
     /// Direct dependencies resolved fresh instead of from the lockfile (`update`; "*" = all).
