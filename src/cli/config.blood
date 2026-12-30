@@ -95,6 +95,22 @@ priv fn global_store_requested(root: str, o: Opts) -> bool needs { std.sys.Fs, s
 
 /// Flat npm-style node_modules: --linker hoisted (bun), node-linker=hoisted in .npmrc or
 /// nodeLinker: hoisted in pnpm-workspace.yaml (pnpm), or BNPM_LINKER=hoisted.
+/// pnpm's public hoisting (#52): name patterns whose packages are also linked into the root
+/// node_modules of the isolated layout. shamefully-hoist is the pattern `*`. Nothing by default.
+priv fn hoist_patterns(root: str, rc: bnpm.npmrc.NpmRc) -> Vec<str> needs { std.sys.Fs } {
+    let out = rc.hoist_patterns.clone()
+    let shameful = rc.shamefully_hoist
+    if read_text("$root/pnpm-workspace.yaml") is .Some(y) {
+        if out.is_empty() { for p in yaml_list(y, "publicHoistPattern") { out.push(p.clone()) } }
+        for line in y.split("\n") {
+            let t = line.trim()
+            if t.starts_with("shamefullyHoist:") && yaml_unquote(t[16..].clone()) == "true" { shameful = true }
+        }
+    }
+    if shameful { return ["*"] }
+    out
+}
+
 /// How peer dependencies are handled (#52), from .npmrc, pnpm-workspace.yaml and the command
 /// line: auto-installed (pnpm's auto-install-peers, npm's legacy-peer-deps, --omit peer),
 /// strict (strict-peer-dependencies: unmet peers fail the install) and quiet (legacy-peer-deps:
@@ -383,7 +399,7 @@ priv fn unsupported_yaml_keys(y: str) -> Vec<str> {
         let colon = raw.find(":") ?? continue
         let key = yaml_unquote(raw[0..colon].clone())
         let known = key == "packages" || key == "catalog" || key == "catalogs" || key == "nodeLinker" || key == "minimumReleaseAge" || key == "minimumReleaseAgeExclude" || key == "virtualStoreType" ||
-            key == "allowBuilds" || key == "onlyBuiltDependencies" || key == "neverBuiltDependencies" || key == "packageImportMethod" || key == "autoInstallPeers" || key == "strictPeerDependencies"
+            key == "allowBuilds" || key == "onlyBuiltDependencies" || key == "neverBuiltDependencies" || key == "packageImportMethod" || key == "autoInstallPeers" || key == "strictPeerDependencies" || key == "publicHoistPattern" || key == "shamefullyHoist"
         if !known && !out.contains(key) { out.push(key.clone()) }
     }
     out
@@ -598,5 +614,5 @@ test "engines_node reads engines.node" {
 
 test "pnpm-workspace.yaml keys bnpm does not read are named" {
     let y = "packages:\n  - 'apps/*'\ncatalog:\n  react: ^18\nallowBuilds:\n  esbuild: true\n'publicHoistPattern':\n  - '*eslint*'\ndedupePeerDependents: true\nnodeLinker: hoisted\n"
-    assert unsupported_yaml_keys(y) == ["publicHoistPattern", "dedupePeerDependents"]
+    assert unsupported_yaml_keys(y) == ["dedupePeerDependents"]
 }

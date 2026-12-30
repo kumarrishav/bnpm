@@ -65,6 +65,23 @@ and npm do by default. These settings change that (the pnpm and npm spellings bo
 A peer the project or another package provides is always linked. Changing one of these
 settings makes the next install resolve again, as the lockfile records it.
 
+### Hoisting into the root node_modules
+
+In the default isolated layout, a package sees only what it declares, and the root
+`node_modules` holds only your own dependencies. Some tools load packages they never declared
+(older ESLint plugin setups, for example). pnpm's settings for that work in bnpm:
+
+```ini
+public-hoist-pattern[]=*eslint*      # link matching packages into the root node_modules too
+public-hoist-pattern[]=!eslint-config-legacy   # ! excludes
+shamefully-hoist=true                # every package (same as the pattern *)
+```
+
+`publicHoistPattern` and `shamefullyHoist` in `pnpm-workspace.yaml` work too. Nothing is hoisted
+by default. Your own dependencies always win, and each name is hoisted once (your version when
+you depend on it, else the first one resolved). For a fully flat, npm-style tree, use
+`--linker hoisted` instead.
+
 ### Corporate networks
 
 ```ini
