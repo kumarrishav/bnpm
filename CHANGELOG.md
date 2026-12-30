@@ -97,6 +97,11 @@ a minor or patch release may contain breaking changes, which are listed under **
 
 ### Added
 
+- Peer settings: `auto-install-peers=false` (also `autoInstallPeers` in pnpm-workspace.yaml and
+  `--omit peer`) stops installing missing peers, npm's `legacy-peer-deps=true` also silences peer
+  warnings, and `strict-peer-dependencies=true` (also `strictPeerDependencies`) makes unmet peers
+  fail the install. Non-default settings are recorded in `bnpm-lock.json`'s specs, so changing
+  one resolves again ([#52](https://github.com/kumarrishav/bnpm/issues/52)).
 - More npm/pnpm flags: `--lockfile-only` (also npm's `--package-lock-only`),
   `--ignore-workspace`, `--network-concurrency <n>`, and `add --no-save`
   ([#51](https://github.com/kumarrishav/bnpm/issues/51)).

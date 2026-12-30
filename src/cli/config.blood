@@ -95,6 +95,54 @@ priv fn global_store_requested(root: str, o: Opts) -> bool needs { std.sys.Fs, s
 
 /// Flat npm-style node_modules: --linker hoisted (bun), node-linker=hoisted in .npmrc or
 /// nodeLinker: hoisted in pnpm-workspace.yaml (pnpm), or BNPM_LINKER=hoisted.
+/// How peer dependencies are handled (#52), from .npmrc, pnpm-workspace.yaml and the command
+/// line: auto-installed (pnpm's auto-install-peers, npm's legacy-peer-deps, --omit peer),
+/// strict (strict-peer-dependencies: unmet peers fail the install) and quiet (legacy-peer-deps:
+/// no peer warnings, as npm).
+priv struct PeerPolicy {
+    auto: bool = true
+    strict: bool = false
+    quiet: bool = false
+}
+
+priv fn peer_policy(root: str, o: Opts, rc: bnpm.npmrc.NpmRc) -> PeerPolicy needs { std.sys.Fs } {
+    let p = PeerPolicy {}
+    if read_text("$root/pnpm-workspace.yaml") is .Some(y) {
+        for line in y.split("\n") {
+            let t = line.trim()
+            if t.starts_with("autoInstallPeers:") { p.auto = yaml_unquote(t[17..].clone()) != "false" }
+            if t.starts_with("strictPeerDependencies:") { p.strict = yaml_unquote(t[23..].clone()) == "true" }
+        }
+    }
+    if rc.auto_install_peers == "false" { p.auto = false }
+    if rc.auto_install_peers == "true" { p.auto = true }
+    if rc.strict_peers { p.strict = true }
+    if rc.legacy_peer_deps {
+        p.auto = false
+        p.quiet = true
+    }
+    if o.omit_peer { p.auto = false }
+    p
+}
+
+/// The lockfile's inputs plus the peer settings that change what gets installed, so changing
+/// one makes the lockfile (and the resolution memo and node_modules' own lockfile) out of date,
+/// as pnpm records its settings in pnpm-lock.yaml. Default settings add nothing.
+priv fn with_peer_settings(specs: Vec<str>, p: PeerPolicy) -> Vec<str> {
+    let out = specs.clone()
+    if !p.auto { out.push("setting auto-install-peers false") }
+    if p.strict { out.push("setting strict-peer-dependencies true") }
+    out
+}
+
+/// A project without its own peers (when peers are not auto-installed, they are neither
+/// installed nor part of the lockfile's inputs).
+priv fn without_own_peers(p: bnpm.lock.Project) -> bnpm.lock.Project {
+    let q = p.clone()
+    q.peer_deps = []
+    q
+}
+
 /// How packages are copied from the store into node_modules (#49): pnpm's
 /// package-import-method from .npmrc, or packageImportMethod in pnpm-workspace.yaml.
 /// Returns the mode number the native linker takes (see import_mode in native/bnpm.c).
@@ -335,7 +383,7 @@ priv fn unsupported_yaml_keys(y: str) -> Vec<str> {
         let colon = raw.find(":") ?? continue
         let key = yaml_unquote(raw[0..colon].clone())
         let known = key == "packages" || key == "catalog" || key == "catalogs" || key == "nodeLinker" || key == "minimumReleaseAge" || key == "minimumReleaseAgeExclude" || key == "virtualStoreType" ||
-            key == "allowBuilds" || key == "onlyBuiltDependencies" || key == "neverBuiltDependencies" || key == "packageImportMethod"
+            key == "allowBuilds" || key == "onlyBuiltDependencies" || key == "neverBuiltDependencies" || key == "packageImportMethod" || key == "autoInstallPeers" || key == "strictPeerDependencies"
         if !known && !out.contains(key) { out.push(key.clone()) }
     }
     out
@@ -549,6 +597,6 @@ test "engines_node reads engines.node" {
 }
 
 test "pnpm-workspace.yaml keys bnpm does not read are named" {
-    let y = "packages:\n  - 'apps/*'\ncatalog:\n  react: ^18\nallowBuilds:\n  esbuild: true\n'publicHoistPattern':\n  - '*eslint*'\nstrictPeerDependencies: true\nnodeLinker: hoisted\n"
-    assert unsupported_yaml_keys(y) == ["publicHoistPattern", "strictPeerDependencies"]
+    let y = "packages:\n  - 'apps/*'\ncatalog:\n  react: ^18\nallowBuilds:\n  esbuild: true\n'publicHoistPattern':\n  - '*eslint*'\ndedupePeerDependents: true\nnodeLinker: hoisted\n"
+    assert unsupported_yaml_keys(y) == ["publicHoistPattern", "dedupePeerDependents"]
 }

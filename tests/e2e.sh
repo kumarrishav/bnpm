@@ -171,6 +171,17 @@ cd app; "$bin" install >/dev/null
 echo "module.exports = () => require('ms')(1000) + ' v2'" > ../lib/index.js; "$bin" install >/dev/null
 [ "$(node -p "require('lib')()")" = "1s v2" ] || fail "an edited file: folder was not packed again"; ok
 
+step "peer settings: auto-install-peers, legacy-peer-deps, strict-peer-dependencies"
+mkdir -p "$work/peers"; cd "$work/peers"; echo '{"name":"peers","dependencies":{"react-dom":"18.3.1"}}' > package.json
+has_react() { grep -q '"react@18.3.1"' bnpm-lock.json; }
+"$bin" install >/dev/null 2>&1; has_react || fail "react should be auto-installed by default"
+printf 'auto-install-peers=false\n' > .npmrc; "$bin" install > "$work/peers.out" 2>&1
+! has_react || fail "auto-install-peers=false kept react"; has "$work/peers.out" 'missing its peer react'
+printf 'legacy-peer-deps=true\n' > .npmrc; "$bin" install > "$work/peers.out" 2>&1; lacks "$work/peers.out" 'peer'
+rm .npmrc; "$bin" install >/dev/null 2>&1; has_react || fail "react not installed again after turning auto-install back on"
+echo '{"name":"peers","dependencies":{"react":"17.0.2","react-dom":"18.3.1"}}' > package.json; printf 'strict-peer-dependencies=true\n' > .npmrc
+if "$bin" install > "$work/peers.out" 2>&1; then fail "strict-peer-dependencies should fail on a wrong peer version"; fi; has "$work/peers.out" 'strict-peer-dependencies'; ok
+
 step "add flags: -E, --save-prefix=, -O, --save-peer; run --if-present; -C"
 mkdir -p "$work/flags"; cd "$work/flags"; echo '{"name":"flags","version":"1.0.0","scripts":{"hi":"echo hi"}}' > package.json
 "$bin" add -E ms >/dev/null; has package.json '"ms":"2.1.3"'

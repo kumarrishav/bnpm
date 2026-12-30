@@ -51,6 +51,20 @@ names any other key in the project's `.npmrc` (and any `pnpm-workspace.yaml` set
 not read) in one warning, so you know it has no effect. `fund`, `audit`, `loglevel`,
 `progress`, `color` and `update-notifier` only change npm's own output and are not listed.
 
+### Peer dependencies
+
+bnpm installs a package's missing peer dependencies and warns about wrong versions, as pnpm
+and npm do by default. These settings change that (the pnpm and npm spellings both work):
+
+| Setting | Effect |
+| --- | --- |
+| `auto-install-peers=false` (`.npmrc`), `autoInstallPeers: false` (pnpm-workspace.yaml), `--omit peer` | Do not install missing peers; warn about them instead |
+| `legacy-peer-deps=true` (npm) | Do not install missing peers, and do not warn about peers at all |
+| `strict-peer-dependencies=true` (`.npmrc`), `strictPeerDependencies: true` (pnpm-workspace.yaml) | A missing or wrong-version peer fails the install |
+
+A peer the project or another package provides is always linked. Changing one of these
+settings makes the next install resolve again, as the lockfile records it.
+
 ### Corporate networks
 
 ```ini
