@@ -97,6 +97,15 @@ a minor or patch release may contain breaking changes, which are listed under **
 
 ### Added
 
+- pnpm's `public-hoist-pattern` (with `!` exclusions) and `shamefully-hoist`, in `.npmrc` or
+  as `publicHoistPattern` / `shamefullyHoist` in pnpm-workspace.yaml: matching packages are also
+  linked into the root `node_modules` of the isolated layouts. Nothing is hoisted by default
+  ([#52](https://github.com/kumarrishav/bnpm/issues/52)).
+- Peer settings: `auto-install-peers=false` (also `autoInstallPeers` in pnpm-workspace.yaml and
+  `--omit peer`) stops installing missing peers, npm's `legacy-peer-deps=true` also silences peer
+  warnings, and `strict-peer-dependencies=true` (also `strictPeerDependencies`) makes unmet peers
+  fail the install. Non-default settings are recorded in `bnpm-lock.json`'s specs, so changing
+  one resolves again ([#52](https://github.com/kumarrishav/bnpm/issues/52)).
 - `catalog:` and `catalog:<name>` as override values (`"overrides": {"react": "catalog:"}`) take
   the version from that catalog, as pnpm resolves them; a missing entry is an error
   ([#52](https://github.com/kumarrishav/bnpm/issues/52)).

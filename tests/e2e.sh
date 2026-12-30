@@ -82,9 +82,9 @@ cp "$work/single.json" "$p/package.json"; cd "$p"; ok
 step "engines, unsupported settings and peer warnings"
 mkdir -p "$work/warn"; cd "$work/warn"
 echo '{"name":"warn","engines":{"node":">=999"},"dependencies":{"react":"17.0.2","react-dom":"18.3.1"}}' > package.json
-printf 'shamefully-hoist=true\nfund=false\n' > .npmrc
+printf 'dedupe-peer-dependents=true\nfund=false\n' > .npmrc
 "$bin" install > "$work/warn.out" 2>&1
-has "$work/warn.out" 'needs node >=999'; has "$work/warn.out" 'shamefully-hoist'; lacks "$work/warn.out" 'fund'
+has "$work/warn.out" 'needs node >=999'; has "$work/warn.out" 'dedupe-peer-dependents'; lacks "$work/warn.out" 'fund'
 has "$work/warn.out" 'react-dom@18.3.1 wants peer react@'
 echo 'engine-strict=true' >> .npmrc; rm -rf node_modules bnpm-lock.json
 if "$bin" install >/dev/null 2>&1; then fail "engine-strict should fail the install"; fi; ok
@@ -170,6 +170,24 @@ cd app; "$bin" install >/dev/null
 [ -L node_modules/ln ] || fail "link: should stay a symlink"; has bnpm-lock.json '"source": "file:../lib"'
 echo "module.exports = () => require('ms')(1000) + ' v2'" > ../lib/index.js; "$bin" install >/dev/null
 [ "$(node -p "require('lib')()")" = "1s v2" ] || fail "an edited file: folder was not packed again"; ok
+
+step "peer settings: auto-install-peers, legacy-peer-deps, strict-peer-dependencies"
+mkdir -p "$work/peers"; cd "$work/peers"; echo '{"name":"peers","dependencies":{"react-dom":"18.3.1"}}' > package.json
+has_react() { grep -q '"react@18.3.1"' bnpm-lock.json; }
+"$bin" install >/dev/null 2>&1; has_react || fail "react should be auto-installed by default"
+printf 'auto-install-peers=false\n' > .npmrc; "$bin" install > "$work/peers.out" 2>&1
+! has_react || fail "auto-install-peers=false kept react"; has "$work/peers.out" 'missing its peer react'
+printf 'legacy-peer-deps=true\n' > .npmrc; "$bin" install > "$work/peers.out" 2>&1; lacks "$work/peers.out" 'peer'
+rm .npmrc; "$bin" install >/dev/null 2>&1; has_react || fail "react not installed again after turning auto-install back on"
+echo '{"name":"peers","dependencies":{"react":"17.0.2","react-dom":"18.3.1"}}' > package.json; printf 'strict-peer-dependencies=true\n' > .npmrc
+if "$bin" install > "$work/peers.out" 2>&1; then fail "strict-peer-dependencies should fail on a wrong peer version"; fi; has "$work/peers.out" 'strict-peer-dependencies'; ok
+
+step "public-hoist-pattern and shamefully-hoist"
+mkdir -p "$work/hp"; cd "$work/hp"; echo '{"name":"hp","dependencies":{"react":"18.3.1","react-dom":"18.3.1"}}' > package.json
+"$bin" install >/dev/null 2>&1; [ ! -e node_modules/scheduler ] || fail "nothing should be hoisted by default"
+printf 'public-hoist-pattern=scheduler\n' > .npmrc; "$bin" install >/dev/null 2>&1; req . scheduler; [ ! -e node_modules/js-tokens ] || fail "only the pattern should be hoisted"
+printf 'shamefully-hoist=true\n' > .npmrc; "$bin" install >/dev/null 2>&1; req . js-tokens
+rm .npmrc; "$bin" install >/dev/null 2>&1; [ ! -e node_modules/scheduler ] || fail "hoisted links should go when the setting does"; ok
 
 step "overrides with catalog: values"
 mkdir -p "$work/catov"; cd "$work/catov"; printf 'packages:\n  - "."\ncatalog:\n  ms: 2.1.1\n' > pnpm-workspace.yaml
