@@ -13,7 +13,7 @@ export default defineConfig({
   sitemap: { hostname: site },
   head: [
     ['link', { rel: 'icon', type: 'image/png', href: '/bnpm/favicon.png' }],
-    ['link', { rel: 'apple-touch-icon', href: '/bnpm/logo-mark.png' }],
+    ['link', { rel: 'apple-touch-icon', href: '/bnpm/logo.png' }],
     ['meta', { property: 'og:type', content: 'website' }],
     ['meta', { property: 'og:title', content: 'bnpm: a Node.js package manager written in Blood' }],
     ['meta', { property: 'og:description', content: description }],
@@ -22,7 +22,7 @@ export default defineConfig({
     ['meta', { name: 'twitter:card', content: 'summary_large_image' }]
   ],
   themeConfig: {
-    logo: { src: '/logo-mark.png', alt: 'bnpm logo' },
+    logo: { src: '/logo.png', alt: 'bnpm logo' },
     nav: [
       { text: 'Guide', link: '/guide/getting-started', activeMatch: '/guide/' },
       { text: 'CLI', link: '/commands', activeMatch: '/(cli/|commands)' },
