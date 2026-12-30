@@ -105,6 +105,8 @@ pub struct Stats {
     /// changed in a way that changes a pick, so the caller must resolve again.
     pub swr_used: u64 = 0
     pub swr_redo: bool = false
+    /// Stale documents whose background check failed or timed out: their cached copy was kept.
+    pub swr_unconfirmed: u64 = 0
     pub done_at: i64 = 0
 }
 

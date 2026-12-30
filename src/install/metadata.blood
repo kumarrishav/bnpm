@@ -191,9 +191,15 @@ priv fn on_swr(mut e: Engine, name: str, status: i64, move body: Vec<u8>, etag: 
         e.fresh_packs.push(pi)
         return
     }
-    if status != 200 || body.is_empty() { return }
+    if status != 200 || body.is_empty() {
+        e.stats.swr_unconfirmed += 1
+        return
+    }
     let fresh = try { Option.Some(bnpm.meta.parse_packument(body)?) } catch { bnpm.meta.BadMeta { .. } => Option<bnpm.meta.Packument>.None }
-    let .Some(p) = fresh else { return }
+    let .Some(p) = fresh else {
+        e.stats.swr_unconfirmed += 1
+        return
+    }
     p.etag = etag.clone()
     for spec in e.spec_log.lookup(name) ?? [] {
         let before = if e.packs[pi].pick_npm(spec) is .Some(i) { e.packs[pi].versions[i].text.clone() } else { "" }
@@ -214,6 +220,8 @@ priv fn finish_swr(mut e: Engine) needs { std.tasks.Tasks, std.sys.Fs, bnpm.sys.
         if e.swr_ids.is_empty() { break }
         let _ = drain(mut e, 20)
     }
+    // Still unanswered at the deadline: the cached copies stay in use (warned about).
+    e.stats.swr_unconfirmed += e.swr_ids.len()
 }
 
 priv fn is_lite_result(r: MetaResult) -> bool {
