@@ -89,6 +89,9 @@ a minor or patch release may contain breaking changes, which are listed under **
 
 ### Added
 
+- More npm/pnpm flags: `--lockfile-only` (also npm's `--package-lock-only`),
+  `--ignore-workspace`, `--network-concurrency <n>`, and `add --no-save`
+  ([#51](https://github.com/kumarrishav/bnpm/issues/51)).
 - Corporate network settings in `.npmrc`: `proxy` / `https-proxy` / `noproxy`, `cafile` and
   `ca` (replacing the system CAs), basic auth per registry (`//host/:_auth`, or `username` +
   `_password`), and `//host/:strict-ssl=false` for one host. They apply to installs, `audit`,

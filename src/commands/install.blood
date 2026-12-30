@@ -101,7 +101,7 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
         if o.targets.is_empty() { for b in bumped { project = with_spec(project, b, "latest") } }
     }
     let include_dev = !o.prod
-    let ms = members(root, project)
+    let ms = (if o.ignore_workspace { [] } else { members(root, project) })
     let member_paths: Vec<str> = []
     for m in ms { member_paths.push(m.path.clone()) }
     check_engines(root, member_paths)?
@@ -241,7 +241,7 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
     if o.offline { bnpm.sys.Native.net_offline() }
     check_registry(cfg.registry, "registry")?
     for s in rc.scopes { check_registry(s.spec, "registry for ${s.name}")? }
-    if bnpm.sys.Native.net_start(64, "") != 0 { fail CliError { what: "cannot start the HTTP engine" } }
+    if bnpm.sys.Native.net_start(if o.net_conns > 0 { o.net_conns.to_i32() } else { 64 }, "") != 0 { fail CliError { what: "cannot start the HTTP engine" } }
     // add and update almost always ask the registry something: open the connection (DNS, TCP,
     // TLS) now, while the lockfile is read and the graph rebuilt, instead of at the first request
     if o.cmd == "add" || o.update { let _ = bnpm.sys.Native.net_preconnect("${cfg.registry}/") }
@@ -310,7 +310,7 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
             }
         }
         let p2 = try { bnpm.lock.read_project(pj_text)? } catch { bnpm.lock.LockError { what } => fail CliError { what } }
-        let ms2 = members(root, p2)
+        let ms2 = if o.ignore_workspace { [] } else { members(root, p2) }
         with_edits(mut ms2, edits)?
         specs = workspace_specs(p2, ms2, include_dev)
     }
@@ -323,18 +323,23 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
         bnpm.sys.best_effort_write(mp, "${now()}\n$new_lock")
     }
     // --frozen-lockfile / ci never rewrite the lockfile (it already matched package.json)
-    if new_lock != disk_lock && !o.frozen && use_lockfile {
+    if new_lock != disk_lock && !o.frozen && use_lockfile && !o.no_save {
         let _ = try { std.sys.Fs.write_atomic(lock_path, new_lock)? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot write bnpm-lock.json" } }
     }
-    if pj_text != original_pj && !o.frozen {
+    if pj_text != original_pj && !o.frozen && !o.no_save {
         let _ = try { std.sys.Fs.write_atomic(pj_path, pj_text)? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot write package.json" } }
     }
-    if !o.frozen {
+    if !o.frozen && !o.no_save {
         for e in edits {
             let (path, before, after) = e
             if after == before { continue }
             let _ = try { std.sys.Fs.write_atomic("$root/$path/package.json", after)? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot write $path/package.json" } }
         }
+    }
+    // --lockfile-only: the lockfile is written; node_modules is left as it is
+    if o.lockfile_only {
+        if !o.quiet { std.sys.Stdio.write_out("Wrote bnpm-lock.json (${g.nodes.len()} packages; node_modules unchanged) in ${now() - t0}ms\n") ?? () }
+        return 0
     }
     // Packages that run trusted lifecycle scripts mutate their own directory, so a project
     // with any of them stays project-local instead of writing into shared store entries.
@@ -521,7 +526,7 @@ priv fn up_to_date(o: Opts) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Std
     let pj_text = read_text("$root/package.json") ?? return false
     let project = try { bnpm.lock.read_project(pj_text)? } catch { bnpm.lock.LockError { .. } => return false }
     let lock_specs = try { bnpm.lock.read_specs(lock_text)? } catch { bnpm.lock.LockError { .. } => return false }
-    let ms = members(root, project)
+    let ms = (if o.ignore_workspace { [] } else { members(root, project) })
     if lock_specs != workspace_specs(project, ms, !o.prod) { return false }
     // a different node_modules layout was asked for than the one on disk
     let layout = read_text("$root/node_modules/.bnpm/.layout") ?? "isolated"
