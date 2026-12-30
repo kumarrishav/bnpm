@@ -40,6 +40,14 @@ step "install <pkg> adds it, like npm"
 if "$bin" ci ms >/dev/null 2>&1; then fail "ci with a package should fail"; fi
 "$bin" remove ms picocolors >/dev/null; ok
 
+step "the project's own peerDependencies and a file: folder's commands"
+mkdir -p "$p/tool"; echo '{"name":"tool","version":"1.0.0","bin":"cli.js"}' > "$p/tool/package.json"
+printf '#!/usr/bin/env node\nconsole.log("tool ok")\n' > "$p/tool/cli.js"
+cp package.json "$work/single.json"
+echo '{"name":"single","version":"1.0.0","dependencies":{"chalk":"^4","is-number":"github:jonschlinkert/is-number#7.0.0","tool":"file:./tool"},"peerDependencies":{"ms":"^2"}}' > package.json
+"$bin" install >/dev/null; req . ms; [ "$(./node_modules/.bin/tool)" = "tool ok" ] || fail "tool command not linked"
+cp "$work/single.json" package.json; "$bin" install >/dev/null; ok
+
 step "global store on and off relinks"
 "$bin" install --global-store >/dev/null; req . chalk
 [ "$(cat node_modules/.bnpm/.layout)" = global ] || fail "layout not recorded as global"
@@ -58,6 +66,12 @@ echo '{"name":"ws","private":true,"workspaces":["apps/*"]}' > package.json
 echo '{"name":"web","version":"1.0.0","dependencies":{"ms":"^2"}}' > apps/web/package.json
 echo '{"name":"api","version":"1.0.0"}' > apps/api/package.json
 "$bin" install >/dev/null
+
+step "a member's commands are linked for the members that depend on it"
+echo '{"name":"api","version":"1.0.0","bin":{"api-cli":"cli.js"}}' > apps/api/package.json
+printf '#!/usr/bin/env node\nconsole.log("api ok")\n' > apps/api/cli.js
+echo '{"name":"web","version":"1.0.0","dependencies":{"ms":"^2","api":"workspace:*"}}' > apps/web/package.json
+"$bin" install >/dev/null; [ "$(cd apps/web && ./node_modules/.bin/api-cli)" = "api ok" ] || fail "api-cli not linked in web"; ok
 
 step "--filter add edits only the member"
 "$bin" --filter web add picocolors@1 >/dev/null

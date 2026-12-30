@@ -6,7 +6,8 @@ bnpm reads the same files as npm and pnpm, so existing projects need no changes.
 
 | Field | Effect |
 |---|---|
-| `dependencies`, `devDependencies`, `optionalDependencies` | What to install. Specs can be npm ranges, dist-tags, `npm:` aliases, `workspace:`, `link:`, `file:` (folders or `.tgz`), `catalog:`, tarball URLs, and git (`github:o/r#ref`, `o/r`, `git+https://...`, GitLab). |
+| `dependencies`, `devDependencies`, `optionalDependencies` | What to install. Specs can be npm ranges, dist-tags, `npm:` aliases, `workspace:`, `link:`, `file:` (folders or `.tgz`), `catalog:`, tarball URLs, and git (`github:o/r#ref`, `o/r`, `git+https://...`, GitLab). `link:`, `file:` folders and workspace members are symlinked, and their `bin` commands are linked into `node_modules/.bin`. |
+| `peerDependencies` | The project's own required peers are installed too, as npm, pnpm and Bun do, unless `peerDependenciesMeta` marks them optional or they are also listed above (then that listing decides, so `--prod` skips a peer that is also a devDependency). |
 | `trustedDependencies` (Bun) / `pnpm.onlyBuiltDependencies` | Packages allowed to run install scripts. Others are skipped, with a warning naming them. |
 | `overrides` (npm) / `resolutions` (Yarn) / `pnpm.overrides` | Force versions. Supports `"pkg": "1.2.3"`, npm's nested `{"parent": {"pkg": "1.2.3"}}`, pnpm's `"parent>pkg"` and Yarn's `"**/pkg"`. |
 | `patchedDependencies` (Bun) / `pnpm.patchedDependencies` | `"name@version": "patches/x.patch"`, applied on install. |

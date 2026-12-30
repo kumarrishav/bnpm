@@ -18,6 +18,18 @@ a minor or patch release may contain breaking changes, which are listed under **
 - `bnpm install <pkg>` (and `bnpm i -D <pkg>`) printed "Already up to date" and did nothing.
   It now adds the packages, as `bnpm add` does, like npm, pnpm and Bun. `bnpm ci <pkg>` is an
   error ([#21](https://github.com/kumarrishav/bnpm/issues/21)).
+- The commands of workspace members and of `file:`/`link:` folders were not linked into
+  `node_modules/.bin`, so `bnpm exec <cmd>` and scripts could not find them. They are now
+  linked like registry packages' commands ([#25](https://github.com/kumarrishav/bnpm/issues/25)).
+- The project's own `peerDependencies` were not installed. Required peers that the project does
+  not also list as a dependency are now installed, as npm, pnpm and Bun do
+  ([#26](https://github.com/kumarrishav/bnpm/issues/26)).
+
+### Breaking
+
+- A project with its own required `peerDependencies` gets `peer` lines in `bnpm-lock.json`'s
+  `specs`, so its lockfile must be refreshed once with `bnpm install` (`bnpm ci` reports it
+  as out of date until then).
 
 ## 0.3.4 — 2026-12-29
 
