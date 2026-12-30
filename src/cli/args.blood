@@ -26,6 +26,8 @@ priv struct Opts {
     registry: str = ""
     /// run: --if-present exits 0 when the script is missing
     if_present: bool = false
+    /// bnpm import: resolve from another package manager's lockfile even if bnpm-lock.json exists
+    import_lock: bool = false
     /// -w/--workspace-root: add/remove/update edit the workspace root, not the member
     workspace_root: bool = false
     /// -r/--filter: also run in the workspace root (--include-workspace-root)

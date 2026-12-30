@@ -17,6 +17,8 @@ priv const HELP: str = """
       bnpm audit [--json]         check installed versions against the advisory database
       bnpm patch <pkg>            edit a dependency; bnpm patch-commit <dir> saves the patch
       bnpm link [<dir>|<name>]    link a local package (no argument: register this one)
+      bnpm import                 write bnpm-lock.json from package-lock.json, pnpm-lock.yaml,
+                                  bun.lock or yarn.lock (also automatic when there is none)
 
     Run code
       bnpm run <script> [args]    run a package.json script (also: bnpm <script>)

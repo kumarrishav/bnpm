@@ -172,6 +172,11 @@ priv fn extract_worker(store: str, plan: Plan, vdir: str) -> Vec<Outcome> needs 
 pub fn run(cfg: Config, wants: Vec<bnpm.meta.Dep>, wants_optional: Vec<bnpm.meta.Dep>, members: Vec<MemberWant>, move lock: Graph) -> (Graph, Stats, Vec<str>) needs { std.tasks.Tasks, std.sys.Fs, bnpm.sys.Native } fails { InstallError } {
     let e = Engine { cfg: cfg.clone(), g: Graph {}, lock }
     e.now_ms = bnpm.sys.Native.now_ms()
+    for d in cfg.imported {
+        let vs = e.prefer.remove(d.name) ?? []
+        vs.push(d.spec.clone())
+        e.prefer.insert(d.name.clone(), move vs)
+    }
     e.stats.tracing = cfg.trace
     // one metadata folder per registry in use (default and .npmrc scopes)
     bnpm.sys.best_effort_mkdirs("${cfg.store}/meta/${reg_dir(cfg, "x")}")

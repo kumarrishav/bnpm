@@ -69,6 +69,12 @@ a minor or patch release may contain breaking changes, which are listed under **
 
 ### Added
 
+- The first `bnpm install` of a project with no `bnpm-lock.json` keeps the versions recorded in
+  its `package-lock.json` / `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `bun.lock` or `yarn.lock`
+  (Yarn 1 and 2+), so switching to bnpm upgrades nothing. Versions that no longer fit
+  package.json are resolved again and named in a warning. `bnpm import` does the same on
+  purpose; `bnpm ci` without a `bnpm-lock.json` points to it
+  ([#42](https://github.com/kumarrishav/bnpm/issues/42)).
 - Warnings when bnpm resolves: a peer dependency outside the requested range or missing, and
   deprecated versions (direct dependencies with npm's message, the rest summarized)
   ([#32](https://github.com/kumarrishav/bnpm/issues/32)).
