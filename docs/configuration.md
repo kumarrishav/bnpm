@@ -38,6 +38,8 @@ save-exact=true                  # bnpm add writes 1.2.3 (or save-prefix=~ for ~
 ignore-scripts=true              # installs run no lifecycle scripts
 package-lock=false               # no bnpm-lock.json (pnpm's lockfile=false works too)
 min-release-age-exclude=@acme/*  # comma-separated, like pnpm's minimumReleaseAgeExclude
+allow-git=root                   # git dependencies: root (default: the project's own), all, none
+allow-remote=root                # tarball-URL dependencies: the same choices
 ```
 
 Flags on the command line (`-E`, `--save-prefix`, `--ignore-scripts`) win over these.
