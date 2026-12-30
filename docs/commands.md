@@ -32,6 +32,7 @@ Each bnpm command next to its pnpm, Bun and npm equivalent.
 | `--frozen-lockfile` | Fail instead of changing `bnpm-lock.json` (what `bnpm ci` does) |
 | `--prod` | Skip devDependencies |
 | `--prefer-offline` | Use cached metadata even when it is older than 5 minutes |
+| `--offline` | Never use the network: install only from the metadata cache and the store, and fail on anything missing |
 | `--ignore-scripts` | Run no lifecycle scripts at all |
 | `--no-optional` | Skip optionalDependencies |
 | `--global-store` | Symlink into the shared global virtual store (fastest warm installs; opt-in) |
@@ -39,7 +40,24 @@ Each bnpm command next to its pnpm, Bun and npm equivalent.
 | `--linker hoisted` | Flat, npm-style `node_modules` (also `node-linker=hoisted` in `.npmrc`) |
 | `--minimum-release-age <minutes>` | Never pick a version published more recently than this |
 | `-v` | Print timings and a resolution timeline |
-| `--silent` | Print nothing on success |
+| `--silent` | Print nothing on success (also `--loglevel silent`, `--reporter silent`) |
+| `--omit dev`, `--omit optional` | npm's spelling of `--prod` and `--no-optional` |
+| `--registry <url>` | Use this registry for this command (beats `.npmrc` and `BNPM_REGISTRY`) |
+| `-C <dir>`, `--dir <dir>`, `--prefix <dir>` | Run as if started in `<dir>` |
+| `--no-frozen-lockfile`, `--prefer-frozen-lockfile` | Accepted for pnpm scripts; bnpm already updates the lockfile only when `package.json` changed |
+
+Every flag that takes a value also accepts `--flag=value`.
+
+## Add flags
+
+| Flag | Meaning |
+|---|---|
+| `-D`, `--save-dev` | Add to `devDependencies` |
+| `-O`, `--save-optional` | Add to `optionalDependencies` |
+| `--save-peer` | Add to `peerDependencies` and `devDependencies` (as pnpm does) |
+| `-E`, `--save-exact` | Save the exact resolved version (`1.2.3`) |
+| `--save-prefix <p>` | Save the resolved version with this prefix, such as `~` (default `^`) |
+| `-w`, `--workspace-root` | From inside a member, edit the workspace root's `package.json` |
 
 ## Workspace selectors
 
@@ -56,3 +74,6 @@ Members that do not depend on each other run at the same time, up to 4 at once
 (`--workspace-concurrency <n>`; `1` runs them one by one), and each output line is prefixed
 with the member's name. `--parallel` starts every selected member at once and ignores
 dependency order, for `dev` and `watch` scripts. The first failure stops the run.
+
+`--include-workspace-root` also runs the command in the root, first. npm's `--workspace <name>`
+selects a member like `--filter <name>`.

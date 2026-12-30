@@ -30,6 +30,8 @@ priv fn workspace_route(o: Opts) -> Opts needs { std.sys.Fs, bnpm.sys.Native } f
     if c != "install" && c != "add" && c != "remove" && c != "update" { return o.clone() }
     let dir = try { std.sys.Fs.resolve(o.dir)? } catch { std.sys.IoError { .. } => return o.clone() }
     let (root, here) = enclosing_workspace(dir) ?? (dir.clone(), "")
+    // -w / --workspace-root: edit the root package.json even from inside a member (pnpm)
+    if o.workspace_root && !o.recursive { return Opts { dir: root, ..o.clone() } }
     if !o.recursive {
         if here.is_empty() { return o.clone() }
         if c == "install" { return Opts { dir: root, ..o.clone() } }
@@ -78,7 +80,31 @@ priv fn link_locals(root: str, locals: Vec<bnpm.meta.Dep>) needs { std.sys.Fs, b
         if bnpm.sys.Native.kind(link) != 0 {
             bnpm.sys.best_effort_remove_tree(link)
         }
-        if bnpm.sys.Native.symlink(target, link) != 0 { fail CliError { what: "cannot link ${d.name}" } }
+        // relative inside the workspace (members, folders in the repo), like the root's links
+        let ws_root = enclosing_workspace(root) ?? (root.clone(), "")
+        if bnpm.sys.Native.symlink(bnpm.link.link_target(ws_root.0, target, link), link) != 0 { fail CliError { what: "cannot link ${d.name}" } }
+        link_local_bins(root, d.name, target)?
+    }
+}
+
+/// A linked folder's binaries in `<root>/node_modules/.bin`, as npm and pnpm link them for
+/// `file:`, `link:` and workspace dependencies (both `"bin": "cli.js"` and the object form).
+priv fn link_local_bins(root: str, name: str, target: str) needs { std.sys.Fs, bnpm.sys.Native } fails { CliError } {
+    let text = read_text("$target/package.json") ?? ""
+    if text.is_empty() { return }
+    let m = try { bnpm.meta.decode_manifest(std.json.Cursor.new(text), name)? } catch { std.json.Bad { .. } => fail CliError { what: "$name: $target/package.json is not valid JSON" } }
+    if m.bins.is_empty() { return }
+    let bindir = "$root/node_modules/.bin"
+    bnpm.sys.best_effort_mkdirs(bindir)
+    for b in m.bins {
+        let rel = std.path.normalize(b.spec)
+        // a command name or path that would leave .bin or the package is skipped, as for registry packages
+        if b.name.is_empty() || b.name.contains("/") || b.name.starts_with(".") || rel.starts_with("/") || rel.starts_with("..") { continue }
+        let link = "$bindir/${b.name}"
+        // a .bin entry is a link or a file, never a folder to recurse into
+        if bnpm.sys.Native.kind(link) != 0 { bnpm.sys.best_effort_remove(link) }
+        if bnpm.sys.Native.symlink("../$name/$rel", link) != 0 { fail CliError { what: "cannot link the ${b.name} command of $name" } }
+        let _ = bnpm.sys.Native.chmod("$target/$rel", 493)
     }
 }
 
@@ -459,6 +485,8 @@ priv fn cmd_recursive(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sy
     let root = project_root(o)?
     let p = load_project(root)?
     let ms = topo_members(select_members(members(root, p), o.filters))
+    // --include-workspace-root: the root runs first, like a member with no dependencies
+    if o.include_root { ms.insert(0, Member { path: ".", project: p.clone() }) ?? () }
     if ms.is_empty() {
         std.sys.Stdio.write_out("No workspace members selected.\n") ?? ()
         return 0

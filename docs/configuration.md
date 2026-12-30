@@ -6,17 +6,21 @@ bnpm reads the same files as npm and pnpm, so existing projects need no changes.
 
 | Field | Effect |
 |---|---|
-| `dependencies`, `devDependencies`, `optionalDependencies` | What to install. Specs can be npm ranges, dist-tags, `npm:` aliases, `workspace:`, `link:`, `file:` (folders or `.tgz`), `catalog:`, tarball URLs, and git (`github:o/r#ref`, `o/r`, `git+https://...`, GitLab). |
+| `dependencies`, `devDependencies`, `optionalDependencies` | What to install. Specs can be npm ranges, dist-tags, `npm:` aliases, `workspace:`, `link:`, `file:` (folders or `.tgz`), `catalog:`, tarball URLs, and git (`github:o/r#ref`, `o/r`, `git+https://...`, GitLab). `link:`, `file:` folders and workspace members are symlinked, and their `bin` commands are linked into `node_modules/.bin`. |
+| `peerDependencies` | The project's own required peers are installed too, as npm, pnpm and Bun do, unless `peerDependenciesMeta` marks them optional or they are also listed above (then that listing decides, so `--prod` skips a peer that is also a devDependency). |
 | `trustedDependencies` (Bun) / `pnpm.onlyBuiltDependencies` | Packages allowed to run install scripts. Others are skipped, with a warning naming them. |
 | `overrides` (npm) / `resolutions` (Yarn) / `pnpm.overrides` | Force versions. Supports `"pkg": "1.2.3"`, npm's nested `{"parent": {"pkg": "1.2.3"}}`, pnpm's `"parent>pkg"` and Yarn's `"**/pkg"`. |
 | `patchedDependencies` (Bun) / `pnpm.patchedDependencies` | `"name@version": "patches/x.patch"`, applied on install. |
+| `pnpm.packageExtensions` | Dependencies a package forgot to declare: `{"react-redux@7": {"peerDependencies": {"react-dom": "*"}}}`. The key is a name or `name@range`; `dependencies`, `optionalDependencies` and `peerDependencies` can be added, and the package's own entries win. |
 | `workspaces` (array or `{ packages, catalog, catalogs }`) | Workspace members and Bun-style catalogs. |
+| `engines.node` | Checked against the `node` on `PATH` for the project and each workspace member: a warning, or an error with `engine-strict=true` in `.npmrc`. |
 | `publishConfig.registry` | Where `bnpm publish` goes. |
 
 ## pnpm-workspace.yaml
 
-`packages`, `catalog`, `catalogs`, `nodeLinker: hoisted` and `minimumReleaseAge` (in
-minutes) are read.
+`packages`, `catalog`, `catalogs`, `nodeLinker: hoisted`, `minimumReleaseAge` (in
+minutes) and `minimumReleaseAgeExclude` (names or globs such as `@acme/*` that the minimum age
+does not apply to) are read.
 
 ## .npmrc
 
@@ -28,7 +32,18 @@ registry=https://registry.example.com/
 //npm.acme.dev/:_authToken=${ACME_TOKEN}
 node-linker=hoisted
 bnpm-allow-http=npm.corp.internal
+save-exact=true                  # bnpm add writes 1.2.3 (or save-prefix=~ for ~1.2.3)
+ignore-scripts=true              # installs run no lifecycle scripts
+package-lock=false               # no bnpm-lock.json (pnpm's lockfile=false works too)
+min-release-age-exclude=@acme/*  # comma-separated, like pnpm's minimumReleaseAgeExclude
 ```
+
+Flags on the command line (`-E`, `--save-prefix`, `--ignore-scripts`) win over these.
+
+These are the keys bnpm reads, plus `global-virtual-store` and `engine-strict`. An install
+names any other key in the project's `.npmrc` (and any `pnpm-workspace.yaml` setting it does
+not read) in one warning, so you know it has no effect. `fund`, `audit`, `loglevel`,
+`progress`, `color` and `update-notifier` only change npm's own output and are not listed.
 
 Each token is sent only to URLs under its own registry prefix. `${VAR}` is expanded from
 the environment.
@@ -73,6 +88,15 @@ exist for experiments. Their defaults are the measured best.
   modified.
 - **Hoisted** (`--linker hoisted`). A flat npm-style tree with the same placement npm
   makes, for tools that need it.
+
+## Warnings
+
+When bnpm resolves versions it warns about:
+
+- a peer dependency at a version outside the range a package asks for, or a required peer that is missing;
+- deprecated versions: each direct dependency with npm's message, and the others in one summary line.
+
+A repeat install that reuses the lockfile does not resolve again, so it repeats no warnings.
 
 ## Lockfile
 

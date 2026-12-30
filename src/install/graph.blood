@@ -72,6 +72,11 @@ pub struct Config {
     pub pin_family: bool = true
     /// Catalog entries `<catalog>:<package>` -> range, for `catalog:` specs.
     pub catalog: Vec<bnpm.meta.Dep> = []
+    /// pnpm `packageExtensions` (see bnpm.lock.Project.extensions).
+    pub extensions: Vec<bnpm.meta.Dep> = []
+    /// `minimumReleaseAgeExclude` / `min-release-age-exclude`: names (or `@scope/*`) the
+    /// minimum release age does not apply to.
+    pub min_age_exclude: Vec<str> = []
     /// Minimum release age in ms (0: off). Versions younger than this are never picked;
     /// metadata then comes from full packuments, which carry publish times.
     pub min_age_ms: i64 = 0
@@ -226,6 +231,9 @@ priv struct Engine {
     guessed: Map<str, Vec<str>> = []
     errors: Vec<str> = []
     warnings: Vec<str> = []
+    /// Deprecated versions picked: direct dependencies (with npm's message) and the rest.
+    deprecated_direct: Vec<str> = []
+    deprecated_sub: Vec<str> = []
     stats: Stats = Stats {}
     now_ms: i64 = 0
 }

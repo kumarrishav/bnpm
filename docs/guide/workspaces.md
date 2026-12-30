@@ -31,7 +31,7 @@ Members depend on each other with the `workspace:` protocol:
 }
 ```
 
-Run `bnpm install` at the root to install every member.
+Run `bnpm install` at the root to install every member. A member's `bin` commands are linked into the `node_modules/.bin` of every member that depends on it, so `bnpm exec` and scripts can run them.
 
 ## Run scripts across members
 

@@ -34,9 +34,15 @@ Unlike `npm ci`, it does not delete `node_modules` first.
 | `--no-optional` | Skip `optionalDependencies` |
 | `--ignore-scripts` | Run no install scripts, including your project's own |
 | `--prefer-offline` | Use cached registry data even when it is more than 5 minutes old |
+| `--offline` | Never use the network: install only from the metadata cache and the store, and fail on anything missing |
 | `--global-store` | Use the shared [global store](/guide/layouts#global-store) |
 | `--no-global-store` | Use the isolated layout, even if `.npmrc` turns the global store on |
 | `--linker hoisted` | Use a flat, npm-style [layout](/guide/layouts#hoisted) |
 | `--minimum-release-age <minutes>` | Skip versions published more recently than this |
 | `-v`, `--verbose` | Print timings |
 | `-s`, `--silent` | Print nothing on success |
+| `--omit dev`, `--omit optional` | npm's spelling of `--prod` and `--no-optional` |
+| `--registry <url>` | Use this registry for this install |
+
+`bnpm add` takes `-D`, `-O`, `--save-peer`, `-E`/`--save-exact`, `--save-prefix <p>` and `-w`.
+See [commands](/commands#add-flags).
