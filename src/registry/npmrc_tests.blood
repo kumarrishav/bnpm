@@ -53,3 +53,34 @@ test "unsupported .npmrc keys are named once; supported and cosmetic ones are no
     assert unsupported_keys(t) == ["//r.example/:always-auth"]
     assert unsupported_keys("save-prefix=~\nmin-release-age-exclude[]=a\nshamefully-hoist=true\n") == ["shamefully-hoist"]
 }
+
+test "network settings: proxy, noproxy, cafile, ca, per-host strict-ssl" {
+    provide { std.sys.Host } {
+        let rc = NpmRc {}
+        apply(mut rc, "proxy=http://proxy.corp:3128\nhttps-proxy=http://proxy.corp:3129\nnoproxy=localhost,.corp\ncafile=/etc/corp-ca.pem\nca[]=-----BEGIN CERTIFICATE-----\\nAAA\\n-----END CERTIFICATE-----\n//npm.internal:8443/:strict-ssl=false\n")
+        assert rc.proxy == "http://proxy.corp:3128" && rc.https_proxy == "http://proxy.corp:3129" && rc.noproxy == "localhost,.corp"
+        assert rc.cafile == "/etc/corp-ca.pem" && rc.ca.len() == 1 && rc.ca[0].contains("\nAAA\n")
+        assert rc.insecure_hosts == ["npm.internal"] && rc.errors.is_empty()
+        assert unsupported_keys("proxy=x\ncafile=y\n//h/:strict-ssl=false\n//h/:_auth=eA==\n").is_empty()
+    }
+}
+
+test "a global strict-ssl=false and tokens without a registry are refused" {
+    provide { std.sys.Host } {
+        let rc = NpmRc {}
+        apply(mut rc, "strict-ssl=false\n_authToken=abc\n")
+        assert rc.errors.len() == 2 && rc.errors[0].contains("//registry.internal/:strict-ssl=false") && rc.errors[1].contains("_authToken")
+        assert rc.tokens.is_empty()
+    }
+}
+
+test "basic auth: _auth, and username with a base64 _password" {
+    provide { std.sys.Host } {
+        let rc = NpmRc {}
+        // "c2VjcmV0" is base64 for "secret"; "dTpw" for "u:p"
+        apply(mut rc, "//a.example/:_auth=dTpw\n//b.example/:username=bob\n//b.example/:_password=c2VjcmV0\n")
+        assert token_for(rc, "https://a.example/pkg") == "Basic dTpw"
+        assert token_for(rc, "https://b.example/pkg") == "Basic Ym9iOnNlY3JldA=="
+        assert rc.errors.is_empty()
+    }
+}
