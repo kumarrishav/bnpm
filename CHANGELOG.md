@@ -15,6 +15,9 @@ a minor or patch release may contain breaking changes, which are listed under **
   `prepare`, `postpack`, and for publish also `prepublishOnly`, `publish` and `postpublish`
   (`--ignore-scripts` skips them). A missing token is reported before any script runs
   ([#23](https://github.com/kumarrishav/bnpm/issues/23)).
+- `bnpm install <pkg>` (and `bnpm i -D <pkg>`) printed "Already up to date" and did nothing.
+  It now adds the packages, as `bnpm add` does, like npm, pnpm and Bun. `bnpm ci <pkg>` is an
+  error ([#21](https://github.com/kumarrishav/bnpm/issues/21)).
 
 ## 0.3.4 — 2026-12-29
 

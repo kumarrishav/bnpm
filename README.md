@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/public/logo.png" alt="bnpm logo: a red blood drop holding a white package cube, circled by an orbit" width="260">
+</p>
+
 # bnpm
 
 **A fast, secure Node.js package manager, written in [Blood](https://github.com/anomalyco/blood).**
