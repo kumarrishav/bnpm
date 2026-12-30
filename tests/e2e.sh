@@ -96,6 +96,18 @@ echo '{"name":"bundle","version":"1.0.0","dependencies":{"debug":"4.3.4"},"bundl
 tar -tzf bundle-1.0.0.tgz > "$work/bundle.list"
 has "$work/bundle.list" 'package/node_modules/debug/package.json'; has "$work/bundle.list" 'package/node_modules/ms/package.json'; ok
 
+step "build approvals: skipped, approve-builds, deny, pnpm-workspace.yaml"
+mkdir -p "$work/builds"; cd "$work/builds"; echo '{"name":"builds","version":"1.0.0","dependencies":{"es5-ext":"0.10.64"}}' > package.json
+built() { find -L node_modules -maxdepth 6 -name .bnpm-built 2>/dev/null | grep -c . || true; }
+"$bin" install > "$work/builds.out" 2>&1; has "$work/builds.out" 'approve-builds es5-ext'; [ "$(built)" = 0 ] || fail "an unapproved package was built"
+"$bin" approve-builds --all >/dev/null 2>&1; has package.json '"allowScripts":{"es5-ext":true}'; [ "$(built)" != 0 ] || fail "approve-builds did not build es5-ext"
+rm -rf node_modules; "$bin" approve-builds '!es5-ext' >/dev/null; "$bin" install > "$work/builds.out" 2>&1
+lacks "$work/builds.out" 'Ignored build'; [ "$(built)" = 0 ] || fail "a denied package was built"
+rm -rf node_modules package.json bnpm-lock.json; echo '{"name":"builds","version":"1.0.0","dependencies":{"es5-ext":"0.10.64"}}' > package.json
+printf 'packages:\n  - "."\n' > pnpm-workspace.yaml; "$bin" install >/dev/null 2>&1
+printf 'packages:\n  - "."\nallowBuilds:\n  es5-ext: true\n' > pnpm-workspace.yaml; "$bin" install >/dev/null 2>&1
+[ "$(built)" != 0 ] || fail "a hand-edited allowBuilds was not noticed"; ok
+
 step "add flags: -E, --save-prefix=, -O, --save-peer; run --if-present; -C"
 mkdir -p "$work/flags"; cd "$work/flags"; echo '{"name":"flags","version":"1.0.0","scripts":{"hi":"echo hi"}}' > package.json
 "$bin" add -E ms >/dev/null; has package.json '"ms":"2.1.3"'

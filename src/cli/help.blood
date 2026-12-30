@@ -17,6 +17,8 @@ priv const HELP: str = """
       bnpm audit [--json]         check installed versions against the advisory database
       bnpm patch <pkg>            edit a dependency; bnpm patch-commit <dir> saves the patch
       bnpm link [<dir>|<name>]    link a local package (no argument: register this one)
+      bnpm approve-builds <pkg>.. allow dependencies' install scripts (!pkg denies; --all for
+                                  every build the last install skipped)
 
     Run code
       bnpm run <script> [args]    run a package.json script (also: bnpm <script>)
