@@ -120,6 +120,15 @@ rm -rf node_modules bnpm-lock.json package-lock.json; printf "lockfileVersion: '
 echo '{"name":"imp","version":"1.0.0","dependencies":{"ms":"^3.0.0-canary"}}' > package.json; rm -f bnpm-lock.json
 "$bin" install > "$work/imp.out" 2>&1 || true; has "$work/imp.out" 'did not fit the ranges'; ok
 
+step "packageManager and devEngines pins"
+mkdir -p "$work/pins"; cd "$work/pins"
+echo '{"name":"pins","packageManager":"pnpm@10.0.0","dependencies":{"ms":"2.1.3"}}' > package.json
+"$bin" install > "$work/pins.out" 2>&1 || fail "another packageManager should only warn"; has "$work/pins.out" 'pins pnpm@10.0.0'
+echo '{"name":"pins","packageManager":"bnpm@0.0.1","dependencies":{"ms":"2.1.3"}}' > package.json
+if "$bin" install >/dev/null 2>&1; then fail "an incompatible bnpm pin should stop the install"; fi
+echo '{"name":"pins","devEngines":{"packageManager":{"name":"bnpm","version":">=999","onFail":"error"}},"dependencies":{"ms":"2.1.3"}}' > package.json
+if "$bin" install >/dev/null 2>&1; then fail "devEngines onFail error should stop the install"; fi; ok
+
 step "add flags: -E, --save-prefix=, -O, --save-peer; run --if-present; -C"
 mkdir -p "$work/flags"; cd "$work/flags"; echo '{"name":"flags","version":"1.0.0","scripts":{"hi":"echo hi"}}' > package.json
 "$bin" add -E ms >/dev/null; has package.json '"ms":"2.1.3"'

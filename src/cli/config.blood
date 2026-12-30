@@ -406,6 +406,101 @@ priv fn check_engines(root: str, members: Vec<str>) needs { std.sys.Fs, std.sys.
     }
 }
 
+/// One `devEngines` entry (npm 11+): `{ "name": "node", "version": ">=20", "onFail": "warn" }`.
+priv struct DevEngine {
+    name: str
+    version: str = ""
+    on_fail: str = ""
+}
+
+/// `devEngines.<field>`, an object or a list of objects.
+priv fn dev_engines(c: std.json.Cursor, field: str) -> Vec<DevEngine> fails { std.json.Bad } {
+    let out: Vec<DevEngine> = []
+    let .Some(de) = c.opt_field("devEngines")? else { return out }
+    if de.kind()? != .Object { return out }
+    let .Some(v) = de.opt_field(field)? else { return out }
+    if v.kind()? == .Array {
+        let it = v
+        while it.next_elem()? is .Some(x) { dev_engine(x, mut out)? }
+    } else {
+        dev_engine(v, mut out)?
+    }
+    out
+}
+
+priv fn dev_engine(x: std.json.Cursor, mut out: Vec<DevEngine>) fails { std.json.Bad } {
+    if x.kind()? != .Object { return }
+    out.push(DevEngine { name: x.str_or("name", "")?, version: x.str_or("version", "")?, on_fail: x.str_or("onFail", "")? })
+}
+
+/// Reports one failed check: `onFail` "ignore" skips it, "error" fails, "warn" warns; without
+/// one, it warns, and fails with engine-strict (as for engines).
+priv fn engine_failure(msg: str, on_fail: str, strict: bool) needs { std.sys.Stdio } fails { CliError } {
+    if on_fail == "ignore" { return }
+    if on_fail == "error" || (on_fail.is_empty() && strict) { fail CliError { what: msg.clone() } }
+    std.sys.Stdio.eprintln("warn: $msg")
+}
+
+priv fn satisfies(range: str, version: str) -> bool {
+    if range.is_empty() || version.is_empty() { return true }
+    try { bnpm.semver.Range.parse(range)?.test(bnpm.semver.Version.parse(version)?) } catch { bnpm.semver.BadSemver { .. } => true }
+}
+
+/// The project's package manager pins (#47): `packageManager` and `devEngines.packageManager`,
+/// and its runtime pin `devEngines.runtime`. Another package manager named there is a warning;
+/// a bnpm version outside the pin is an error for `packageManager` (`^version`: before 1.0 a
+/// different minor) and follows `onFail` / engine-strict for devEngines.
+priv fn check_package_manager(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, bnpm.sys.Native } fails { CliError } {
+    let text = read_text("$root/package.json") ?? return
+    let (pm, pms, runtimes) = try {
+        let c = std.json.Cursor.new(std.bytes.of_str(text))
+        (c.str_or("packageManager", "")?, dev_engines(c, "packageManager")?, dev_engines(c, "runtime")?)
+    } catch {
+        std.json.Bad { .. } => return
+    }
+    if !pm.is_empty() {
+        let at = if pm.len() > 1 { (pm[1..].find("@") ?? pm.len()) + 1 } else { pm.len() }
+        let name = if at < pm.len() { pm[0..at].clone() } else { pm.clone() }
+        let ver0 = if at < pm.len() { pm[at + 1..].clone() } else { "" }
+        let ver = ver0[0..(ver0.find("+") ?? ver0.len())].clone()
+        if name != "bnpm" {
+            std.sys.Stdio.eprintln("warn: package.json pins $pm (\"packageManager\"); installing with bnpm $VERSION anyway")
+        } else if !ver.is_empty() && !satisfies("^$ver", VERSION) {
+            fail CliError { what: "this project pins bnpm@$ver (\"packageManager\"), but this is bnpm $VERSION: install bnpm $ver" }
+        }
+    }
+    let strict = engine_strict(root)
+    if !pms.is_empty() {
+        let mine = false
+        for e in pms {
+            if e.name != "bnpm" { continue }
+            mine = true
+            if !satisfies(e.version, VERSION) { engine_failure("package.json wants bnpm ${e.version} (devEngines.packageManager), but this is bnpm $VERSION", e.on_fail, strict)? }
+        }
+        if !mine {
+            let names: Vec<str> = []
+            for e in pms { names.push(if e.version.is_empty() { e.name.clone() } else { "${e.name} ${e.version}" }) }
+            if pms[0].on_fail != "ignore" { std.sys.Stdio.eprintln("warn: package.json names ${std.text.join(names, " or ")} (devEngines.packageManager); installing with bnpm anyway") }
+        }
+    }
+    let have = ""
+    for e in runtimes {
+        if e.name != "node" || e.version.is_empty() { continue }
+        if have.is_empty() { have = node_version() }
+        if have.is_empty() { return }
+        if !satisfies(e.version, have) { engine_failure("package.json needs node ${e.version} (devEngines.runtime), but node $have is on PATH", e.on_fail, strict)? }
+    }
+}
+
+test "devEngines entries: an object or a list" {
+    let one = "{\"devEngines\":{\"packageManager\":{\"name\":\"pnpm\",\"version\":\"^10\",\"onFail\":\"error\"}}}"
+    let a = dev_engines(std.json.Cursor.new(std.bytes.of_str(one)), "packageManager")?
+    assert a.len() == 1 && a[0].name == "pnpm" && a[0].on_fail == "error"
+    let two = "{\"devEngines\":{\"runtime\":[{\"name\":\"node\",\"version\":\">=20\"},{\"name\":\"bun\"}]}}"
+    assert dev_engines(std.json.Cursor.new(std.bytes.of_str(two)), "runtime")?.len() == 2
+    assert satisfies("^0.3.0", "0.3.4") && !satisfies("^0.3.0", "0.4.0") && satisfies("", "1.0.0")
+}
+
 test "engines_node reads engines.node" {
     assert engines_node("{\"name\":\"x\",\"engines\":{\"node\":\">=99\"}}")? == ">=99"
     assert engines_node("{\"name\":\"x\"}")? == ""
