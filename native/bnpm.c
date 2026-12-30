@@ -1110,7 +1110,10 @@ static int clone_paths(const char *s, const char *d) {
 #else
     struct stat st;
     if (lstat(d, &st) == 0) return EEXIST;
+    // clone, clone-or-copy and copy (#49) never hard-link: each file goes through import_one
+    if (import_mode == 1 || import_mode == 2 || import_mode == 4) return copy_tree(s, d);
     probe_reflink(s);
+    if (import_mode == 3) __atomic_store_n(&no_reflink, 1, __ATOMIC_RELAXED);
     if (__atomic_load_n(&no_reflink, __ATOMIC_RELAXED)) {
         int lr = link_from_list(s, d);
         if (lr == 0) return 0;
