@@ -11,7 +11,7 @@ maintainer-approved bump.
 ## Setup
 
 1. Install [Blood](https://github.com/anomalyco/blood) at the version CI uses (see
-   `.github/workflows/ci.yml`, currently 0.0.26) and put `~/.blood/bin` on your `PATH`.
+   `.github/workflows/ci.yml`, currently 0.0.27) and put `~/.blood/bin` on your `PATH`.
 2. On Linux, also install `clang`, `lld`, `libcurl4-openssl-dev`, `libssl-dev` and
    `zlib1g-dev`. macOS needs only the Xcode command-line tools.
 3. Fetch Blood dependencies and build:
