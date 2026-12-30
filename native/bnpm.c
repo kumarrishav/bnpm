@@ -33,6 +33,7 @@
 #include <dirent.h>
 #include <linux/fs.h>
 #include <sys/statfs.h>
+#include <ftw.h>
 #include <openssl/sha.h>
 #include <sys/ioctl.h>
 #endif
@@ -867,6 +868,15 @@ static int copy_bytes(int in, int out) {
     return 0;
 }
 
+static int rm_entry(const char *p, const struct stat *sb, int flag, struct FTW *f) {
+    (void)sb; (void)flag; (void)f;
+    remove(p);
+    return 0;
+}
+
+// Removes a half-made copy, so a failed import never looks like an installed package.
+static void remove_tree(const char *p) { nftw(p, rm_entry, 16, FTW_DEPTH | FTW_PHYS); }
+
 // The non-auto methods: exactly what was asked for.
 static int import_one(const char *s, const char *d, mode_t mode) {
     if (import_mode == 3) return link(s, d) == 0 ? 0 : errno;
@@ -1111,7 +1121,16 @@ static int clone_paths(const char *s, const char *d) {
     struct stat st;
     if (lstat(d, &st) == 0) return EEXIST;
     // clone, clone-or-copy and copy (#49) never hard-link: each file goes through import_one
-    if (import_mode == 1 || import_mode == 2 || import_mode == 4) return copy_tree(s, d);
+    if (import_mode == 1 || import_mode == 2 || import_mode == 4) {
+        if (import_mode == 1) {
+            // clone on a file system known not to clone (ext4, tmpfs): fail before copying
+            probe_reflink(s);
+            if (__atomic_load_n(&no_reflink, __ATOMIC_RELAXED)) return EOPNOTSUPP;
+        }
+        int rc = copy_tree(s, d);
+        if (rc != 0) remove_tree(d);
+        return rc;
+    }
     probe_reflink(s);
     if (import_mode == 3) __atomic_store_n(&no_reflink, 1, __ATOMIC_RELAXED);
     if (__atomic_load_n(&no_reflink, __ATOMIC_RELAXED)) {
