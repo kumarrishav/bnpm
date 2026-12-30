@@ -30,7 +30,8 @@ test "remote specs normalize to archive URLs; registry specs do not" {
     assert remote_url("^1.2.3") == ""
     assert remote_url("npm:react@18") == ""
     assert remote_url("workspace:*") == ""
-    assert remote_url("file:../lib") == ""
+    // a file: folder is packed and installed with its dependencies (#46)
+    assert remote_url("file:../lib") == "file:../lib"
     assert remote_url("github:owner/repo#semver:^1") == ""
 }
 

@@ -7,6 +7,11 @@ a minor or patch release may contain breaking changes, which are listed under **
 
 ### Fixed
 
+- A `file:` folder dependency's own dependencies were not installed, so its code could not
+  `require` them. The folder is now packed (as `bnpm pack` would) and installed like a
+  registry package with its dependencies, as pnpm does; it is packed again on every install,
+  and the lockfile records it by its path relative to the project
+  ([#46](https://github.com/kumarrishav/bnpm/issues/46)).
 - `bnpm pack` and `bnpm publish` copied `workspace:` and `catalog:` specs into the published
   package.json, so nobody could install the package. They are now resolved as pnpm does
   (`workspace:^` → `^1.2.3`, `catalog:` → the catalog's range), and a spec that cannot be
@@ -27,6 +32,9 @@ a minor or patch release may contain breaking changes, which are listed under **
 
 ### Breaking
 
+- `file:` folder dependencies are copied into `node_modules` (packed, honouring the folder's
+  `files` and `.npmignore`) instead of symlinked, so edits need another `bnpm install`. Use
+  `link:` to keep a live symlink ([#46](https://github.com/kumarrishav/bnpm/issues/46)).
 - A `bnpm-lock.json` with peer variants (above) cannot be read by bnpm 0.3.4 and earlier, which
   reject the `name@version(peer@version)` keys; it stays `"lockfileVersion": 1`. bnpm now refuses
   a lockfile version newer than it knows, with a clear message, for future format changes.

@@ -61,6 +61,17 @@ priv fn is_local(spec: str) -> bool {
     (spec.starts_with("link:") || spec.starts_with("file:")) && !spec.ends_with(".tgz") && !spec.ends_with(".tar.gz")
 }
 
+/// A `file:` folder dependency (not a tarball, not `link:`) of the project in `dir`, as the spec
+/// the resolver packs and installs with its own dependencies (#46): `file:<path from the
+/// workspace root>`, so the lockfile stays the same on every machine. .None for anything else.
+priv fn injected_spec(root: str, dir: str, spec: str) -> Option<str> needs { bnpm.sys.Native } {
+    if !spec.starts_with("file:") || !is_local(spec) { return .None }
+    let target = local_target(dir, spec)
+    if bnpm.sys.Native.kind(target) != 1 { return .None }
+    let rel = std.path.relative(root, target)
+    .Some(if rel.starts_with(".") || rel.starts_with("/") { "file:$rel" } else { "file:./$rel" })
+}
+
 priv fn local_target(root: str, spec: str) -> str {
     let colon = spec.find(":") ?? 0
     let p = spec[colon + 1..].clone()

@@ -134,6 +134,18 @@ mkdir -p "$work/nogit"; cd "$work/nogit"; echo '{"name":"nogit","dependencies":{
 printf 'allow-git=none\n' > .npmrc
 if "$bin" install > "$work/nogit.out" 2>&1; then fail "allow-git=none should refuse a git dependency"; fi; has "$work/nogit.out" 'allow-git=none'; ok
 
+step "file: folders are installed with their own dependencies; link: stays a symlink"
+mkdir -p "$work/inj/lib" "$work/inj/app" "$work/inj/ln"; cd "$work/inj"
+echo '{"name":"lib","version":"1.0.0","main":"index.js","dependencies":{"ms":"2.1.3"}}' > lib/package.json
+echo "module.exports = () => require('ms')(1000) + ' v1'" > lib/index.js
+echo '{"name":"ln","version":"1.0.0"}' > ln/package.json; echo "module.exports = 'ln'" > ln/index.js
+echo '{"name":"app","version":"1.0.0","dependencies":{"lib":"file:../lib","ln":"link:../ln"}}' > app/package.json
+cd app; "$bin" install >/dev/null
+[ "$(node -p "require('lib')()")" = "1s v1" ] || fail "file: folder cannot load its own dependency"
+[ -L node_modules/ln ] || fail "link: should stay a symlink"; has bnpm-lock.json '"source": "file:../lib"'
+echo "module.exports = () => require('ms')(1000) + ' v2'" > ../lib/index.js; "$bin" install >/dev/null
+[ "$(node -p "require('lib')()")" = "1s v2" ] || fail "an edited file: folder was not packed again"; ok
+
 step "add flags: -E, --save-prefix=, -O, --save-peer; run --if-present; -C"
 mkdir -p "$work/flags"; cd "$work/flags"; echo '{"name":"flags","version":"1.0.0","scripts":{"hi":"echo hi"}}' > package.json
 "$bin" add -E ms >/dev/null; has package.json '"ms":"2.1.3"'
