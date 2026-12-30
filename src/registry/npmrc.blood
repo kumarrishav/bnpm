@@ -14,6 +14,17 @@ pub struct NpmRc {
     /// This machine (localhost, 127.0.0.1, [::1]) is always allowed, and tokens never go over
     /// plain http to any other host.
     pub allow_http: Vec<str> = []
+    /// Set by --registry: `registry` then wins over BNPM_REGISTRY too.
+    pub forced: bool = false
+    /// npm's `save-exact` and `save-prefix` (defaults for `bnpm add`)
+    pub save_exact: bool = false
+    pub save_prefix: str = ""
+    /// `ignore-scripts=true`: installs run no lifecycle scripts
+    pub ignore_scripts: bool = false
+    /// `lockfile=false` (pnpm) or `package-lock=false` (npm): no bnpm-lock.json
+    pub lockfile: bool = true
+    /// npm's `min-release-age-exclude` (comma-separated, or repeated with `[]`)
+    pub min_age_exclude: Vec<str> = []
 }
 
 /// Expands `${NAME}` references from the environment, as npm does.
@@ -54,6 +65,19 @@ pub fn apply(mut rc: NpmRc, text: str) needs { std.sys.Env } {
         let val = expand(unquote(line[eq + 1..].clone()))
         if key == "node-linker" {
             rc.linker = val.clone()
+        } else if key == "save-exact" {
+            rc.save_exact = val == "true"
+        } else if key == "save-prefix" {
+            rc.save_prefix = val.clone()
+        } else if key == "ignore-scripts" {
+            rc.ignore_scripts = val == "true"
+        } else if key == "lockfile" || key == "package-lock" {
+            rc.lockfile = val != "false"
+        } else if key == "min-release-age-exclude" || key == "min-release-age-exclude[]" {
+            for n in val.split(",") {
+                let t = n.trim()
+                if !t.is_empty() && !rc.min_age_exclude.contains(t) { rc.min_age_exclude.push(t.clone()) }
+            }
         } else if key == "bnpm-allow-http" {
             rc.allow_http = []
             for h in val.split(",") {
@@ -103,4 +127,24 @@ pub fn token_for(rc: NpmRc, url: str) -> str {
         }
     }
     token
+}
+
+
+/// Keys in one .npmrc file that bnpm does not act on, in file order. Settings that only change
+/// npm's own output (fund, update-notifier, progress, loglevel, color, audit) are not listed.
+pub fn unsupported_keys(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for raw in text.split("\n") {
+        let line = raw.trim()
+        if line.is_empty() || line.starts_with("#") || line.starts_with(";") { continue }
+        let eq = line.find("=") ?? continue
+        let key = line[0..eq].trim().clone()
+        let known = key == "registry" || key == "node-linker" || key == "bnpm-allow-http" || key == "global-virtual-store" || key == "engine-strict" ||
+            key == "save-exact" || key == "save-prefix" || key == "ignore-scripts" || key == "lockfile" || key == "package-lock" ||
+            key == "min-release-age-exclude" || key == "min-release-age-exclude[]" ||
+            (key.starts_with("@") && key.ends_with(":registry")) || (key.starts_with("//") && key.ends_with(":_authToken"))
+        let cosmetic = key == "fund" || key == "update-notifier" || key == "progress" || key == "loglevel" || key == "color" || key == "audit"
+        if !known && !cosmetic && !out.contains(key) { out.push(key.clone()) }
+    }
+    out
 }

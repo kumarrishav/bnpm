@@ -13,6 +13,10 @@ files: 1, unpacked 255 B, packed 245 B
 
 `.npmrc` is never included.
 
+Dependencies listed in `bundleDependencies` (or `bundledDependencies`, or every dependency
+with `true`) are packed under `node_modules/`, together with what they depend on, as npm
+packs them. Install first so they are on disk.
+
 ## bnpm publish
 
 Publishes the package to the registry.
