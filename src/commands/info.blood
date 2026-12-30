@@ -77,34 +77,78 @@ priv fn cmd_outdated(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Std
     for t in rc.tokens { add_auth(t.name, t.spec) }
     let tok = std.sys.Env.var("NPM_TOKEN") ?? ""
     if !tok.is_empty() { add_auth("$registry/", tok) }
-    let _ = bnpm.sys.Native.net_start(16, "")
     let deps: Vec<(bnpm.meta.Dep, bool)> = []
     for d in p.deps { if !is_local(d.spec) && !d.spec.starts_with("npm:") { deps.push((d.clone(), false)) } }
     for d in p.dev_deps { if !is_local(d.spec) && !d.spec.starts_with("npm:") { deps.push((d.clone(), true)) } }
-    // only requests the engine accepted will answer (it refuses non-https registries)
-    let sent: u64 = 0
+    // A full packument install cached less than 5 minutes ago (the registry's own max-age, and
+    // what install itself would trust) answers without the network; --prefer-offline takes any.
+    let packs: Map<u64, bnpm.meta.Packument> = []
+    let cfg = bnpm.install.Config { root: root.clone(), registry: registry.clone(), store: store_root(), npmrc: rc.clone() }
+    let now = bnpm.sys.Native.now_ms()
+    // older cached packuments are revalidated with their ETag: a 304 reuses them
+    let stale: Map<u64, bnpm.meta.Packument> = []
     for i in 0..deps.len() {
-        let reg0 = bnpm.npmrc.registry_for(rc, "$registry/", deps[i].0.name)
-        let reg = if reg0.ends_with("/") { reg0[0..reg0.len() - 1].clone() } else { reg0 }
-        if bnpm.sys.Native.net_submit(i + 1, "$reg/${bnpm.install.escape_name(deps[i].0.name)}", 0) == 0 { sent += 1 } else {
-            std.sys.Stdio.eprintln("cannot request ${deps[i].0.name} from $reg: plain http is allowed only to this machine or hosts in bnpm-allow-http")
+        if bnpm.install.cached_full(cfg, deps[i].0.name) is .Some(c) {
+            let (ts, pk) = c
+            if o.prefer_offline || now - ts <= 300_000 { packs.insert(i + 1, pk) } else if !pk.etag.is_empty() { stale.insert(i, pk) }
         }
     }
-    let packs: Map<u64, bnpm.meta.Packument> = []
+    if packs.len() < deps.len() { let _ = bnpm.sys.Native.net_start(16, "") }
+    // Every dependency asks for the registry's few-KB /latest document. An exact pin is its own
+    // "wanted" version, and for a range that `latest` satisfies, `latest` is "wanted" too, so
+    // neither needs the packument, which can be megabytes (next, typescript, @types/node). A
+    // range also asks for the packument at once (revalidated with its ETag when the cache has
+    // an older copy), used only when `latest` falls outside it. Racing exact pins' packuments
+    // too was faster with a warm cache but slower with an empty one (it downloads megabytes).
+    // Only requests the engine accepted will answer (it refuses non-https registries).
+    let sent: u64 = 0
+    let req: Map<u64, (u64, bool)> = []   // request id -> (dependency index, is /latest)
+    let next_id: u64 = 1
+    for i in 0..deps.len() {
+        if packs.contains(i + 1) { continue }
+        let reg0 = bnpm.npmrc.registry_for(rc, "$registry/", deps[i].0.name)
+        let reg = if reg0.ends_with("/") { reg0[0..reg0.len() - 1].clone() } else { reg0 }
+        let base = "$reg/${bnpm.install.escape_name(deps[i].0.name)}"
+        let urls: Vec<(str, bool)> = [("$base/latest", true)]
+        if !bnpm.install.is_exact_version(deps[i].0.spec) { urls.push((base.clone(), false)) }
+        for u in urls {
+            let etag = if !u.1 && stale.get_view(i) is .Some(sp) { sp.etag.clone() } else { "" }
+            let rc_sub = if etag.is_empty() { bnpm.sys.Native.net_submit(next_id, u.0, if u.1 { 2 } else { 0 }) } else { bnpm.sys.Native.net_submit_job(next_id, u.0, 0, etag) }
+            if rc_sub == 0 {
+                req.insert(next_id, (i, u.1))
+                sent += 1
+            } else {
+                std.sys.Stdio.eprintln("cannot request ${deps[i].0.name} from $reg: plain http is allowed only to this machine or hosts in bnpm-allow-http")
+            }
+            next_id += 1
+        }
+    }
     let got: u64 = 0
     let out_ids: Vec<u64> = [0, 0, 0]
-    while got < sent {
+    while got < sent && packs.len() < deps.len() {
         let w = bnpm.sys.Native.net_wait(1000, mut out_ids)
         if w == 2 { break }
         if w != 1 { continue }
         got += 1
         let body: Vec<u8> = Vec.filled(out_ids[2], 0u8)
         let _ = bnpm.sys.Native.net_take(out_ids[0], mut body)
-        if out_ids[1] == 200 {
-            if (try { Option.Some(bnpm.meta.parse_packument(body)?) } catch { bnpm.meta.BadMeta { .. } => Option<bnpm.meta.Packument>.None }) is .Some(pk) {
-                packs.insert(out_ids[0], pk)
-            }
+        let .Some(rq) = req.lookup(out_ids[0]) else { continue }
+        let (i, lite) = rq
+        if packs.contains(i + 1) { continue }
+        if out_ids[1] == 304 && !lite {
+            if stale.remove(i) is .Some(sp) { packs.insert(i + 1, sp) }
+            continue
         }
+        if out_ids[1] != 200 { continue }
+        let name = deps[i].0.name.clone()
+        let spec = deps[i].0.spec.clone()
+        let parsed = try { Option.Some(if lite { bnpm.meta.lite_packument(body, name)? } else { bnpm.meta.parse_packument(body)? }) } catch { bnpm.meta.BadMeta { .. } => Option<bnpm.meta.Packument>.None }
+        let .Some(pk) = parsed else { continue }
+        if lite && !bnpm.install.is_exact_version(spec) {
+            let fits = try { bnpm.semver.Range.parse(spec)?.test(pk.versions[0].v) } catch { bnpm.semver.BadSemver { .. } => false }
+            if !fits { continue } // the packument decides "wanted"
+        }
+        packs.insert(i + 1, pk)
     }
     let rows = ""
     let any = false
@@ -117,7 +161,7 @@ priv fn cmd_outdated(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Std
                 if g.find(r.spec) is .Some(j) { current = g.nodes[j].version.clone() }
             }
         }
-        let wanted = if pk.pick(d.spec) is .Some(k) { pk.versions[k].text.clone() } else { "-" }
+        let wanted = if pk.lite { if bnpm.install.is_exact_version(d.spec) { d.spec.trim().clone() } else { pk.versions[0].text.clone() } } else if pk.pick(d.spec) is .Some(k) { pk.versions[k].text.clone() } else { "-" }
         let latest = "-"
         for t in pk.tags { if t.name == "latest" { latest = t.spec.clone() } }
         if current != latest {
