@@ -54,7 +54,7 @@ priv fn cmd_audit(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio,
     body.push("}")
     let arc = load_npmrc(root, o.registry)
     let reg = effective_registry(arc)
-    apply_http_policy(arc)
+    apply_http_policy(arc)?
     check_registry("$reg/", "registry")?
     let status = bnpm.sys.Native.http_post("$reg/-/npm/v1/security/advisories/bulk", body)
     if status != 200 { fail CliError { what: "audit request failed: ${bnpm.install.status_text(status)}" } }

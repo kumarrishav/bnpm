@@ -273,11 +273,32 @@ pub fn add_auth(prefix: str, token: str) needs { std.sys.Stdio, bnpm.sys.Native 
 
 /// Applies the plain-http policy before any request: https always; http only to this machine
 /// and to the hosts in .npmrc `bnpm-allow-http` or `BNPM_ALLOW_HTTP` (comma-separated).
-pub fn apply_http_policy(rc: bnpm.npmrc.NpmRc) needs { std.sys.Env, bnpm.sys.Native } {
+pub fn apply_http_policy(rc: bnpm.npmrc.NpmRc) needs { std.sys.Fs, std.sys.Env, bnpm.sys.Native } fails { CliError } {
+    if !rc.errors.is_empty() { fail CliError { what: std.text.join(rc.errors, "\n  ") } }
     let hosts = std.text.join(rc.allow_http, ",")
     let env = std.sys.Env.var("BNPM_ALLOW_HTTP") ?? ""
     if !env.is_empty() { hosts = if hosts.is_empty() { env } else { "$hosts,$env" } }
     let _ = bnpm.sys.Native.net_allow_http(hosts)
+    // .npmrc network settings (#45)
+    let _ = bnpm.sys.Native.net_config(0, std.bytes.of_str(rc.proxy))
+    let _ = bnpm.sys.Native.net_config(1, std.bytes.of_str(rc.https_proxy))
+    let _ = bnpm.sys.Native.net_config(2, std.bytes.of_str(rc.noproxy))
+    let _ = bnpm.sys.Native.net_config(4, std.bytes.of_str(std.text.join(rc.insecure_hosts, ",")))
+    let cafile = if !rc.ca.is_empty() {
+        // inline certificates: one bundle file in the store (it replaces the system's CAs)
+        let pem = std.text.join(rc.ca, "\n")
+        let dir = "${store_root()}/tmp"
+        bnpm.sys.best_effort_mkdirs(dir)
+        let h: u64 = 1469598103934665603
+        for b in std.bytes.of_str(pem) { h = (h ^ b.to_u64()).wrapping_mul(1099511628211) }
+        let path = "$dir/npmrc-ca-$h.pem"
+        let ok = try { std.sys.Fs.write_atomic(path, "$pem\n")?; true } catch { std.sys.IoError { .. } => false }
+        if !ok { fail CliError { what: "cannot write the .npmrc ca certificates to $path" } }
+        path
+    } else { rc.cafile.clone() }
+    if !cafile.is_empty() && bnpm.sys.Native.kind(cafile) != 2 { fail CliError { what: "cafile $cafile (.npmrc) does not exist" } }
+    if bnpm.sys.Native.net_config(3, std.bytes.of_str(cafile)) != 0 { fail CliError { what: "invalid cafile path in .npmrc" } }
+    if bnpm.sys.Native.net_config(0, std.bytes.of_str(rc.proxy)) != 0 || bnpm.sys.Native.net_config(1, std.bytes.of_str(rc.https_proxy)) != 0 { fail CliError { what: "invalid proxy in .npmrc" } }
 }
 
 /// Fails with how to allow it when bnpm would refuse to fetch from registry `url`.

@@ -435,6 +435,17 @@ static int n_auth;
 static char *bearer_header(const uint8_t *tok, size_t tn) {
     if (tn == 0 || tn > MAX_TOKEN) return NULL;
     for (size_t i = 0; i < tn; i++) if (tok[i] == 0 || tok[i] == 0x0d || tok[i] == 0x0a) return NULL;
+    // .npmrc basic auth (`//host/:_auth`, or username + _password) arrives as "Basic <base64>"
+    // (#45); a registry token never starts with "Basic "
+    if (tn > 6 && memcmp(tok, "Basic ", 6) == 0) {
+        static const char bpre[] = "Authorization: ";
+        char *b = malloc(sizeof bpre + tn);
+        if (!b) return NULL;
+        memcpy(b, bpre, sizeof bpre - 1);
+        memcpy(b + sizeof bpre - 1, tok, tn);
+        b[sizeof bpre - 1 + tn] = 0;
+        return b;
+    }
     static const char pre[] = "Authorization: Bearer ";
     char *h = malloc(sizeof pre + tn);
     if (!h) return NULL;
@@ -454,6 +465,68 @@ int32_t bn_net_add_auth(const uint8_t *prefix, size_t pn, const uint8_t *token, 
     auths[n_auth].header = hdr;
     n_auth++;
     return 0;
+}
+
+// .npmrc network settings (#45), set once before any request: proxy, https-proxy, noproxy, a CA
+// bundle replacing the system's (cafile, or ca written to a file), and hosts whose TLS
+// certificate is not verified (//host/:strict-ssl=false).
+static char *net_opt[5];
+enum { OPT_PROXY, OPT_HTTPS_PROXY, OPT_NOPROXY, OPT_CAFILE, OPT_INSECURE };
+
+int32_t bn_net_config(int32_t kind, const uint8_t *v, size_t n) {
+    if (kind < 0 || kind > 4 || n > 8192) return -1;
+    free(net_opt[kind]);
+    net_opt[kind] = NULL;
+    if (n == 0) return 0;
+    for (size_t i = 0; i < n; i++) if (v[i] == 0 || v[i] == 0x0d || v[i] == 0x0a) return -1;
+    char *s = malloc(n + 1);
+    if (!s) return -1;
+    memcpy(s, v, n);
+    s[n] = 0;
+    net_opt[kind] = s;
+    return 0;
+}
+
+// The host of a URL ("https://h:443/x" -> "h"), into out.
+static int url_host(const char *u, char *out, size_t on) {
+    const char *p = strstr(u, "://");
+    if (!p) return 0;
+    p += 3;
+    size_t i = 0;
+    while (p[i] && p[i] != '/' && p[i] != ':' && i + 1 < on) { out[i] = (char)tolower((unsigned char)p[i]); i++; }
+    out[i] = 0;
+    return i > 0;
+}
+
+static int insecure_host(const char *u) {
+    if (!net_opt[OPT_INSECURE]) return 0;
+    char h[256];
+    if (!url_host(u, h, sizeof h)) return 0;
+    const char *list = net_opt[OPT_INSECURE];
+    size_t hl = strlen(h);
+    while (*list) {
+        const char *end = strchr(list, ',');
+        size_t l = end ? (size_t)(end - list) : strlen(list);
+        if (l == hl && strncasecmp(list, h, l) == 0) return 1;
+        list += l;
+        if (*list == ',') list++;
+    }
+    return 0;
+}
+
+// Applies the .npmrc network settings to one request for URL u.
+static void apply_net(CURL *e, const char *u) {
+    const char *px = strncmp(u, "https:", 6) == 0 && net_opt[OPT_HTTPS_PROXY] ? net_opt[OPT_HTTPS_PROXY] : net_opt[OPT_PROXY];
+    if (px) curl_easy_setopt(e, CURLOPT_PROXY, px);
+    if (net_opt[OPT_NOPROXY]) curl_easy_setopt(e, CURLOPT_NOPROXY, net_opt[OPT_NOPROXY]);
+    if (net_opt[OPT_CAFILE]) {
+        curl_easy_setopt(e, CURLOPT_CAINFO, net_opt[OPT_CAFILE]);
+        curl_easy_setopt(e, CURLOPT_CAPATH, (char *)NULL);
+    }
+    if (insecure_host(u)) {
+        curl_easy_setopt(e, CURLOPT_SSL_VERIFYPEER, 0L);
+        curl_easy_setopt(e, CURLOPT_SSL_VERIFYHOST, 0L);
+    }
 }
 
 // "https://host/x" and "http://host/x" both as "//host/x": a registry's token applies over either
@@ -672,6 +745,7 @@ static int32_t submit_job(uint64_t id, const uint8_t *url, size_t url_len, uint3
         curl_easy_setopt(e, CURLOPT_CAINFO, (char *)NULL);
         curl_easy_setopt(e, CURLOPT_CAPATH, "/etc/ssl/certs");
     }
+    apply_net(e, u);
     curl_easy_setopt(e, CURLOPT_CONNECTTIMEOUT_MS, 10000L);
     curl_easy_setopt(e, CURLOPT_LOW_SPEED_LIMIT, 1L);
     curl_easy_setopt(e, CURLOPT_LOW_SPEED_TIME, 10L);
@@ -1643,6 +1717,7 @@ int64_t bn_http_post(const uint8_t *url, size_t ul, const uint8_t *body, size_t 
     curl_easy_setopt(e, CURLOPT_PROTOCOLS_STR, "https,http"); // URL checked above
     curl_easy_setopt(e, CURLOPT_SSL_VERIFYPEER, 1L);
     curl_easy_setopt(e, CURLOPT_SSL_VERIFYHOST, 2L);
+    apply_net(e, u);
     curl_easy_setopt(e, CURLOPT_TIMEOUT_MS, 60000L);
     curl_easy_setopt(e, CURLOPT_ACCEPT_ENCODING, meta_encoding());
     long status = -5;
@@ -1721,6 +1796,7 @@ int64_t bn_http_put(const uint8_t *url, size_t ul, const uint8_t *body, size_t b
     curl_easy_setopt(e, CURLOPT_PROTOCOLS_STR, "https,http");
     curl_easy_setopt(e, CURLOPT_SSL_VERIFYPEER, 1L);
     curl_easy_setopt(e, CURLOPT_SSL_VERIFYHOST, 2L);
+    apply_net(e, u);
     curl_easy_setopt(e, CURLOPT_TIMEOUT_MS, 120000L);
     long status = -5;
     if (curl_easy_perform(e) == CURLE_OK) curl_easy_getinfo(e, CURLINFO_RESPONSE_CODE, &status);

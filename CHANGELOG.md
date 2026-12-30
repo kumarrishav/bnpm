@@ -7,6 +7,11 @@ a minor or patch release may contain breaking changes, which are listed under **
 
 ### Fixed
 
+- The hoisted layout (`--linker hoisted`, `node-linker=hoisted`) installed nothing for workspace
+  members, yet reported success. Members' dependencies are now placed as npm places them: at
+  the top level, or in the member's own `node_modules` when the root needs another version, with
+  each member's commands in its `node_modules/.bin`
+  ([#88](https://github.com/kumarrishav/bnpm/issues/88)).
 - A `file:` folder dependency's own dependencies were not installed, so its code could not
   `require` them. The folder is now packed (as `bnpm pack` would) and installed like a
   registry package with its dependencies, as pnpm does; it is packed again on every install,
@@ -32,6 +37,10 @@ a minor or patch release may contain breaking changes, which are listed under **
 
 ### Breaking
 
+- `.npmrc` settings that would apply to every registry are refused with an error instead of
+  being ignored: a global `strict-ssl=false` (use `//host/:strict-ssl=false`), and a token,
+  `_auth`, `username` or `_password` without a registry prefix (as pnpm 13 does)
+  ([#45](https://github.com/kumarrishav/bnpm/issues/45)).
 - `file:` folder dependencies are copied into `node_modules` (packed, honouring the folder's
   `files` and `.npmignore`) instead of symlinked, so edits need another `bnpm install`. Use
   `link:` to keep a live symlink ([#46](https://github.com/kumarrishav/bnpm/issues/46)).
@@ -88,6 +97,13 @@ a minor or patch release may contain breaking changes, which are listed under **
 
 ### Added
 
+- More npm/pnpm flags: `--lockfile-only` (also npm's `--package-lock-only`),
+  `--ignore-workspace`, `--network-concurrency <n>`, and `add --no-save`
+  ([#51](https://github.com/kumarrishav/bnpm/issues/51)).
+- Corporate network settings in `.npmrc`: `proxy` / `https-proxy` / `noproxy`, `cafile` and
+  `ca` (replacing the system CAs), basic auth per registry (`//host/:_auth`, or `username` +
+  `_password`), and `//host/:strict-ssl=false` for one host. They apply to installs, `audit`,
+  `info` and `publish` ([#45](https://github.com/kumarrishav/bnpm/issues/45)).
 - `bnpm approve-builds <pkg>...` approves dependencies' install scripts (`!pkg` denies,
   `--all` approves everything the last install skipped) and builds them right away. It writes
   pnpm's `allowBuilds` to pnpm-workspace.yaml when the project has one, npm's `allowScripts`
