@@ -7,8 +7,8 @@ a minor or patch release may contain breaking changes, which are listed under **
 
 ### Performance
 
-- Installs from the store (lockfile and cache present, no `node_modules`) link packages on a
-  16-thread I/O pool instead of one thread per core. Linking waits on the disk more than on
+- Linux: installs from the store (lockfile and cache present, no `node_modules`) link packages
+  on a 16-thread I/O pool instead of one thread per core. Linking waits on the disk more than on
   the CPU: on AWS (2 vCPUs, EBS) with a cold page cache, a Next.js app went from about 820–980
   ms to about 620 ms and an Astro app from about 650 to about 290 ms (Bun: 870 and 550 ms).
   `BNPM_LINK_THREADS` changes the count.

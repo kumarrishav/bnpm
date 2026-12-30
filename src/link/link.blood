@@ -334,10 +334,15 @@ pub fn link(root: str, store: str, g: bnpm.install.Graph, global: bool, local_na
         if !n.skip && unchanged.contains(signature(g, i)) && bnpm.sys.Native.kind("$vdir/${bnpm.install.key_dir(n.key)}/node_modules/${n.name}") != 0 { continue }
         idx.push(i)
     }
-    // Clone every missing package first, all at once on an I/O pool wider than the CPU pool
-    // (bn_clone_batch); link_one then finds them in place and only adds the symlinks.
-    let pre = clone_missing(vdir, store, g, idx)?
-    st.cloned += pre
+    // Linux: clone every missing package first, all at once on an I/O pool wider than the CPU
+    // pool (bn_clone_batch); link_one then finds them in place and only adds the symlinks. With
+    // a cold page cache this halved warm installs on AWS. macOS keeps cloning inside link_one:
+    // APFS clonefile stops scaling past ~4 threads, and the separate pass measured ~30 ms
+    // slower there (Next.js app: 651-660 ms against 602-631 ms).
+    if bnpm.install.host_os() != "darwin" {
+        let pre = clone_missing(vdir, store, g, idx)?
+        st.cloned += pre
+    }
     let results = std.tasks.par_map_dynamic(idx, 4) { i => link_one(vdir, store, g, i) }
     for r in move results {
         let (cloned, links, err) = r
