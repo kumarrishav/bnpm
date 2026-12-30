@@ -230,7 +230,7 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
         global: want_global,
         local_vdir: if early_local { "$root/node_modules/.bnpm" } else { "" },
         trusted: if o.ignore_scripts { [] } else { project.trusted.clone() },
-        overrides: project.overrides.clone(),
+        overrides: catalog_overrides(project.overrides, catalogs(root, project))?,
         unlocked: if o.update { if o.adds.is_empty() { ["*"] } else { o.adds.clone() } } else { [] },
         lock_fresh: fresh,
         lite_first: (std.sys.Env.var("BNPM_LITE_METADATA") ?? "0") == "1",

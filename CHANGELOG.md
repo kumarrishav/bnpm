@@ -97,6 +97,9 @@ a minor or patch release may contain breaking changes, which are listed under **
 
 ### Added
 
+- `catalog:` and `catalog:<name>` as override values (`"overrides": {"react": "catalog:"}`) take
+  the version from that catalog, as pnpm resolves them; a missing entry is an error
+  ([#52](https://github.com/kumarrishav/bnpm/issues/52)).
 - More npm/pnpm flags: `--lockfile-only` (also npm's `--package-lock-only`),
   `--ignore-workspace`, `--network-concurrency <n>`, and `add --no-save`
   ([#51](https://github.com/kumarrishav/bnpm/issues/51)).
