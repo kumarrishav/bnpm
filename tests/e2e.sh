@@ -82,9 +82,9 @@ cp "$work/single.json" "$p/package.json"; cd "$p"; ok
 step "engines, unsupported settings and peer warnings"
 mkdir -p "$work/warn"; cd "$work/warn"
 echo '{"name":"warn","engines":{"node":">=999"},"dependencies":{"react":"17.0.2","react-dom":"18.3.1"}}' > package.json
-printf 'save-exact=true\nfund=false\n' > .npmrc
+printf 'shamefully-hoist=true\nfund=false\n' > .npmrc
 "$bin" install > "$work/warn.out" 2>&1
-has "$work/warn.out" 'needs node >=999'; has "$work/warn.out" 'save-exact'; lacks "$work/warn.out" 'fund'
+has "$work/warn.out" 'needs node >=999'; has "$work/warn.out" 'shamefully-hoist'; lacks "$work/warn.out" 'fund'
 has "$work/warn.out" 'react-dom@18.3.1 wants peer react@'
 echo 'engine-strict=true' >> .npmrc; rm -rf node_modules bnpm-lock.json
 if "$bin" install >/dev/null 2>&1; then fail "engine-strict should fail the install"; fi; ok
