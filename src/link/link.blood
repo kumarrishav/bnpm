@@ -197,7 +197,7 @@ priv fn local_closure(g: bnpm.install.Graph, names: Vec<str>) -> Set<u64> {
     out
 }
 
-priv fn link_global(root: str, store: str, g: bnpm.install.Graph, local_names: Vec<str>) -> LinkStats needs { std.tasks.Tasks, std.sys.Fs, bnpm.sys.Native } fails { LinkError } {
+priv fn link_global(root: str, store: str, g: bnpm.install.Graph, local_names: Vec<str>) -> LinkStats needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, bnpm.sys.Native } fails { LinkError } {
     let st = LinkStats {}
     let gl = bnpm.gvs.ensure(store, g)?
     st.cloned = gl.built
@@ -216,17 +216,33 @@ priv fn link_global(root: str, store: str, g: bnpm.install.Graph, local_names: V
         ldir.push(p)
         if local.contains(i) { let _ = live.insert(bnpm.install.key_dir(g.nodes[i].key)) }
     }
+    // the project-local copies, all at once on the link I/O pool (next alone has 6,790 files)
+    let list: Vec<u8> = []
+    let keys: Vec<str> = []
+    for i in 0..g.nodes.len() {
+        if !local.contains(i) || bnpm.sys.Native.kind(ldir[i]) != 0 { continue }
+        let n = g.nodes[i]
+        let base = "$vdir/${bnpm.install.key_dir(n.key)}/node_modules"
+        let _ = try { std.sys.Fs.make_dir_all(base)? } catch { std.sys.IoError { .. } => fail LinkError { what: "cannot create $base" } }
+        ensure_scope_dir(base, n.name, mut made)
+        for b in std.bytes.of_str(real_target(gdir(store, g, gl.hashes, i))) { list.push(b) }
+        list.push(0u8)
+        for b in std.bytes.of_str(ldir[i]) { list.push(b) }
+        list.push(0u8)
+        keys.push(n.key.clone())
+    }
+    if !keys.is_empty() {
+        let errs: Vec<u64> = Vec.filled(keys.len(), 0u64)
+        let _ = bnpm.sys.Native.clone_batch(list, link_threads(), mut errs)
+        for k in 0..keys.len() {
+            if errs[k] != 0 && errs[k] != 17 { fail LinkError { what: "copy ${keys[k]} failed (errno ${errs[k]})" } }
+            if errs[k] == 0 { st.cloned += 1 }
+        }
+    }
     for i in 0..g.nodes.len() {
         if !local.contains(i) { continue }
         let n = g.nodes[i]
         let base = "$vdir/${bnpm.install.key_dir(n.key)}/node_modules"
-        if bnpm.sys.Native.kind(ldir[i]) == 0 {
-            let _ = try { std.sys.Fs.make_dir_all(base)? } catch { std.sys.IoError { .. } => fail LinkError { what: "cannot create $base" } }
-            ensure_scope_dir(base, n.name, mut made)
-            let rc = bnpm.sys.Native.clone_tree(real_target(gdir(store, g, gl.hashes, i)), ldir[i])
-            if rc != 0 && rc != 17 { fail LinkError { what: "copy ${n.key} failed (errno $rc)" } }
-            st.cloned += 1
-        }
         for d in n.deps {
             if d.name == n.name { continue }
             let .Some(j) = g.find(d.spec) else { continue }
