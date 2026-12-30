@@ -49,6 +49,9 @@ Each bnpm command next to its pnpm, Bun and npm equivalent.
 | `--registry <url>` | Use this registry for this command (beats `.npmrc` and `BNPM_REGISTRY`) |
 | `-C <dir>`, `--dir <dir>`, `--prefix <dir>` | Run as if started in `<dir>` |
 | `--no-frozen-lockfile`, `--prefer-frozen-lockfile` | Accepted for pnpm scripts; bnpm already updates the lockfile only when `package.json` changed |
+| `--lockfile-only` | Resolve and write `bnpm-lock.json` without touching `node_modules` (npm: `--package-lock-only`). Packages are still downloaded into the store, so a later install needs no network |
+| `--ignore-workspace` | Install the current folder as a project of its own, with its own lockfile, even inside a workspace |
+| `--network-concurrency <n>` | Use at most `n` connections to the registry (default 64) |
 
 Every flag that takes a value also accepts `--flag=value`.
 
@@ -62,6 +65,7 @@ Every flag that takes a value also accepts `--flag=value`.
 | `-E`, `--save-exact` | Save the exact resolved version (`1.2.3`) |
 | `--save-prefix <p>` | Save the resolved version with this prefix, such as `~` (default `^`) |
 | `-w`, `--workspace-root` | From inside a member, edit the workspace root's `package.json` |
+| `--no-save` | Install the package without adding it to `package.json` or `bnpm-lock.json` (npm); the next install removes it |
 
 ## Workspace selectors
 

@@ -7,6 +7,11 @@ a minor or patch release may contain breaking changes, which are listed under **
 
 ### Fixed
 
+- The hoisted layout (`--linker hoisted`, `node-linker=hoisted`) installed nothing for workspace
+  members, yet reported success. Members' dependencies are now placed as npm places them: at
+  the top level, or in the member's own `node_modules` when the root needs another version, with
+  each member's commands in its `node_modules/.bin`
+  ([#88](https://github.com/kumarrishav/bnpm/issues/88)).
 - `bnpm pack` and `bnpm publish` copied `workspace:` and `catalog:` specs into the published
   package.json, so nobody could install the package. They are now resolved as pnpm does
   (`workspace:^` → `^1.2.3`, `catalog:` → the catalog's range), and a spec that cannot be
@@ -27,6 +32,10 @@ a minor or patch release may contain breaking changes, which are listed under **
 
 ### Breaking
 
+- `.npmrc` settings that would apply to every registry are refused with an error instead of
+  being ignored: a global `strict-ssl=false` (use `//host/:strict-ssl=false`), and a token,
+  `_auth`, `username` or `_password` without a registry prefix (as pnpm 13 does)
+  ([#45](https://github.com/kumarrishav/bnpm/issues/45)).
 - A `bnpm-lock.json` with peer variants (above) cannot be read by bnpm 0.3.4 and earlier, which
   reject the `name@version(peer@version)` keys; it stays `"lockfileVersion": 1`. bnpm now refuses
   a lockfile version newer than it knows, with a clear message, for future format changes.
@@ -80,6 +89,13 @@ a minor or patch release may contain breaking changes, which are listed under **
 
 ### Added
 
+- More npm/pnpm flags: `--lockfile-only` (also npm's `--package-lock-only`),
+  `--ignore-workspace`, `--network-concurrency <n>`, and `add --no-save`
+  ([#51](https://github.com/kumarrishav/bnpm/issues/51)).
+- Corporate network settings in `.npmrc`: `proxy` / `https-proxy` / `noproxy`, `cafile` and
+  `ca` (replacing the system CAs), basic auth per registry (`//host/:_auth`, or `username` +
+  `_password`), and `//host/:strict-ssl=false` for one host. They apply to installs, `audit`,
+  `info` and `publish` ([#45](https://github.com/kumarrishav/bnpm/issues/45)).
 - Global installs: `bnpm add -g <pkg>` (also `install -g`), `remove -g`, `update -g`,
   `list -g`, `root -g` and `bin -g`. Each package gets a project of its own in
   `~/.bnpm/global/<name>` (as pnpm does), installed with the global store, and its commands are

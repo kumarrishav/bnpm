@@ -51,6 +51,29 @@ names any other key in the project's `.npmrc` (and any `pnpm-workspace.yaml` set
 not read) in one warning, so you know it has no effect. `fund`, `audit`, `loglevel`,
 `progress`, `color` and `update-notifier` only change npm's own output and are not listed.
 
+### Corporate networks
+
+```ini
+proxy=http://proxy.corp:3128          # for http:// URLs (also: http-proxy)
+https-proxy=http://proxy.corp:3128    # for https:// URLs (falls back to proxy)
+noproxy=localhost,.corp.internal      # hosts that bypass the proxy
+cafile=/etc/ssl/corp-ca.pem           # trust these CAs instead of the system's
+//npm.corp.internal/:_auth=dXNlcjpwYXNz          # basic auth: base64 of user:password
+//npm.corp.internal/:username=me                  # or username + base64 _password
+//npm.corp.internal/:_password=c2VjcmV0
+//npm.corp.internal/:strict-ssl=false            # skip certificate checks for this host only
+```
+
+`ca` (or repeated `ca[]`) takes the certificates inline, as npm writes them; they replace the
+system's CAs like `cafile`. The `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` environment variables
+work too when `.npmrc` sets no proxy.
+
+Two npm settings are refused, because they apply to every registry at once:
+
+- `strict-ssl=false`: turn off certificate checks per host instead, as above.
+- A token or password without a registry (`_authToken=…`, `_auth=…`, `username=…`), as pnpm 13
+  refuses it: write `//registry.example.com/:_authToken=…`.
+
 Each token is sent only to URLs under its own registry prefix. `${VAR}` is expanded from
 the environment.
 

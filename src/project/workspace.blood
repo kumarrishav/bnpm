@@ -28,6 +28,8 @@ priv fn enclosing_workspace(dir: str) -> Option<(str, str)> needs { std.sys.Fs, 
 priv fn workspace_route(o: Opts) -> Opts needs { std.sys.Fs, bnpm.sys.Native } fails { CliError } {
     let c = o.cmd
     if c != "install" && c != "add" && c != "remove" && c != "update" { return o.clone() }
+    // --ignore-workspace: this folder is the project, whatever workspace contains it
+    if o.ignore_workspace { return o.clone() }
     let dir = try { std.sys.Fs.resolve(o.dir)? } catch { std.sys.IoError { .. } => return o.clone() }
     let (root, here) = enclosing_workspace(dir) ?? (dir.clone(), "")
     // -w / --workspace-root: edit the root package.json even from inside a member (pnpm)

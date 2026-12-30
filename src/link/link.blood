@@ -482,6 +482,23 @@ pub fn link_hoisted(root: str, store: str, g: bnpm.install.Graph) -> LinkStats n
         qn.push(i)
         qc.push(["", slot])
     }
+    // workspace members' own dependencies (#88): at the top level when the root does not hold
+    // another version there, else in the member's node_modules, as npm places them
+    for im in g.importers {
+        for d in im.deps {
+            let .Some(i) = g.find(d.spec) else { continue }
+            if g.nodes[i].skip { continue }
+            let top = slot_in("", d.name)
+            if placed.lookup(top) is .Some(other) { if other == i { continue } }
+            let local = !placed.lookup(top).is_none()
+            let slot = if local { slot_in(im.path, d.name) } else { top }
+            if placed.contains(slot) { continue }
+            placed.insert(slot.clone(), i)
+            places.push(Placement { slot: slot.clone(), node: i, depth: 1 })
+            qn.push(i)
+            qc.push(if local { ["", im.path.clone(), slot] } else { ["", slot] })
+        }
+    }
     let at: u64 = 0
     while at < qn.len() {
         let ni = qn[at]
@@ -520,6 +537,12 @@ pub fn link_hoisted(root: str, store: str, g: bnpm.install.Graph) -> LinkStats n
         drop_entry("$nm/${ent.name}")
     }
     let _ = try { std.sys.Fs.make_dir_all("$nm/.bin")? } catch { std.sys.IoError { .. } => fail LinkError { what: "cannot create $nm" } }
+    for im in g.importers {
+        let mnm = "$root/${im.path}/node_modules"
+        let ments = try { std.sys.Fs.list(mnm)? } catch { std.sys.IoError { .. } => [] }
+        for ent in ments { drop_entry("$mnm/${ent.name}") }
+        bnpm.sys.best_effort_mkdirs("$mnm/.bin")
+    }
     // materialize level by level (parents before what nests inside them), in parallel
     let maxd: u64 = 0
     for p in places { if p.depth > maxd { maxd = p.depth } }
@@ -569,6 +592,22 @@ pub fn link_hoisted(root: str, store: str, g: bnpm.install.Graph) -> LinkStats n
             let rel = std.path.normalize(b.spec)
             if put_link("../${n.name}/$rel", "$nm/.bin/${b.name}") { st.bins += 1 }
             let _ = bnpm.sys.Native.chmod("$nm/${n.name}/$rel", 493)
+        }
+    }
+    // each member's own commands in <member>/node_modules/.bin, wherever the package was placed
+    for im in g.importers {
+        let bin = "$root/${im.path}/node_modules/.bin"
+        for d in im.deps {
+            let .Some(i) = g.find(d.spec) else { continue }
+            let local = slot_in(im.path, d.name)
+            let slot = if placed.lookup(local) == .Some(i) { local } else { slot_in("", d.name) }
+            if placed.lookup(slot) != .Some(i) { continue }
+            for b in g.nodes[i].bins {
+                if b.name.contains("/") || b.name.starts_with(".") || !safe_rel(std.path.normalize(b.spec)) { continue }
+                let target = "$root/$slot/${std.path.normalize(b.spec)}"
+                if put_link(std.path.relative(bin, target), "$bin/${b.name}") { st.bins += 1 }
+                let _ = bnpm.sys.Native.chmod(target, 493)
+            }
         }
     }
     st

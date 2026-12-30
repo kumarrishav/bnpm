@@ -134,6 +134,23 @@ mkdir -p "$work/nogit"; cd "$work/nogit"; echo '{"name":"nogit","dependencies":{
 printf 'allow-git=none\n' > .npmrc
 if "$bin" install > "$work/nogit.out" 2>&1; then fail "allow-git=none should refuse a git dependency"; fi; has "$work/nogit.out" 'allow-git=none'; ok
 
+step "--lockfile-only, add --no-save, --network-concurrency"
+mkdir -p "$work/lfo"; cd "$work/lfo"; echo '{"name":"lfo","version":"1.0.0","dependencies":{"ms":"2.1.3"}}' > package.json
+"$bin" install --lockfile-only >/dev/null; [ -f bnpm-lock.json ] && [ ! -e node_modules ] || fail "--lockfile-only should write only the lockfile"
+"$bin" install --network-concurrency=4 >/dev/null; req . ms
+cp package.json "$work/lfo.pj"; cp bnpm-lock.json "$work/lfo.lock"
+"$bin" add left-pad@1.3.0 --no-save >/dev/null 2>&1; req . left-pad
+cmp -s package.json "$work/lfo.pj" && cmp -s bnpm-lock.json "$work/lfo.lock" || fail "--no-save changed package.json or the lockfile"; ok
+step ".npmrc proxy, noproxy, cafile and refused settings"
+mkdir -p "$work/net"; cd "$work/net"; echo '{"name":"net","dependencies":{"left-pad":"1.3.0"}}' > package.json
+printf 'https-proxy=http://127.0.0.1:9\n' > .npmrc
+if BNPM_STORE="$work/net-store" "$bin" install >/dev/null 2>&1; then fail "a dead https-proxy should make the install fail"; fi
+printf 'https-proxy=http://127.0.0.1:9\nnoproxy=registry.npmjs.org\n' > .npmrc
+BNPM_STORE="$work/net-store" "$bin" install >/dev/null 2>&1 || fail "noproxy should bypass the proxy"
+printf 'cafile=/nonexistent/ca.pem\n' > .npmrc; rm -rf node_modules; if "$bin" install --frozen-lockfile >/dev/null 2>&1; then fail "a missing cafile should be an error"; fi
+printf 'strict-ssl=false\n' > .npmrc; rm -rf node_modules
+if "$bin" install > "$work/net.out" 2>&1; then fail "a global strict-ssl=false should be refused"; fi; has "$work/net.out" ':strict-ssl=false'; ok
+
 step "global installs: add -g, list -g, remove -g, setup"
 mkdir -p "$work/gl"; cd "$work/gl"; export BNPM_HOME="$work/gl-home"
 "$bin" add -g semver@7.6.0 >/dev/null; [ "$("$BNPM_HOME/bin/semver" 1.2.3)" = 1.2.3 ] || fail "global semver command"
@@ -195,6 +212,17 @@ peer_react() { (cd "apps/$1" && node -p "const p=require.resolve('use-sync-exter
 "$bin" install >/dev/null; [ "$(peer_react a)" = 18.3.1 ] && [ "$(peer_react b)" = 17.0.2 ] || fail "a member got the other member's react"
 has bnpm-lock.json '"lockfileVersion": 1'; has bnpm-lock.json 'use-sync-external-store@1.2.0(react@17.0.2)'
 rm -rf node_modules apps/*/node_modules; "$bin" ci >/dev/null; [ "$(peer_react b)" = 17.0.2 ] || fail "ci lost the peer variant"
+cd "$w"; ok
+
+step "hoisted layout: members' dependencies, nested on conflict, members' commands"
+hw="$work/hoistws"; mkdir -p "$hw/apps/a" "$hw/apps/b"; cd "$hw"
+echo '{"name":"hw","private":true,"workspaces":["apps/*"],"dependencies":{"ms":"2.1.3"}}' > package.json
+echo '{"name":"a","version":"1.0.0","dependencies":{"ms":"2.0.0","semver":"7.6.0"}}' > apps/a/package.json
+echo '{"name":"b","version":"1.0.0","dependencies":{"left-pad":"1.3.0","a":"workspace:*"}}' > apps/b/package.json
+"$bin" install --linker hoisted >/dev/null
+[ "$(node -p "require('ms/package.json').version")" = 2.1.3 ] || fail "root lost its ms"
+[ "$(cd apps/a && node -p "require('ms/package.json').version")" = 2.0.0 ] || fail "member a did not get its own ms"
+req apps/b left-pad; (cd apps/b && node -e "require.resolve('a/package.json')") || fail "member b cannot resolve member a"; [ "$(cd apps/a && ./node_modules/.bin/semver 1.2.3)" = 1.2.3 ] || fail "member command not linked"
 cd "$w"; ok
 
 step "add inside a member keeps one lockfile"
