@@ -33,6 +33,7 @@
 #include <dirent.h>
 #include <linux/fs.h>
 #include <sys/statfs.h>
+#include <ftw.h>
 #include <openssl/sha.h>
 #include <sys/ioctl.h>
 #endif
@@ -850,7 +851,51 @@ static void probe_reflink(const char *store_path) {
         __atomic_store_n(&no_reflink, 1, __ATOMIC_RELAXED);
 }
 
+// package-import-method (#49): 0 auto (clone, else hard link, else copy), 1 clone (fail
+// without reflinks), 2 clone-or-copy, 3 hardlink, 4 copy. Set once before linking.
+static int import_mode;
+
+static int copy_bytes(int in, int out) {
+    struct stat st;
+    if (fstat(in, &st) != 0) return errno;
+    off_t left = st.st_size;
+    while (left > 0) {
+        ssize_t n = copy_file_range(in, NULL, out, NULL, (size_t)left, 0);
+        if (n < 0) { if (errno == EINTR) continue; return errno; }
+        if (n == 0) break;
+        left -= n;
+    }
+    return 0;
+}
+
+static int rm_entry(const char *p, const struct stat *sb, int flag, struct FTW *f) {
+    (void)sb; (void)flag; (void)f;
+    remove(p);
+    return 0;
+}
+
+// Removes a half-made copy, so a failed import never looks like an installed package.
+static void remove_tree(const char *p) { nftw(p, rm_entry, 16, FTW_DEPTH | FTW_PHYS); }
+
+// The non-auto methods: exactly what was asked for.
+static int import_one(const char *s, const char *d, mode_t mode) {
+    if (import_mode == 3) return link(s, d) == 0 ? 0 : errno;
+    int in = open(s, O_RDONLY | O_CLOEXEC);
+    if (in < 0) return errno;
+    int out = open(d, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, mode & 0777);
+    if (out < 0) { int e = errno; close(in); return e; }
+    int rc = 0;
+    if (import_mode == 4 || ioctl(out, FICLONE, in) != 0) {
+        rc = import_mode == 1 ? (errno ? errno : EOPNOTSUPP) : copy_bytes(in, out);
+    }
+    close(in);
+    close(out);
+    if (rc != 0) unlink(d);
+    return rc;
+}
+
 static int copy_one(const char *s, const char *d, mode_t mode) {
+    if (import_mode != 0) return import_one(s, d, mode);
     if (__atomic_load_n(&no_reflink, __ATOMIC_RELAXED)) {
         if (link(s, d) == 0) return 0;
         if (errno != EXDEV && errno != EPERM && errno != EMLINK) return errno;
@@ -1075,7 +1120,19 @@ static int clone_paths(const char *s, const char *d) {
 #else
     struct stat st;
     if (lstat(d, &st) == 0) return EEXIST;
+    // clone, clone-or-copy and copy (#49) never hard-link: each file goes through import_one
+    if (import_mode == 1 || import_mode == 2 || import_mode == 4) {
+        if (import_mode == 1) {
+            // clone on a file system known not to clone (ext4, tmpfs): fail before copying
+            probe_reflink(s);
+            if (__atomic_load_n(&no_reflink, __ATOMIC_RELAXED)) return EOPNOTSUPP;
+        }
+        int rc = copy_tree(s, d);
+        if (rc != 0) remove_tree(d);
+        return rc;
+    }
     probe_reflink(s);
+    if (import_mode == 3) __atomic_store_n(&no_reflink, 1, __ATOMIC_RELAXED);
     if (__atomic_load_n(&no_reflink, __ATOMIC_RELAXED)) {
         int lr = link_from_list(s, d);
         if (lr == 0) return 0;
@@ -1137,6 +1194,16 @@ int32_t bn_symlink(const uint8_t *target, size_t tn, const uint8_t *link, size_t
     if (cpath(t, target, tn) || cpath(l, link, ln)) return EINVAL;
     if (symlink(t, l) == 0) return 0;
     return errno;
+}
+
+// package-import-method (#49), see import_mode. macOS always clones with clonefile: an APFS
+// clone is an independent copy, so the store cannot change through node_modules there.
+void bn_set_import_mode(int32_t m) {
+#ifndef __APPLE__
+    import_mode = m;
+#else
+    (void)m;
+#endif
 }
 
 int32_t bn_hardlink(const uint8_t *from, size_t fn, const uint8_t *to, size_t tn) {

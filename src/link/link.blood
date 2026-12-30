@@ -126,7 +126,7 @@ priv fn clone_missing(vdir: str, store: str, g: bnpm.install.Graph, idx: Vec<u64
     let cloned: u64 = 0
     for k in 0..keys.len() {
         let rc = errs[k]
-        if rc != 0 && rc != 17 { fail LinkError { what: "clone ${keys[k]} failed (errno $rc)" } }
+        if rc != 0 && rc != 17 { fail LinkError { what: import_error("clone ${keys[k]}", rc.to_i32()) } }
         if rc == 0 { cloned += 1 }
     }
     cloned
@@ -155,7 +155,7 @@ priv fn link_one(vdir: str, store: str, g: bnpm.install.Graph, i: u64) -> (u64, 
         }
         ensure_scope_dir(base, n.name, mut made)
         let rc = bnpm.sys.Native.clone_tree(src, dest)
-        if rc != 0 && rc != 17 { return (0, 0, "clone ${n.key} failed (errno $rc)") }
+        if rc != 0 && rc != 17 { return (0, 0, import_error("clone ${n.key}", rc)) }
         cloned = 1
     }
     for d in n.deps {
@@ -235,7 +235,7 @@ priv fn link_global(root: str, store: str, g: bnpm.install.Graph, local_names: V
         let errs: Vec<u64> = Vec.filled(keys.len(), 0u64)
         let _ = bnpm.sys.Native.clone_batch(list, link_threads(), mut errs)
         for k in 0..keys.len() {
-            if errs[k] != 0 && errs[k] != 17 { fail LinkError { what: "copy ${keys[k]} failed (errno ${errs[k]})" } }
+            if errs[k] != 0 && errs[k] != 17 { fail LinkError { what: import_error("copy ${keys[k]}", errs[k].to_i32()) } }
             if errs[k] == 0 { st.cloned += 1 }
         }
     }
@@ -539,7 +539,7 @@ pub fn link_hoisted(root: str, store: str, g: bnpm.install.Graph) -> LinkStats n
                 let parent = std.path.parent(dest) ?? "$root/node_modules"
                 bnpm.sys.best_effort_mkdirs(parent)
                 let rc = bnpm.sys.Native.clone_tree(src, dest)
-                if rc != 0 && rc != 17 { "copy ${n.key} failed (errno $rc)" } else { "" }
+                if rc != 0 && rc != 17 { import_error("copy ${n.key}", rc) } else { "" }
             } catch {
                 bnpm.store.StoreError { what } => "${n.key}: $what"
             }
@@ -572,4 +572,11 @@ pub fn link_hoisted(root: str, store: str, g: bnpm.install.Graph) -> LinkStats n
         }
     }
     st
+}
+
+/// A failed copy out of the store, with the likely fix when the file system cannot clone
+/// (EOPNOTSUPP: 95 on Linux, 45 on macOS) and package-import-method=clone was asked for (#49).
+priv fn import_error(what: str, rc: i32) -> str {
+    if rc == 95 || rc == 45 { return "$what failed: this file system cannot clone files (package-import-method=clone); use clone-or-copy or auto" }
+    "$what failed (errno $rc)"
 }

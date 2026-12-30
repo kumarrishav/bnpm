@@ -27,6 +27,9 @@ pub struct NpmRc {
     /// dependencies; the default) or `none`
     pub allow_git: str = "root"
     pub allow_remote: str = "root"
+
+    /// pnpm's `package-import-method`: auto, clone, clone-or-copy, hardlink or copy (#49)
+    pub import_method: str = ""
     /// npm's `min-release-age-exclude` (comma-separated, or repeated with `[]`)
     pub min_age_exclude: Vec<str> = []
 }
@@ -79,6 +82,9 @@ pub fn apply(mut rc: NpmRc, text: str) needs { std.sys.Env } {
             rc.allow_git = val.clone()
         } else if key == "allow-remote" {
             rc.allow_remote = val.clone()
+
+        } else if key == "package-import-method" {
+            rc.import_method = val.clone()
         } else if key == "lockfile" || key == "package-lock" {
             rc.lockfile = val != "false"
         } else if key == "min-release-age-exclude" || key == "min-release-age-exclude[]" {
@@ -151,6 +157,8 @@ pub fn unsupported_keys(text: str) -> Vec<str> {
             key == "save-exact" || key == "save-prefix" || key == "ignore-scripts" || key == "lockfile" || key == "package-lock" ||
             key == "min-release-age-exclude" || key == "min-release-age-exclude[]" ||
             key == "allow-git" || key == "allow-remote" ||
+
+            key == "package-import-method" ||
             (key.starts_with("@") && key.ends_with(":registry")) || (key.starts_with("//") && key.ends_with(":_authToken"))
         let cosmetic = key == "fund" || key == "update-notifier" || key == "progress" || key == "loglevel" || key == "color" || key == "audit"
         if !known && !cosmetic && !out.contains(key) { out.push(key.clone()) }

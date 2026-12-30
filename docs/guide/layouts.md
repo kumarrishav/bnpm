@@ -10,7 +10,7 @@ bnpm can arrange `node_modules` in three ways. The default suits most projects.
 
 ## Isolated
 
-Each package sees only the dependencies it declares. Files are hard-linked from the store on Linux and cloned on macOS, so projects share disk space.
+Each package sees only the dependencies it declares. Files are cloned from the store on macOS (and on Linux file systems that support it) and hard-linked on ext4, so projects share disk space. [`package-import-method`](/configuration#how-packages-are-copied-into-node-modules) changes this.
 
 ```sh
 bnpm install

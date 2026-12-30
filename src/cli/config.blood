@@ -95,6 +95,27 @@ priv fn global_store_requested(root: str, o: Opts) -> bool needs { std.sys.Fs, s
 
 /// Flat npm-style node_modules: --linker hoisted (bun), node-linker=hoisted in .npmrc or
 /// nodeLinker: hoisted in pnpm-workspace.yaml (pnpm), or BNPM_LINKER=hoisted.
+/// How packages are copied from the store into node_modules (#49): pnpm's
+/// package-import-method from .npmrc, or packageImportMethod in pnpm-workspace.yaml.
+/// Returns the mode number the native linker takes (see import_mode in native/bnpm.c).
+priv fn import_method(root: str, rc: bnpm.npmrc.NpmRc) -> i32 needs { std.sys.Fs } fails { CliError } {
+    let v = rc.import_method.clone()
+    if v.is_empty() {
+        if read_text("$root/pnpm-workspace.yaml") is .Some(y) {
+            for line in y.split("\n") {
+                let t = line.trim()
+                if t.starts_with("packageImportMethod:") { v = yaml_unquote(t[20..].clone()) }
+            }
+        }
+    }
+    if v.is_empty() || v == "auto" { return 0 }
+    if v == "clone" { return 1 }
+    if v == "clone-or-copy" { return 2 }
+    if v == "hardlink" { return 3 }
+    if v == "copy" { return 4 }
+    fail CliError { what: "package-import-method=$v is not one of auto, clone, clone-or-copy, hardlink, copy" }
+}
+
 priv fn hoisted_layout(root: str, o: Opts, rc: bnpm.npmrc.NpmRc) -> bool needs { std.sys.Fs, std.sys.Env } {
     let v = if !o.linker.is_empty() { o.linker.clone() } else { std.sys.Env.var("BNPM_LINKER") ?? "" }
     if v.is_empty() && !rc.linker.is_empty() { v = rc.linker.clone() }
@@ -293,7 +314,7 @@ priv fn unsupported_yaml_keys(y: str) -> Vec<str> {
         let colon = raw.find(":") ?? continue
         let key = yaml_unquote(raw[0..colon].clone())
         let known = key == "packages" || key == "catalog" || key == "catalogs" || key == "nodeLinker" || key == "minimumReleaseAge" || key == "minimumReleaseAgeExclude" || key == "virtualStoreType" ||
-            key == "allowBuilds" || key == "onlyBuiltDependencies" || key == "neverBuiltDependencies"
+            key == "allowBuilds" || key == "onlyBuiltDependencies" || key == "neverBuiltDependencies" || key == "packageImportMethod"
         if !known && !out.contains(key) { out.push(key.clone()) }
     }
     out
