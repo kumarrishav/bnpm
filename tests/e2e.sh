@@ -199,6 +199,17 @@ has bnpm-lock.json '"lockfileVersion": 1'; has bnpm-lock.json 'use-sync-external
 rm -rf node_modules apps/*/node_modules; "$bin" ci >/dev/null; [ "$(peer_react b)" = 17.0.2 ] || fail "ci lost the peer variant"
 cd "$w"; ok
 
+step "hoisted layout: members' dependencies, nested on conflict, members' commands"
+hw="$work/hoistws"; mkdir -p "$hw/apps/a" "$hw/apps/b"; cd "$hw"
+echo '{"name":"hw","private":true,"workspaces":["apps/*"],"dependencies":{"ms":"2.1.3"}}' > package.json
+echo '{"name":"a","version":"1.0.0","dependencies":{"ms":"2.0.0","semver":"7.6.0"}}' > apps/a/package.json
+echo '{"name":"b","version":"1.0.0","dependencies":{"left-pad":"1.3.0","a":"workspace:*"}}' > apps/b/package.json
+"$bin" install --linker hoisted >/dev/null
+[ "$(node -p "require('ms/package.json').version")" = 2.1.3 ] || fail "root lost its ms"
+[ "$(cd apps/a && node -p "require('ms/package.json').version")" = 2.0.0 ] || fail "member a did not get its own ms"
+req apps/b left-pad; (cd apps/b && node -e "require.resolve('a/package.json')") || fail "member b cannot resolve member a"; [ "$(cd apps/a && ./node_modules/.bin/semver 1.2.3)" = 1.2.3 ] || fail "member command not linked"
+cd "$w"; ok
+
 step "add inside a member keeps one lockfile"
 (cd apps/api && "$bin" add ms@2.1.3 >/dev/null)
 has apps/api/package.json '"ms"'; [ ! -e apps/api/bnpm-lock.json ] || fail "second lockfile in apps/api"

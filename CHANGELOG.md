@@ -7,6 +7,11 @@ a minor or patch release may contain breaking changes, which are listed under **
 
 ### Fixed
 
+- The hoisted layout (`--linker hoisted`, `node-linker=hoisted`) installed nothing for workspace
+  members, yet reported success. Members' dependencies are now placed as npm places them: at
+  the top level, or in the member's own `node_modules` when the root needs another version, with
+  each member's commands in its `node_modules/.bin`
+  ([#88](https://github.com/kumarrishav/bnpm/issues/88)).
 - `bnpm pack` and `bnpm publish` copied `workspace:` and `catalog:` specs into the published
   package.json, so nobody could install the package. They are now resolved as pnpm does
   (`workspace:^` → `^1.2.3`, `catalog:` → the catalog's range), and a spec that cannot be
