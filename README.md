@@ -87,7 +87,7 @@ bnpm -r run test             # every workspace member, in dependency order
 bnpm --filter "@app/*" build # selected members
 bnpm audit                   # known vulnerabilities in installed versions
 bnpm why ms                  # why is a package installed
-bnpm pack && bnpm publish    # publish to the registry in .npmrc
+bnpm pack && bnpm publish    # publish to the registry in .npmrc (experimental)
 ```
 
 The full list, with the matching pnpm, Bun and npm commands, is in
@@ -163,7 +163,9 @@ and the repository's own test suite. That is not the same as years of production
 Known gaps:
 
 - No per-peer-dependency package variants.
-- No provenance attestations on publish.
+- `bnpm publish` is experimental: token-based only, with no `--otp`, `publishConfig`
+  overrides, trusted publishing (OIDC), provenance or `publish -r` yet
+  ([#50](https://github.com/kumarrishav/bnpm/issues/50)).
 - No Windows support.
 - Lifecycle scripts get the common `npm_*` variables, not npm's full `npm_config_*`
   environment.
