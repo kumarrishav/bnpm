@@ -34,6 +34,12 @@ step "add and remove"
 "$bin" add ms@2.1.3 >/dev/null; has package.json '"ms"'; req . ms
 "$bin" remove ms >/dev/null; lacks package.json '"ms"'; [ ! -e node_modules/ms ] || fail "ms still linked"; ok
 
+step "install <pkg> adds it, like npm"
+"$bin" install ms@2.1.3 >/dev/null; has package.json '"ms"'; req . ms
+"$bin" i -D picocolors@1 >/dev/null; grep -A2 devDependencies package.json | grep -q picocolors || fail "picocolors not in devDependencies"
+if "$bin" ci ms >/dev/null 2>&1; then fail "ci with a package should fail"; fi
+"$bin" remove ms picocolors >/dev/null; ok
+
 step "the project's own peerDependencies and a file: folder's commands"
 mkdir -p "$p/tool"; echo '{"name":"tool","version":"1.0.0","bin":"cli.js"}' > "$p/tool/package.json"
 printf '#!/usr/bin/env node\nconsole.log("tool ok")\n' > "$p/tool/cli.js"
@@ -81,5 +87,17 @@ step "add inside a member keeps one lockfile"
 (cd apps/api && "$bin" add ms@2.1.3 >/dev/null)
 has apps/api/package.json '"ms"'; [ ! -e apps/api/bnpm-lock.json ] || fail "second lockfile in apps/api"
 rm -rf node_modules apps/*/node_modules; "$bin" ci >/dev/null; req apps/api ms; ok
+
+step "pack resolves workspace: and catalog: specs and runs prepack"
+cd "$w"
+printf 'catalog:\n  ms: 2.1.3\n' > pnpm-workspace.yaml
+echo '{"name":"lib","version":"1.0.0","scripts":{"prepack":"echo built > built.txt"},"files":["built.txt"],"dependencies":{"web":"workspace:^","ms":"catalog:"}}' > apps/lib.json
+mkdir -p apps/lib && mv apps/lib.json apps/lib/package.json
+(cd apps/lib && "$bin" pack >/dev/null)
+tar -xzOf apps/lib/lib-1.0.0.tgz package/package.json > "$work/packed.json"
+has "$work/packed.json" '"web":"^1.0.0"'; has "$work/packed.json" '"ms":"2.1.3"'; lacks "$work/packed.json" 'workspace:'
+tar -tzf apps/lib/lib-1.0.0.tgz | grep -q package/built.txt || fail "prepack output not packed"
+echo '{"name":"bad","version":"1.0.0","dependencies":{"nope":"workspace:*"}}' > apps/lib/package.json
+if (cd apps/lib && "$bin" pack >/dev/null 2>&1); then fail "an unknown workspace member should fail"; fi; ok
 
 echo "e2e: $pass checks passed"
