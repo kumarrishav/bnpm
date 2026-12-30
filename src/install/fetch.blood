@@ -255,7 +255,7 @@ pub fn run(cfg: Config, wants: Vec<bnpm.meta.Dep>, wants_optional: Vec<bnpm.meta
         let msg = std.text.join(e.errors, "\n  ")
         fail InstallError { what: msg }
     }
-    (e.g, e.stats, e.warnings.clone())
+    (e.g, e.stats, final_warnings(e))
 }
 
 

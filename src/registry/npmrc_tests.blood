@@ -38,3 +38,8 @@ test "a token key without a trailing slash covers only that host" {
         assert token_for(rc, "https://corp.examplex/") == ""
     }
 }
+
+test "unsupported .npmrc keys are named once; supported and cosmetic ones are not" {
+    let t = "registry=https://r.example/\n@a:registry=https://a.example/\n//r.example/:_authToken=x\nsave-exact=true\nfund=false\n# lockfile=false\nsave-exact=false\nlockfile=false\n//r.example/:always-auth=true\n"
+    assert unsupported_keys(t) == ["save-exact", "lockfile", "//r.example/:always-auth"]
+}

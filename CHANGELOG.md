@@ -60,6 +60,20 @@ a minor or patch release may contain breaking changes, which are listed under **
 - Commands run in a folder without a `package.json` now act on the nearest one above it
   (they used to fail with "no package.json"). `init`, `dlx`, `store` and `cache` are
   unchanged.
+- With `engine-strict=true` in `.npmrc`, an install now fails when the `node` on `PATH` does not
+  satisfy `engines.node` (bnpm used to ignore the setting).
+
+### Added
+
+- Warnings when bnpm resolves: a peer dependency outside the requested range or missing, and
+  deprecated versions (direct dependencies with npm's message, the rest summarized)
+  ([#32](https://github.com/kumarrishav/bnpm/issues/32)).
+- `engines.node` of the project and its workspace members is checked against the `node` on
+  `PATH`: a warning, or an error with `engine-strict=true`
+  ([#31](https://github.com/kumarrishav/bnpm/issues/31)).
+- Settings in the project's `.npmrc` and `pnpm-workspace.yaml` that bnpm does not support are
+  named in one warning instead of being ignored silently
+  ([#30](https://github.com/kumarrishav/bnpm/issues/30)).
 
 ## 0.3.4 — 2026-12-29
 
