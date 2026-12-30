@@ -43,6 +43,17 @@ priv fn unsupported(spec: str) -> bool {
     spec.starts_with("git") || spec.starts_with("http:") || spec.starts_with("https:") || spec.starts_with("file:") || spec.starts_with("link:") || spec.starts_with("workspace:") || spec.contains("/") && !spec.starts_with("npm:")
 }
 
+/// Why bnpm cannot install a spec, in terms the user can act on.
+priv fn unsupported_reason(spec: str) -> str {
+    if spec.contains("#semver:") { return "git dependencies with a #semver: range are not supported yet; pin a tag or commit (#58)" }
+    if spec.starts_with("git") || spec.starts_with("bitbucket:") || spec.starts_with("ssh:") { return "only GitHub and GitLab git dependencies are supported (#58)" }
+    if spec.starts_with("http:") { return "plain-http tarball URLs are not supported; use https" }
+    if spec.starts_with("https:") { return "only tarball URLs (.tgz, .tar.gz) and GitHub/GitLab repositories are supported" }
+    if spec.starts_with("workspace:") { return "no workspace member has this name" }
+    if spec.starts_with("file:") || spec.starts_with("link:") { return "local folders are supported only as dependencies of the project or a workspace member" }
+    "this kind of dependency spec is not supported"
+}
+
 priv fn process_want(mut e: Engine, w0: Want) needs { std.sys.Fs, bnpm.sys.Native } {
     let w = w0.clone()
     // names become folders under node_modules: "../x" must never get that far
@@ -99,7 +110,7 @@ priv fn process_want(mut e: Engine, w0: Want) needs { std.sys.Fs, bnpm.sys.Nativ
     }
     if unsupported(w.spec) {
         if w.optional { return }
-        e.errors.push("${w.alias}@${w.spec}: only registry specs are supported in this version")
+        e.errors.push("${w.alias}@${w.spec}: ${unsupported_reason(w.spec)}")
         return
     }
     let unlocked = (w.parent.is_empty() || w.parent.starts_with(IMPORTER)) && (e.cfg.unlocked.contains("*") || e.cfg.unlocked.contains(w.alias))
@@ -330,7 +341,7 @@ priv fn drain(mut e: Engine, timeout_ms: i32) -> i32 needs { std.sys.Fs, bnpm.sy
             on_remote_body(mut e, url, body)
         } else {
             for w in e.remote_wait.remove(url) ?? [] {
-                if !w.optional { e.errors.push("cannot download ${w.alias} from $url (status $status)") }
+                if !w.optional { e.errors.push("cannot download ${w.alias} from $url: ${status_text(status)}") }
             }
         }
     }

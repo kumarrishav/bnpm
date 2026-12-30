@@ -5,6 +5,64 @@ a minor or patch release may contain breaking changes, which are listed under **
 
 ## Unreleased
 
+### Fixed
+
+- `bnpm pack` and `bnpm publish` copied `workspace:` and `catalog:` specs into the published
+  package.json, so nobody could install the package. They are now resolved as pnpm does
+  (`workspace:^` → `^1.2.3`, `catalog:` → the catalog's range), and a spec that cannot be
+  resolved stops the publish ([#22](https://github.com/kumarrishav/bnpm/issues/22)).
+- `bnpm pack` and `bnpm publish` now run lifecycle scripts in npm's order: `prepack`,
+  `prepare`, `postpack`, and for publish also `prepublishOnly`, `publish` and `postpublish`
+  (`--ignore-scripts` skips them). A missing token is reported before any script runs
+  ([#23](https://github.com/kumarrishav/bnpm/issues/23)).
+- `bnpm install <pkg>` (and `bnpm i -D <pkg>`) printed "Already up to date" and did nothing.
+  It now adds the packages, as `bnpm add` does, like npm, pnpm and Bun. `bnpm ci <pkg>` is an
+  error ([#21](https://github.com/kumarrishav/bnpm/issues/21)).
+- The commands of workspace members and of `file:`/`link:` folders were not linked into
+  `node_modules/.bin`, so `bnpm exec <cmd>` and scripts could not find them. They are now
+  linked like registry packages' commands ([#25](https://github.com/kumarrishav/bnpm/issues/25)).
+- The project's own `peerDependencies` were not installed. Required peers that the project does
+  not also list as a dependency are now installed, as npm, pnpm and Bun do
+  ([#26](https://github.com/kumarrishav/bnpm/issues/26)).
+
+### Breaking
+
+- A project with its own required `peerDependencies` gets `peer` lines in `bnpm-lock.json`'s
+  `specs`, so its lockfile must be refreshed once with `bnpm install` (`bnpm ci` reports it
+  as out of date until then).
+- `bnpm exec -- <cmd>` ran `--` as the command; a leading `--` is now dropped, as npm does.
+  `bnpm run <script> -- <args>` also passes the arguments without the `--`
+  ([#28](https://github.com/kumarrishav/bnpm/issues/28)).
+- `bnpm version patch` printed bnpm's own version and exited 0. Bumping the package version is
+  not implemented yet, so it now fails with a message instead
+  ([#29](https://github.com/kumarrishav/bnpm/issues/29)).
+- The migration guide still said `--filter <member> add` differs from pnpm
+  ([#40](https://github.com/kumarrishav/bnpm/issues/40)).
+- `--offline` no longer falls back to the network: an install uses only the metadata cache and
+  the store and fails, naming the package, when something is missing. `--prefer-offline` keeps
+  the old behaviour ([#37](https://github.com/kumarrishav/bnpm/issues/37)).
+- `--dry-run` (pack, publish) and `--json` (audit) are refused by other commands instead of
+  being silently ignored; `bnpm install --dry-run` used to install for real
+  ([#27](https://github.com/kumarrishav/bnpm/issues/27)).
+- bnpm now finds the project from any folder inside it, using the nearest `package.json` at
+  or above the current folder, as npm, pnpm and Bun do
+  ([#33](https://github.com/kumarrishav/bnpm/issues/33)).
+- Scripts get the rest of npm's environment: `INIT_CWD`, `npm_lifecycle_script`,
+  `npm_package_json`, `npm_package_config_*`, `npm_node_execpath` and `NODE`, and
+  `npm_execpath` is now the bnpm binary's full path
+  ([#34](https://github.com/kumarrishav/bnpm/issues/34)).
+- Links in workspace members' `node_modules` (and to folders inside the project) were
+  absolute, so moving or mounting the repository elsewhere broke them. They are now relative,
+  like the root's ([#36](https://github.com/kumarrishav/bnpm/issues/36)).
+- Network errors say what happened ("could not resolve the host name", "404 Not Found")
+  instead of raw libcurl codes, and unsupported dependency specs say why (`#semver:` git
+  ranges, Bitbucket, plain-http tarballs) ([#35](https://github.com/kumarrishav/bnpm/issues/35)).
+- Commands run in a folder without a `package.json` now act on the nearest one above it
+  (they used to fail with "no package.json"). `init`, `dlx`, `store` and `cache` are
+  unchanged.
+- With `engine-strict=true` in `.npmrc`, an install now fails when the `node` on `PATH` does not
+  satisfy `engines.node` (bnpm used to ignore the setting).
+
 ### Added
 
 - Warnings when bnpm resolves: a peer dependency outside the requested range or missing, and
@@ -16,11 +74,6 @@ a minor or patch release may contain breaking changes, which are listed under **
 - Settings in the project's `.npmrc` and `pnpm-workspace.yaml` that bnpm does not support are
   named in one warning instead of being ignored silently
   ([#30](https://github.com/kumarrishav/bnpm/issues/30)).
-
-### Breaking
-
-- With `engine-strict=true` in `.npmrc`, an install now fails when the `node` on `PATH` does not
-  satisfy `engines.node` (bnpm used to ignore the setting).
 
 ## 0.3.4 — 2026-12-29
 

@@ -130,6 +130,22 @@ pub fn read_project(text: str) -> Project fails { LockError } {
     }
 }
 
+/// Required peers the project does not list in any other section: npm, pnpm and Bun install a
+/// project's own peerDependencies too. A peer also listed as a (dev) dependency follows that
+/// listing, so `--prod` leaves out a library's peer that is also its devDependency.
+pub fn required_peers(p: Project) -> Vec<bnpm.meta.Dep> {
+    let out: Vec<bnpm.meta.Dep> = []
+    for d in p.peer_deps {
+        if p.peer_optional.contains(d.name) { continue }
+        let listed = false
+        for sect in [p.deps.clone(), p.dev_deps.clone(), p.optional_deps.clone()] {
+            for x in sect { if x.name == d.name { listed = true } }
+        }
+        if !listed { out.push(d.clone()) }
+    }
+    out
+}
+
 /// The root specs a lockfile is valid for, one canonical line each.
 pub fn spec_lines(p: Project, include_dev: bool) -> Vec<str> {
     let lines: Vec<str> = []
@@ -138,6 +154,7 @@ pub fn spec_lines(p: Project, include_dev: bool) -> Vec<str> {
         for d in p.dev_deps { lines.push("dev ${d.name} ${d.spec}") }
     }
     for d in p.optional_deps { lines.push("optional ${d.name} ${d.spec}") }
+    for d in required_peers(p) { lines.push("peer ${d.name} ${d.spec}") }
     // inputs that change the install without changing a dependency range
     for d in p.overrides { lines.push("override ${d.name} ${d.spec}") }
     for d in p.patches { lines.push("patch ${d.name} ${d.spec}") }

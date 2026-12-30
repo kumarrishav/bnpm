@@ -1,9 +1,48 @@
 /// pack and publish.
 namespace bnpm
 
-priv fn cmd_pack(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Stdio, bnpm.sys.Native } fails { CliError } {
+/// The enclosing workspace's root, or `root` itself when it is not a member.
+priv fn workspace_of(root: str) -> str needs { std.sys.Fs, bnpm.sys.Native } {
+    let (ws, _) = enclosing_workspace(root) ?? (root.clone(), "")
+    ws
+}
+
+/// package.json as it is published: `workspace:` and `catalog:` specs resolved against the
+/// workspace (or the project's own catalogs).
+priv fn manifest_for_publish(root: str, ws: str) -> str needs { std.sys.Fs, bnpm.sys.Native } fails { CliError } {
+    let text = read_text("$root/package.json") ?? fail CliError { what: "no package.json in $root" }
+    if !text.contains("workspace:") && !text.contains("catalog:") { return text }
+    let wp = load_project(ws)?
+    let versions: Vec<bnpm.meta.Dep> = []
+    for m in members(ws, wp) {
+        if !m.project.name.is_empty() && !m.project.version.is_empty() {
+            versions.push(bnpm.meta.Dep { name: m.project.name.clone(), spec: m.project.version.clone() })
+        }
+    }
+    published_manifest(text, versions, catalogs(ws, wp))?
+}
+
+/// Runs the package's `stage` script, if it has one, as npm runs pack and publish hooks.
+priv fn run_hook(root: str, ws: str, stage: str, command: str, o: Opts) needs { std.sys.Fs, std.sys.Env, bnpm.sys.Native } fails { CliError } {
+    if o.ignore_scripts { return }
+    let p = load_project(root)?
+    let path = if ws == root { "$root/node_modules/.bin" } else { "$root/node_modules/.bin:$ws/node_modules/.bin" }
+    for s in p.scripts {
+        if s.name == stage {
+            let rc = bnpm.sys.Native.run(root, "${script_env(root, stage, command)}${s.spec}", path)
+            if rc != 0 { fail CliError { what: "$stage script exited $rc" } }
+        }
+    }
+}
+
+/// `bnpm pack`: prepack, prepare, the tarball, postpack (as npm).
+priv fn cmd_pack(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, bnpm.sys.Native } fails { CliError } {
     let root = project_root(o)?
-    let p = try { bnpm.pack.pack(root)? } catch { bnpm.pack.PackError { what } => fail CliError { what } }
+    let ws = workspace_of(root)
+    run_hook(root, ws, "prepack", "pack", o)?
+    run_hook(root, ws, "prepare", "pack", o)?
+    let manifest = manifest_for_publish(root, ws)?
+    let p = try { bnpm.pack.pack(root, manifest)? } catch { bnpm.pack.PackError { what } => fail CliError { what } }
     let digest: Vec<u8> = Vec.filled(64, 0u8)
     let _ = bnpm.sys.Native.sha512(p.bytes, mut digest)
     let integ = bnpm.store.Integrity { algo: "sha512", digest }
@@ -19,34 +58,45 @@ priv fn cmd_pack(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Stdio, bnpm.sys.Nati
     }
     out.push(if o.dry_run { "(dry run) ${p.file}\n" } else { "${p.file}\n" })
     std.sys.Stdio.write_out(out) ?? ()
+    run_hook(root, ws, "postpack", "pack", o)?
     0
 }
 
 // ------------------------------------------------------------------ link
 
 /// `bnpm publish`: packs like `bnpm pack` and PUTs npm's publish document (manifest + dist +
-/// base64 tarball) to the package's registry with the matching .npmrc token.
+/// base64 tarball) to the package's registry with the matching .npmrc token. Scripts run in
+/// npm's order: prepublishOnly, prepack, prepare, (pack), postpack, (upload), publish,
+/// postpublish; a dry run stops before the upload.
 priv fn cmd_publish(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, bnpm.sys.Native } fails { CliError } {
     let root = project_root(o)?
     let pj = try { std.sys.Fs.read("$root/package.json")? } catch { std.sys.IoError { .. } => fail CliError { what: "no package.json" } }
-    let (private, desc, pub_reg) = try {
+    let (private, desc, pub_reg, pkg_name) = try {
         let c = std.json.Cursor.new(pj)
         let pr = c.bool_or("private", false)?
         let d = c.str_or("description", "")?
         let r = if c.opt_field("publishConfig")? is .Some(pc) { pc.str_or("registry", "")? } else { "" }
-        (pr, d, r)
+        (pr, d, r, c.str_or("name", "")?)
     } catch {
         std.json.Bad { .. } => fail CliError { what: "package.json is not valid JSON" }
     }
     if private { fail CliError { what: "this package is private (\"private\": true); refusing to publish" } }
-    let p = try { bnpm.pack.pack(root)? } catch { bnpm.pack.PackError { what } => fail CliError { what } }
     let rc = load_npmrc(root)
     let base0 = if !pub_reg.is_empty() { pub_reg.clone() } else { std.sys.Env.var("BNPM_REGISTRY") ?? (if rc.registry.is_empty() { "https://registry.npmjs.org/" } else { rc.registry.clone() }) }
-    let base1 = bnpm.npmrc.registry_for(rc, base0, p.name)
+    let base1 = bnpm.npmrc.registry_for(rc, base0, pkg_name)
     let reg = if base1.ends_with("/") { base1[0..base1.len() - 1].clone() } else { base1 }
     let token = bnpm.npmrc.token_for(rc, reg)
     apply_http_policy(rc)
     check_registry("$reg/", "registry")?
+    // before any build script runs, so a missing token does not cost a build
+    if !o.dry_run && token.is_empty() { fail CliError { what: "no auth token for $reg: add //host/:_authToken=... to .npmrc" } }
+    let ws = workspace_of(root)
+    run_hook(root, ws, "prepublishOnly", "publish", o)?
+    run_hook(root, ws, "prepack", "publish", o)?
+    run_hook(root, ws, "prepare", "publish", o)?
+    let manifest = manifest_for_publish(root, ws)?
+    let p = try { bnpm.pack.pack(root, manifest)? } catch { bnpm.pack.PackError { what } => fail CliError { what } }
+    run_hook(root, ws, "postpack", "publish", o)?
     let sha512: Vec<u8> = Vec.filled(64, 0u8)
     let _ = bnpm.sys.Native.sha512(p.bytes, mut sha512)
     let sha1: Vec<u8> = Vec.filled(20, 0u8)
@@ -57,7 +107,7 @@ priv fn cmd_publish(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdi
     let short = parts[parts.len() - 1].clone()
     let tarball_url = "$reg/${p.name}/-/$short-${p.version}.tgz"
     // the version document: package.json itself plus _id and dist
-    let pjs = (std.text.from_utf8_slice(pj) ?? "{}").trim().clone()
+    let pjs = manifest.trim().clone()
     let inner = pjs[1..pjs.len() - 1].trim().clone()
     let ver_doc = "{\"_id\":${json_q("${p.name}@${p.version}")},\"dist\":{\"integrity\":${json_q(integrity)},\"shasum\":${json_q(std.enc.hex_str(sha1))},\"tarball\":${json_q(tarball_url)}}${if inner.is_empty() { "" } else { ",$inner" }}}"
     let access = if o.access.is_empty() { "null" } else { json_q(o.access) }
@@ -67,7 +117,6 @@ priv fn cmd_publish(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdi
         std.sys.Stdio.write_out("$out(dry run: nothing published)\n") ?? ()
         return 0
     }
-    if token.is_empty() { fail CliError { what: "no auth token for $reg: add //host/:_authToken=... to .npmrc" } }
     let esc = p.name.replace("/", "%2f")
     let status = bnpm.sys.Native.http_put("$reg/$esc", doc, token)
     if status == -6 { fail CliError { what: "refusing to send your token to $reg over plain http: publish to an https registry (http is fine only on this machine)" } }
@@ -75,8 +124,10 @@ priv fn cmd_publish(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdi
     let resp: Vec<u8> = Vec.filled(n.to_u64(), 0u8)
     let _ = bnpm.sys.Native.http_take(mut resp)
     let msg = std.text.from_utf8_slice(resp) ?? ""
-    if status < 200 || status >= 300 { fail CliError { what: "publish failed (status $status): $msg" } }
+    if status < 200 || status >= 300 { fail CliError { what: "publish failed: ${bnpm.install.status_text(status)}${if msg.is_empty() { "" } else { ": $msg" }}" } }
     std.sys.Stdio.write_out("$out+ ${p.name}@${p.version}\n") ?? ()
+    run_hook(root, ws, "publish", "publish", o)?
+    run_hook(root, ws, "postpublish", "publish", o)?
     0
 }
 
