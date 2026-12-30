@@ -32,6 +32,7 @@
 #else
 #include <dirent.h>
 #include <linux/fs.h>
+#include <sys/statfs.h>
 #include <openssl/sha.h>
 #include <sys/ioctl.h>
 #endif
@@ -50,11 +51,11 @@ static int cpath(char *dst, const uint8_t *p, size_t n) {
 
 // ---------------------------------------------------------------- libcurl binding
 //
-// On Linux, distribution libcurl drags in ~30 shared libraries (LDAP, Kerberos, SSH, GnuTLS,
-// ...). Loading them costs several milliseconds at every process start, so libcurl is opened
-// with dlopen the first time the network is actually needed; repeat and warm installs never
-// load it. macOS links it directly (it lives in the shared cache and costs nothing).
-#ifdef __linux__
+// libcurl drags in many shared libraries (Linux: LDAP, Kerberos, SSH, GnuTLS, ...; macOS: the
+// Security, Kerberos and LDAP frameworks). Loading them costs milliseconds at every process
+// start (macOS: about 3.5 ms, an empty program linked with and without -lcurl), so libcurl is
+// opened with dlopen the first time the network is actually needed; `run`, `exec`, `ls`,
+// `why` and repeat installs never load it.
 #include <dlfcn.h>
 #define CURL_FNS(X) X(curl_global_init) X(curl_multi_init) X(curl_share_init) X(curl_share_setopt) \
     X(curl_multi_setopt) X(curl_multi_add_handle) X(curl_multi_perform) X(curl_multi_info_read) \
@@ -65,8 +66,12 @@ static int cpath(char *dst, const uint8_t *p, size_t n) {
 CURL_FNS(DECL)
 #undef DECL
 static int load_curl(void) {
+#ifdef __APPLE__
+    void *h = dlopen("/usr/lib/libcurl.4.dylib", RTLD_NOW | RTLD_LOCAL);
+#else
     void *h = dlopen("libcurl.so.4", RTLD_NOW | RTLD_LOCAL);
     if (!h) h = dlopen("libcurl.so", RTLD_NOW | RTLD_LOCAL);
+#endif
     if (!h) return -1;
 #define LOAD(f) if (!(p_##f = (__typeof__(f) *)dlsym(h, #f))) return -1;
     CURL_FNS(LOAD)
@@ -91,9 +96,6 @@ static int load_curl(void) {
 #define curl_slist_append (*p_curl_slist_append)
 #define curl_multi_wakeup (*p_curl_multi_wakeup)
 #define curl_slist_free_all (*p_curl_slist_free_all)
-#else
-static int load_curl(void) { return 0; }
-#endif
 
 // ---------------------------------------------------------------- HTTP engine
 
@@ -147,6 +149,8 @@ static struct {
     int http1;
     int trace_net;         // BNPM_NET_TRACE=1: per-request phase timings on stderr
     struct timespec t0;    // engine start, for trace timestamps
+
+    int ca_path;           // Linux: verify with /etc/ssl/certs' hashed links (see ca_dir_usable)
 } G = { .mu = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER };
 
 static double ms_since(const struct timespec *a) {
@@ -476,6 +480,33 @@ static int ensure_started(void) {
     return rc;
 }
 
+#ifndef __APPLE__
+// Whether TLS should look certificates up in /etc/ssl/certs by hash instead of loading the
+// whole bundle file: on AWS (Ubuntu 24.04, OpenSSL 3.0) this measured about 15 ms faster per
+// add and 90 ms per clean install. Only when the folder really has OpenSSL's hash links
+// (Debian, Ubuntu, Alpine; not Fedora's /etc/pki layout), and never when the user points
+// OpenSSL elsewhere (SSL_CERT_FILE / SSL_CERT_DIR) or sets BNPM_CA=bundle.
+static int ca_dir_usable(void) {
+    const char *e = getenv("BNPM_CA");
+    if (e && !strcmp(e, "bundle")) return 0;
+    if (getenv("SSL_CERT_FILE") || getenv("SSL_CERT_DIR")) return 0;
+    DIR *d = opendir("/etc/ssl/certs");
+    if (!d) return 0;
+    int found = 0;
+    struct dirent *de;
+    while (!found && (de = readdir(d))) {
+        const char *n = de->d_name;
+        size_t l = strlen(n);
+        if (l < 10 || n[8] != '.') continue;
+        int hex = 1;
+        for (int i = 0; i < 8; i++) if (!isxdigit((unsigned char)n[i])) hex = 0;
+        if (hex && isdigit((unsigned char)n[9])) found = 1;
+    }
+    closedir(d);
+    return found;
+}
+#endif
+
 static int engine_start(void) {
     int32_t max_conns = G.max_conns;
     if (!G.configured) return -5;
@@ -486,6 +517,10 @@ static int engine_start(void) {
     double t_load = ms_since(&G.t0);
     if (curl_global_init(CURL_GLOBAL_DEFAULT) != 0) return -1;
     if (G.trace_net) fprintf(stderr, "net: load libcurl %.1fms, global init %.1fms\n", t_load, ms_since(&G.t0) - t_load);
+
+#ifndef __APPLE__
+    G.ca_path = ca_dir_usable();
+#endif
     G.multi = curl_multi_init();
     G.share = curl_share_init();
     curl_share_setopt(G.share, CURLSHOPT_SHARE, CURL_LOCK_DATA_DNS);
@@ -607,6 +642,10 @@ static int32_t submit_job(uint64_t id, const uint8_t *url, size_t url_len, uint3
     curl_easy_setopt(e, CURLOPT_PROTOCOLS_STR, "https,http"); // URL checked above
     curl_easy_setopt(e, CURLOPT_SSL_VERIFYPEER, 1L);
     curl_easy_setopt(e, CURLOPT_SSL_VERIFYHOST, 2L);
+    if (G.ca_path) {
+        curl_easy_setopt(e, CURLOPT_CAINFO, (char *)NULL);
+        curl_easy_setopt(e, CURLOPT_CAPATH, "/etc/ssl/certs");
+    }
     curl_easy_setopt(e, CURLOPT_CONNECTTIMEOUT_MS, 10000L);
     curl_easy_setopt(e, CURLOPT_LOW_SPEED_LIMIT, 1L);
     curl_easy_setopt(e, CURLOPT_LOW_SPEED_TIME, 10L);
@@ -772,6 +811,20 @@ int32_t bn_sha1(const uint8_t *p, size_t n, uint8_t *out, size_t out_len) {
 // link() call instead of open/open/ioctl/close/unlink/link.
 static int no_reflink;
 
+// Decides no_reflink up front from the store's filesystem, before the first package is linked:
+// ext2/3/4 and tmpfs never reflink. Without this, the first packages (the largest, such as
+// next with 6,790 files) went through the per-file lstat + reflink attempt + path link()
+// fallback on one thread before the first failed reflink flipped the flag; with a cold page
+// cache that made warm installs about 2x slower than Bun on AWS (ext4).
+static int reflink_probed;
+static void probe_reflink(const char *store_path) {
+    if (__atomic_exchange_n(&reflink_probed, 1, __ATOMIC_ACQ_REL)) return;
+    struct statfs fs;
+    if (statfs(store_path, &fs) != 0) return;
+    if (fs.f_type == 0xEF53 /* ext2/3/4 */ || fs.f_type == 0x01021994 /* tmpfs */)
+        __atomic_store_n(&no_reflink, 1, __ATOMIC_RELAXED);
+}
+
 static int copy_one(const char *s, const char *d, mode_t mode) {
     if (__atomic_load_n(&no_reflink, __ATOMIC_RELAXED)) {
         if (link(s, d) == 0) return 0;
@@ -933,9 +986,61 @@ static int link_from_list(const char *s, const char *d) {
 
 // Copy of a file or whole directory tree. macOS: one clonefile (APFS copy-on-write).
 // Linux: per-file reflink, falling back to an in-kernel copy. Returns 0 or errno.
+static int clone_paths(const char *s, const char *d);
+
 int32_t bn_clone(const uint8_t *src, size_t sn, const uint8_t *dst, size_t dn) {
     char s[PATH_MAX], d[PATH_MAX];
     if (cpath(s, src, sn) || cpath(d, dst, dn)) return EINVAL;
+    return clone_paths(s, d);
+}
+
+// Clones many store packages into the project at once. Linking is I/O-bound: with a cold page
+// cache every link and directory read waits on the disk, and the disk serves many requests at
+// once, so this uses more threads than cores (on AWS, 2 vCPUs: a warm Next.js install with a
+// cold cache took 942 ms on 2 threads and 634 ms on 8; Bun 873 ms). `list` holds NUL-separated
+// "src", "dst" pairs; errs[i] gets pair i's result (0, or an errno; EEXIST: already there).
+typedef struct { char **src, **dst; uint64_t *errs; size_t n; size_t next; } CloneBatch;
+static void *clone_batch_worker(void *arg) {
+    CloneBatch *b = arg;
+    for (;;) {
+        size_t i = __atomic_fetch_add(&b->next, 1, __ATOMIC_RELAXED);
+        if (i >= b->n) break;
+        b->errs[i] = (uint64_t)clone_paths(b->src[i], b->dst[i]);
+    }
+    return NULL;
+}
+int32_t bn_clone_batch(const uint8_t *list, size_t ln, int32_t threads, uint64_t *errs, size_t ne) {
+    char *buf = malloc(ln + 1);
+    if (!buf) return ENOMEM;
+    memcpy(buf, list, ln);
+    buf[ln] = 0;
+    size_t cap = ne, n = 0;
+    char **src = calloc(cap ? cap : 1, sizeof(char *)), **dst = calloc(cap ? cap : 1, sizeof(char *));
+    if (!src || !dst) { free(buf); free(src); free(dst); return ENOMEM; }
+    size_t at = 0;
+    while (at < ln && n < cap) {
+        char *a = buf + at; at += strlen(a) + 1;
+        if (at > ln) break;
+        char *b = buf + at; at += strlen(b) + 1;
+        src[n] = a; dst[n] = b; n++;
+    }
+    CloneBatch cb = { src, dst, errs, n, 0 };
+#ifndef __APPLE__
+    // decide reflink support before the threads start, so none of them races the probe
+    if (n > 0) probe_reflink(src[0]);
+#endif
+    int t = threads < 1 ? 1 : threads > 64 ? 64 : threads;
+    if ((size_t)t > n) t = (int)n;
+    pthread_t th[64];
+    int started = 0;
+    for (int k = 1; k < t; k++) if (pthread_create(&th[started], NULL, clone_batch_worker, &cb) == 0) started++;
+    clone_batch_worker(&cb);
+    for (int k = 0; k < started; k++) pthread_join(th[k], NULL);
+    free(buf); free(src); free(dst);
+    return 0;
+}
+
+static int clone_paths(const char *s, const char *d) {
 #ifdef __APPLE__
     if (clonefile(s, d, CLONE_NOFOLLOW | CLONE_NOOWNERCOPY) == 0) return 0;
     int e = errno;
@@ -945,6 +1050,7 @@ int32_t bn_clone(const uint8_t *src, size_t sn, const uint8_t *dst, size_t dn) {
 #else
     struct stat st;
     if (lstat(d, &st) == 0) return EEXIST;
+    probe_reflink(s);
     if (__atomic_load_n(&no_reflink, __ATOMIC_RELAXED)) {
         int lr = link_from_list(s, d);
         if (lr == 0) return 0;

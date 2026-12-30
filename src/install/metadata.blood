@@ -88,7 +88,7 @@ priv fn parent_pinned(e: Engine, parent_key: str) -> bool {
 }
 
 /// A spec naming one exact version ("8.44.0"), not a range or tag.
-priv fn is_exact_version(spec: str) -> bool {
+pub fn is_exact_version(spec: str) -> bool {
     let t = spec.trim()
     if t.is_empty() || !(t.byte(0) >= '0' && t.byte(0) <= '9') { return false }
     for i in 0..t.len() {
