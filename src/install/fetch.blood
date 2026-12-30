@@ -86,7 +86,7 @@ priv fn want_tarball(mut e: Engine, i: u64) needs { std.sys.Fs, bnpm.sys.Native 
 priv fn build_plan(e: Engine) -> Plan needs { bnpm.sys.Native } {
     if !e.cfg.global { return Plan { g: Graph {} } }
     for n in e.g.nodes {
-        if n.has_install_script && e.cfg.trusted.contains(n.name) && !n.skip { return Plan { g: Graph {} } }
+        if n.has_install_script && !n.skip && bnpm.lock.build_allowed(e.cfg.trusted, n.name, n.version, n.source) is .Some(a) && a { return Plan { g: Graph {} } }
     }
     let hashes = bnpm.gvs.closure_hashes(e.g)
     let owner: Vec<bool> = []
@@ -101,9 +101,10 @@ priv fn build_plan(e: Engine) -> Plan needs { bnpm.sys.Native } {
 /// The project-local copy of a freshly unpacked package (the same files `bnpm.link` would
 /// create later, which then finds them in place).
 priv fn early_local_copy(vdir: str, store: str, key: str, store_key: str) needs { std.sys.Fs, bnpm.sys.Native } {
-    let at = if key.starts_with("@") { (key[1..].rfind("@") ?? 0) + 1 } else { key.rfind("@") ?? 0 }
+    let bk = base_key(key)
+    let at = if bk.starts_with("@") { (bk[1..].rfind("@") ?? 0) + 1 } else { bk.rfind("@") ?? 0 }
     if at == 0 { return }
-    let name = key[0..at].clone()
+    let name = bk[0..at].clone()
     if !bnpm.meta.valid_name(name) { return }
     let base = "$vdir/${key_dir(key)}/node_modules"
     let dest = "$base/$name"
@@ -172,6 +173,11 @@ priv fn extract_worker(store: str, plan: Plan, vdir: str) -> Vec<Outcome> needs 
 pub fn run(cfg: Config, wants: Vec<bnpm.meta.Dep>, wants_optional: Vec<bnpm.meta.Dep>, members: Vec<MemberWant>, move lock: Graph) -> (Graph, Stats, Vec<str>) needs { std.tasks.Tasks, std.sys.Fs, bnpm.sys.Native } fails { InstallError } {
     let e = Engine { cfg: cfg.clone(), g: Graph {}, lock }
     e.now_ms = bnpm.sys.Native.now_ms()
+    for d in cfg.imported {
+        let vs = e.prefer.remove(d.name) ?? []
+        vs.push(d.spec.clone())
+        e.prefer.insert(d.name.clone(), move vs)
+    }
     e.stats.tracing = cfg.trace
     // one metadata folder per registry in use (default and .npmrc scopes)
     bnpm.sys.best_effort_mkdirs("${cfg.store}/meta/${reg_dir(cfg, "x")}")
@@ -259,6 +265,8 @@ pub fn run(cfg: Config, wants: Vec<bnpm.meta.Dep>, wants_optional: Vec<bnpm.meta
         let msg = std.text.join(e.errors, "\n  ")
         fail InstallError { what: msg }
     }
+    // one copy per set of peers where importers need different ones (#41)
+    e.g = peer_variants(e.g)
     (e.g, e.stats, final_warnings(e))
 }
 

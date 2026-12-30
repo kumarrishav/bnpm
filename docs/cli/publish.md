@@ -19,6 +19,18 @@ packs them. Install first so they are on disk.
 
 ## bnpm publish
 
+::: warning Experimental
+`bnpm publish` covers publishing with a token from `.npmrc`, on an account or package that does
+not require two-factor authentication for each publish. It runs npm's lifecycle scripts
+(`prepublishOnly`, `prepack`, `prepare`, `postpack`, `publish`, `postpublish`), rewrites
+`workspace:` and `catalog:` versions, and packs `bundleDependencies`.
+
+Not supported yet: one-time passwords (`--otp`), `publishConfig` field overrides, trusted
+publishing from CI (OIDC), provenance, and publishing every workspace member (`publish -r`).
+For those, publish with npm or pnpm. They are planned after 1.0
+([#50](https://github.com/kumarrishav/bnpm/issues/50)).
+:::
+
 Publishes the package to the registry.
 
 ```sh
@@ -44,4 +56,4 @@ There is no `bnpm login`. Create a token on your registry and add it to `~/.npmr
 
 To publish somewhere else, set `publishConfig.registry` in `package.json`.
 
-bnpm does not add provenance yet. If you need it, publish with npm.
+bnpm does not add provenance yet (see the note above). If you need it, publish with npm.

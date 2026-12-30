@@ -83,6 +83,22 @@ Either way bnpm edits the member's `package.json` and installs from the root, so
 `--filter` was ignored by `add` and `remove`, which changed the root `package.json`, and `bnpm add` in a member's folder created a second `bnpm-lock.json` there. Edit the member's `package.json` and run `bnpm install` at the root on those versions.
 :::
 
+## Members with different peer versions
+
+When members use different versions of a peer dependency, such as React 17 in one member and
+React 18 in another, a package that needs that peer gets one copy per version, as pnpm does.
+Each member then loads only its own React. The copies show up in `bnpm-lock.json` with the peer
+in the key:
+
+```json
+"use-sync-external-store@1.2.0(react@17.0.2)": { ... },
+"use-sync-external-store@1.2.0(react@18.3.1)": { ... }
+```
+
+Peers come from each member's own dependencies. A package with only one set of peers keeps its
+plain `name@version` key, so a project without conflicting peers gets the same lockfile as
+before. bnpm 0.3.4 and earlier cannot read a lockfile with these copies.
+
 ## Catalogs
 
 A catalog keeps a version in one place for every member. In `pnpm-workspace.yaml`:
