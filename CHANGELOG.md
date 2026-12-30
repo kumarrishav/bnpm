@@ -69,6 +69,10 @@ a minor or patch release may contain breaking changes, which are listed under **
 
 ### Added
 
+- package.json's package manager pins are checked on every install: `"packageManager":
+  "bnpm@x"` stops an incompatible bnpm (`^x`), another package manager there is a warning, and
+  npm's `devEngines.packageManager` / `devEngines.runtime` warn on a mismatch (an error with
+  engine-strict or `"onFail": "error"`) ([#47](https://github.com/kumarrishav/bnpm/issues/47)).
 - Warnings when bnpm resolves: a peer dependency outside the requested range or missing, and
   deprecated versions (direct dependencies with npm's message, the rest summarized)
   ([#32](https://github.com/kumarrishav/bnpm/issues/32)).

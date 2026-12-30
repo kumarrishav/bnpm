@@ -9,6 +9,12 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Proc
     provide { bnpm.sys.Native } {
         try {
             let o = workspace_route(find_project(parse_args(std.os.args())?))?
+            // the project's package manager and runtime pins hold for every install, also one
+            // with nothing to do (#47)
+            if needs_pool(o.cmd) && o.cmd != "dlx" {
+                let root = try { std.sys.Fs.resolve(o.dir)? } catch { std.sys.IoError { .. } => o.dir.clone() }
+                check_package_manager(root)?
+            }
             if o.cmd == "install" && up_to_date(o) { return 0 }
             if needs_pool(o.cmd) {
                 // worker threads start only when there is install work
