@@ -134,6 +134,14 @@ mkdir -p "$work/nogit"; cd "$work/nogit"; echo '{"name":"nogit","dependencies":{
 printf 'allow-git=none\n' > .npmrc
 if "$bin" install > "$work/nogit.out" 2>&1; then fail "allow-git=none should refuse a git dependency"; fi; has "$work/nogit.out" 'allow-git=none'; ok
 
+step "global installs: add -g, list -g, remove -g, setup"
+mkdir -p "$work/gl"; cd "$work/gl"; export BNPM_HOME="$work/gl-home"
+"$bin" add -g semver@7.6.0 >/dev/null; [ "$("$BNPM_HOME/bin/semver" 1.2.3)" = 1.2.3 ] || fail "global semver command"
+"$bin" list -g | grep -q '^semver@7.6.0' || fail "list -g"; [ ! -e package.json ] || fail "add -g touched the current folder"
+"$bin" remove -g semver >/dev/null; [ ! -e "$BNPM_HOME/bin/semver" ] || fail "remove -g left the command"
+HOME="$work/gl" SHELL=/bin/zsh "$bin" setup >/dev/null; grep -q "$BNPM_HOME/bin" "$work/gl/.zshrc" || fail "setup did not add the PATH line"
+unset BNPM_HOME; ok
+
 step "add flags: -E, --save-prefix=, -O, --save-peer; run --if-present; -C"
 mkdir -p "$work/flags"; cd "$work/flags"; echo '{"name":"flags","version":"1.0.0","scripts":{"hi":"echo hi"}}' > package.json
 "$bin" add -E ms >/dev/null; has package.json '"ms":"2.1.3"'

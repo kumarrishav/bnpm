@@ -80,6 +80,12 @@ a minor or patch release may contain breaking changes, which are listed under **
 
 ### Added
 
+- Global installs: `bnpm add -g <pkg>` (also `install -g`), `remove -g`, `update -g`,
+  `list -g`, `root -g` and `bin -g`. Each package gets a project of its own in
+  `~/.bnpm/global/<name>` (as pnpm does), installed with the global store, and its commands are
+  linked into `~/.bnpm/bin`; a command another package already provides is refused.
+  `bnpm setup` adds `~/.bnpm/bin` to PATH in the shell's startup file. `BNPM_HOME` moves
+  `~/.bnpm` ([#44](https://github.com/kumarrishav/bnpm/issues/44)).
 - `bnpm approve-builds <pkg>...` approves dependencies' install scripts (`!pkg` denies,
   `--all` approves everything the last install skipped) and builds them right away. It writes
   pnpm's `allowBuilds` to pnpm-workspace.yaml when the project has one, npm's `allowScripts`

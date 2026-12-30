@@ -64,6 +64,7 @@ registry. Tokens are never sent over plain HTTP to another host.
 | Variable | Default | Effect |
 |---|---|---|
 | `BNPM_STORE` | `~/Library/Caches/bnpm/v1` (macOS), `~/.cache/bnpm/v1` (Linux) | Store, metadata cache and global virtual store |
+| `BNPM_HOME` | `~/.bnpm` | Global installs (`bnpm add -g`): packages in `global/`, commands in `bin/` |
 | `BNPM_REGISTRY` | `.npmrc` or npmjs | Default registry |
 | `NPM_TOKEN` | | Token for the default registry (sent to no other host) |
 | `BNPM_LINKER` | `isolated` | `hoisted` for a flat layout |

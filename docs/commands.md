@@ -23,6 +23,8 @@ Each bnpm command next to its pnpm, Bun and npm equivalent.
 | Patch a dependency | `bnpm patch <pkg>` then `bnpm patch-commit <dir>` | `pnpm patch` | `bun patch` | (patch-package) |
 | Link a local package | `bnpm link [<dir>\|<name>]` | `pnpm link` | `bun link` | `npm link` |
 | Import another tool's lockfile | `bnpm import` (also automatic on the first install) | `pnpm import` | (automatic) | — |
+| Install a command globally | `bnpm add -g <pkg>` (also `install -g`), `remove -g`, `update -g`, `list -g` | `pnpm add -g` | `bun add -g` | `npm install -g` |
+| Put global commands on PATH | `bnpm setup` | `pnpm setup` | — | — |
 | Create package.json | `bnpm init` | `pnpm init` | `bun init` | `npm init` |
 | node_modules / bin path | `bnpm root`, `bnpm bin` | `pnpm root`, `pnpm bin` | `bun pm bin` | `npm root` |
 | Store / cache maintenance | `bnpm store path\|prune`, `bnpm cache clean` | `pnpm store` | `bun pm cache` | `npm cache` |

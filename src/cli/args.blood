@@ -26,6 +26,8 @@ priv struct Opts {
     registry: str = ""
     /// run: --if-present exits 0 when the script is missing
     if_present: bool = false
+    /// -g / --global: global installs (#44)
+    global_pkg: bool = false
     /// approve-builds --all: every build the last install skipped
     all: bool = false
 
@@ -189,6 +191,7 @@ priv fn parse_args(args0: Vec<str>) -> Opts fails { CliError } {
         else if a == "--include-workspace-root" { o.include_root = true }
         else if a == "--if-present" { o.if_present = true }
         else if a == "--all" { o.all = true }
+        else if a == "-g" || a == "--global" { o.global_pkg = true }
         else if a == "--no-frozen-lockfile" { o.frozen = false }
         else if a == "--prefer-frozen-lockfile" { }
         else if a == "--loglevel" || a == "--reporter" {
