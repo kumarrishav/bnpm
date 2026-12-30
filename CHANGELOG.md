@@ -69,6 +69,10 @@ a minor or patch release may contain breaking changes, which are listed under **
 
 ### Added
 
+- `package-import-method` (`.npmrc`) / `packageImportMethod` (pnpm-workspace.yaml): `auto`,
+  `clone`, `clone-or-copy`, `hardlink` or `copy`, as in pnpm. On Linux, `copy` or
+  `clone-or-copy` keep an edit in `node_modules` from changing the store (and every other
+  project) through a hard link ([#49](https://github.com/kumarrishav/bnpm/issues/49)).
 - Warnings when bnpm resolves: a peer dependency outside the requested range or missing, and
   deprecated versions (direct dependencies with npm's message, the rest summarized)
   ([#32](https://github.com/kumarrishav/bnpm/issues/32)).

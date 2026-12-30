@@ -36,6 +36,7 @@ save-exact=true                  # bnpm add writes 1.2.3 (or save-prefix=~ for ~
 ignore-scripts=true              # installs run no lifecycle scripts
 package-lock=false               # no bnpm-lock.json (pnpm's lockfile=false works too)
 min-release-age-exclude=@acme/*  # comma-separated, like pnpm's minimumReleaseAgeExclude
+package-import-method=auto       # auto, clone, clone-or-copy, hardlink, copy (see below)
 ```
 
 Flags on the command line (`-E`, `--save-prefix`, `--ignore-scripts`) win over these.
@@ -75,10 +76,30 @@ Network tuning knobs (`BNPM_PIN_RACE`, `BNPM_NETWORK_CONNECTIONS`, `BNPM_STREAMS
 `BNPM_TARBALL_WINDOW`, `BNPM_PINNED_DOCS`, `BNPM_PARALLEL_LATEST`, `BNPM_META_ENCODING`)
 exist for experiments. Their defaults are the measured best.
 
+## How packages are copied into node_modules
+
+`package-import-method` in `.npmrc` (or `packageImportMethod` in `pnpm-workspace.yaml`) is
+pnpm's setting of the same name:
+
+| Value | Linux | Effect |
+| --- | --- | --- |
+| `auto` (default) | clone where the file system can (btrfs, XFS), hard link otherwise (ext4) | fastest |
+| `clone` | clone, and fail where the file system cannot | safe and fast, or an error |
+| `clone-or-copy` | clone, copy where the file system cannot | always safe |
+| `hardlink` | hard link | fastest, uses no extra disk |
+| `copy` | copy | always safe, uses the most disk and time |
+
+A hard link is the store's own file. Editing a file in `node_modules` (to debug, or with
+patch-package) then changes it for every project on the machine that uses that package.
+`clone` and `copy` give each project its own copy. On macOS bnpm always clones (APFS), which is
+already an independent copy, so this setting has no effect there. For dependency patches,
+prefer `bnpm patch`, which never touches the store.
+
 ## Layouts
 
-- **Project-local isolated** (default, like pnpm's). Every package is hard-linked (Linux)
-  or cloned (macOS) from the store into `node_modules/.bnpm`, as soon as it is unpacked.
+- **Project-local isolated** (default, like pnpm's). Every package is cloned (macOS; Linux on
+  btrfs and XFS) or hard-linked (Linux on ext4) from the store into `node_modules/.bnpm`, as
+  soon as it is unpacked. See `package-import-method` below.
   Every package sees only its declared dependencies, and every file really lives inside the
   project, so all bundlers work, including Turbopack, which refuses files outside the
   project.
