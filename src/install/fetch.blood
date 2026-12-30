@@ -312,6 +312,9 @@ priv fn blocked_sources(g: Graph, rc: bnpm.npmrc.NpmRc) -> Vec<str> {
     let out: Vec<str> = []
     for n in g.nodes {
         if n.source.is_empty() || n.skip { continue }
+        // local folders and tarballs are the project's own files (deep ones are only the
+        // workspace members an injected package needs), not code from outside the registry
+        if n.source.starts_with("file:") { continue }
         let git = is_git_source(n.source)
         let all = if git { rc.allow_git == "all" } else { rc.allow_remote == "all" }
         let none = if git { rc.allow_git == "none" } else { rc.allow_remote == "none" }

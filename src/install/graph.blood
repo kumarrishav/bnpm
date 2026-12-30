@@ -84,6 +84,10 @@ pub struct Config {
     pub auto_peers: bool = true
     pub strict_peers: bool = false
     pub quiet_peers: bool = false
+
+    /// Folders packed as packages (file: folders, injected members): spec -> the package.json
+    /// to pack them with, with workspace:/catalog: specs already rewritten (#46, #52)
+    pub local_manifests: Vec<bnpm.meta.Dep> = []
     /// pnpm `packageExtensions` (see bnpm.lock.Project.extensions).
     pub extensions: Vec<bnpm.meta.Dep> = []
     /// `minimumReleaseAgeExclude` / `min-release-age-exclude`: names (or `@scope/*`) the

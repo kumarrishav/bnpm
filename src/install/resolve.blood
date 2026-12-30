@@ -126,7 +126,10 @@ priv fn process_want(mut e: Engine, w0: Want) needs { std.sys.Fs, bnpm.sys.Nativ
     // a file: folder only as the project's (or a member's) own dependency, never from a package
     let lower = rurl0.lower()
     let folder = rurl0.starts_with("file:") && !lower.ends_with(".tgz") && !lower.ends_with(".tar.gz")
-    let rurl = if folder && !(w.parent.is_empty() || w.parent.starts_with(IMPORTER)) { "" } else { rurl0 }
+    // (or a workspace member an injected package depends on, which install prepared)
+    let prepared = false
+    for m in e.cfg.local_manifests { if m.name == rurl0 { prepared = true } }
+    let rurl = if folder && !prepared && !(w.parent.is_empty() || w.parent.starts_with(IMPORTER)) { "" } else { rurl0 }
     if !rurl.is_empty() {
         want_remote(mut e, w, rurl)
         return

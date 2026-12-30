@@ -99,6 +99,24 @@ Peers come from each member's own dependencies. A package with only one set of p
 plain `name@version` key, so a project without conflicting peers gets the same lockfile as
 before. bnpm 0.3.4 and earlier cannot read a lockfile with these copies.
 
+## Install a member as a copy (injected)
+
+A member that depends on another with `workspace:` gets a symlink to its folder. When the shared
+member has a peer dependency, such as React, it then sees its own React rather than the app's.
+Mark it injected, as in pnpm:
+
+```json
+{
+  "dependencies": { "react": "17.0.2", "ui": "workspace:*" },
+  "dependenciesMeta": { "ui": { "injected": true } }
+}
+```
+
+bnpm then installs `ui` as a packed copy (the files `bnpm pack` would include) with its peers
+coming from this app, so two apps on React 17 and 18 each get their own copy. Workspace members
+`ui` depends on are injected the same way. The copy is packed again on every install, so edits
+show up after `bnpm install`.
+
 ## Catalogs
 
 A catalog keeps a version in one place for every member. In `pnpm-workspace.yaml`:

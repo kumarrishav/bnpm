@@ -109,6 +109,11 @@ a minor or patch release may contain breaking changes, which are listed under **
 - `catalog:` and `catalog:<name>` as override values (`"overrides": {"react": "catalog:"}`) take
   the version from that catalog, as pnpm resolves them; a missing entry is an error
   ([#52](https://github.com/kumarrishav/bnpm/issues/52)).
+- `dependenciesMeta.<name>.injected` (pnpm): a workspace member is installed as a packed copy
+  instead of a symlink, with its peers from the importing project, so apps on different React
+  versions each get their own copy; members it depends on are injected too
+  ([#52](https://github.com/kumarrishav/bnpm/issues/52), decided in
+  [#46](https://github.com/kumarrishav/bnpm/issues/46)).
 - More npm/pnpm flags: `--lockfile-only` (also npm's `--package-lock-only`),
   `--ignore-workspace`, `--network-concurrency <n>`, and `add --no-save`
   ([#51](https://github.com/kumarrishav/bnpm/issues/51)).
