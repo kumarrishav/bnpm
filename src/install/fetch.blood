@@ -101,9 +101,10 @@ priv fn build_plan(e: Engine) -> Plan needs { bnpm.sys.Native } {
 /// The project-local copy of a freshly unpacked package (the same files `bnpm.link` would
 /// create later, which then finds them in place).
 priv fn early_local_copy(vdir: str, store: str, key: str, store_key: str) needs { std.sys.Fs, bnpm.sys.Native } {
-    let at = if key.starts_with("@") { (key[1..].rfind("@") ?? 0) + 1 } else { key.rfind("@") ?? 0 }
+    let bk = base_key(key)
+    let at = if bk.starts_with("@") { (bk[1..].rfind("@") ?? 0) + 1 } else { bk.rfind("@") ?? 0 }
     if at == 0 { return }
-    let name = key[0..at].clone()
+    let name = bk[0..at].clone()
     if !bnpm.meta.valid_name(name) { return }
     let base = "$vdir/${key_dir(key)}/node_modules"
     let dest = "$base/$name"
@@ -258,6 +259,8 @@ pub fn run(cfg: Config, wants: Vec<bnpm.meta.Dep>, wants_optional: Vec<bnpm.meta
         let msg = std.text.join(e.errors, "\n  ")
         fail InstallError { what: msg }
     }
+    // one copy per set of peers where importers need different ones (#41)
+    e.g = peer_variants(e.g)
     (e.g, e.stats, final_warnings(e))
 }
 

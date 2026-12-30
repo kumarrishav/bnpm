@@ -221,7 +221,11 @@ priv fn put_list(mut out: str, key: str, items: Vec<str>) {
 }
 
 pub fn write(g: bnpm.install.Graph, specs: Vec<str>) -> str {
-    let out = "{\n  \"lockfileVersion\": 1,\n  \"specs\": ["
+    // 2 only when the graph has peer variants (`a@1.0.0(react@17.0.2)` keys, #41): bnpm 0.3.4 and
+    // earlier cannot read those, and a lockfile without them stays readable by every version
+    let variants = false
+    for n in g.nodes { if n.key.contains("(") { variants = true } }
+    let out = "{\n  \"lockfileVersion\": ${if variants { "2" } else { "1" }},\n  \"specs\": ["
     for i in 0..specs.len() {
         if i > 0 { out.push(",") }
         out.push("\n    ")
@@ -264,6 +268,13 @@ pub fn write(g: bnpm.install.Graph, specs: Vec<str>) -> str {
             out.push(",\n      \"dependencies\": ")
             put_map(mut out, "      ", n.deps)
         }
+        // peers are recorded so a later install from this lockfile keeps peer variants (#41)
+        // and can check them
+        if !n.peers.is_empty() {
+            out.push(",\n      \"peerDependencies\": ")
+            put_map(mut out, "      ", n.peers)
+        }
+        put_list(mut out, "optionalPeers", n.peer_optional)
         if !n.bins.is_empty() {
             out.push(",\n      \"bin\": ")
             put_map(mut out, "      ", n.bins)
@@ -311,8 +322,9 @@ pub fn read_specs(text: str) -> Vec<str> fails { LockError } {
 /// The first name in a locked package that is not a plain folder name: its own name, the name
 /// in its key ("name@version") or a dependency alias. Names become paths under node_modules.
 priv fn bad_names(n: bnpm.install.Node) -> Option<str> {
-    let at = if n.key.starts_with("@") { (n.key[1..].rfind("@") ?? 0) + 1 } else { n.key.rfind("@") ?? 0 }
-    let key_name = if at == 0 { n.key.clone() } else { n.key[0..at].clone() }
+    let k = bnpm.install.base_key(n.key)
+    let at = if k.starts_with("@") { (k[1..].rfind("@") ?? 0) + 1 } else { k.rfind("@") ?? 0 }
+    let key_name = if at == 0 { k.clone() } else { k[0..at].clone() }
     if !bnpm.meta.valid_name(key_name) { return .Some(key_name) }
     if !n.name.is_empty() && !bnpm.meta.valid_name(n.name) { return .Some(n.name.clone()) }
     for d in n.deps { if !bnpm.meta.valid_name(d.name) { return .Some(d.name.clone()) } }
@@ -322,10 +334,13 @@ priv fn bad_names(n: bnpm.install.Node) -> Option<str> {
 pub fn read(text: str) -> Lockfile fails { LockError } {
     try {
         let lf = Lockfile {}
-        // "lockfileVersion" is 1 (0.3.1 to 0.3.3 wrote the same format as 2); nothing reads it yet
+        // "lockfileVersion": 1, or 2 when it has peer variants (#41); a newer format is refused
         let it = std.json.Cursor.new(text)
         while it.next_field()? is .Some(f) {
-            if f.key_eq("specs") {
+            if f.key_eq("lockfileVersion") {
+                let v = f.value.as_u64()?
+                if v > 2 { fail LockError { what: "bnpm-lock.json has lockfileVersion $v, written by a newer bnpm: upgrade bnpm" } }
+            } else if f.key_eq("specs") {
                 str_list(f.value, mut lf.specs)?
             } else if f.key_eq("importers") {
                 str_map(f.value, mut lf.graph.root_deps)?
@@ -354,6 +369,8 @@ pub fn read(text: str) -> Lockfile fails { LockError } {
                     }
                     if v.opt_field("dependencies")? is .Some(d) { str_map(d, mut n.deps)? }
                     if v.opt_field("bin")? is .Some(b) { str_map(b, mut n.bins)? }
+                    if v.opt_field("peerDependencies")? is .Some(x) { str_map(x, mut n.peers)? }
+                    if v.opt_field("optionalPeers")? is .Some(x) { str_list(x, mut n.peer_optional)? }
                     if v.opt_field("os")? is .Some(x) { str_list(x, mut n.os)? }
                     if v.opt_field("cpu")? is .Some(x) { str_list(x, mut n.cpu)? }
                     if v.opt_field("libc")? is .Some(x) { str_list(x, mut n.libc)? }

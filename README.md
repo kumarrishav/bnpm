@@ -162,7 +162,6 @@ arm64) with the projects above, large real-world dependency trees, a Turborepo m
 and the repository's own test suite. That is not the same as years of production use.
 Known gaps:
 
-- No per-peer-dependency package variants.
 - No provenance attestations on publish.
 - No Windows support.
 - Lifecycle scripts get the common `npm_*` variables, not npm's full `npm_config_*`
