@@ -23,3 +23,10 @@ test "a lockfile with a name that escapes node_modules is refused" {
     let r = try { let _ = read(good)?; "ok" } catch { LockError { what } => what }
     assert r == "ok"
 }
+
+test "the project's own required peers are installed unless listed elsewhere or optional" {
+    let p = try { read_project(r#"{"name":"lib","peerDependencies":{"left-pad":"*","react":"^18","opt":"1"},"peerDependenciesMeta":{"opt":{"optional":true}},"devDependencies":{"react":"18.3.1"}}"#)? } catch { LockError { .. } => Project {} }
+    let peers = required_peers(p)
+    assert peers.len() == 1 && peers[0].name == "left-pad"
+    assert spec_lines(p, true).contains("peer left-pad *")
+}

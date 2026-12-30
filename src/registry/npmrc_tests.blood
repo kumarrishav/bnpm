@@ -47,3 +47,9 @@ test "npm's save, script, lockfile and release-age settings are read" {
         assert rc.min_age_exclude == ["a", "@s/*", "b"]
     }
 }
+
+test "unsupported .npmrc keys are named once; supported and cosmetic ones are not" {
+    let t = "registry=https://r.example/\n@a:registry=https://a.example/\n//r.example/:_authToken=x\nsave-exact=true\nfund=false\n# lockfile=false\nsave-exact=false\nlockfile=false\n//r.example/:always-auth=true\n"
+    assert unsupported_keys(t) == ["//r.example/:always-auth"]
+    assert unsupported_keys("save-prefix=~\nmin-release-age-exclude[]=a\nshamefully-hoist=true\n") == ["shamefully-hoist"]
+}

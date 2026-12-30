@@ -296,7 +296,7 @@ priv fn on_meta(mut e: Engine, id: u64, status: i64, move body: Vec<u8>, etag: s
     }
     let tries = (e.attempts.lookup(name) ?? 0) + 1
     e.attempts.insert(name.clone(), tries)
-    if (status < 0 || status >= 500 || status == 429) && tries < 4 {
+    if (status < 0 || status >= 500 || status == 429) && status != -9 && tries < 4 {
         // retry flag (0x100): the engine opens a fresh connection
         let nid = submit(mut e, packument_url(e.cfg, name), 256)
         e.req_meta.insert(nid, name.clone())
@@ -305,7 +305,7 @@ priv fn on_meta(mut e: Engine, id: u64, status: i64, move body: Vec<u8>, etag: s
     }
     let ws = e.waiting.remove(name) ?? []
     for w in ws {
-        if !w.optional { e.errors.push("cannot fetch metadata for $name (status $status)") }
+        if !w.optional { e.errors.push("cannot fetch metadata for $name: ${status_text(status)}") }
     }
 }
 

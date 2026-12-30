@@ -43,6 +43,17 @@ priv fn unsupported(spec: str) -> bool {
     spec.starts_with("git") || spec.starts_with("http:") || spec.starts_with("https:") || spec.starts_with("file:") || spec.starts_with("link:") || spec.starts_with("workspace:") || spec.contains("/") && !spec.starts_with("npm:")
 }
 
+/// Why bnpm cannot install a spec, in terms the user can act on.
+priv fn unsupported_reason(spec: str) -> str {
+    if spec.contains("#semver:") { return "git dependencies with a #semver: range are not supported yet; pin a tag or commit (#58)" }
+    if spec.starts_with("git") || spec.starts_with("bitbucket:") || spec.starts_with("ssh:") { return "only GitHub and GitLab git dependencies are supported (#58)" }
+    if spec.starts_with("http:") { return "plain-http tarball URLs are not supported; use https" }
+    if spec.starts_with("https:") { return "only tarball URLs (.tgz, .tar.gz) and GitHub/GitLab repositories are supported" }
+    if spec.starts_with("workspace:") { return "no workspace member has this name" }
+    if spec.starts_with("file:") || spec.starts_with("link:") { return "local folders are supported only as dependencies of the project or a workspace member" }
+    "this kind of dependency spec is not supported"
+}
+
 priv fn process_want(mut e: Engine, w0: Want) needs { std.sys.Fs, bnpm.sys.Native } {
     let w = w0.clone()
     // names become folders under node_modules: "../x" must never get that far
@@ -99,7 +110,7 @@ priv fn process_want(mut e: Engine, w0: Want) needs { std.sys.Fs, bnpm.sys.Nativ
     }
     if unsupported(w.spec) {
         if w.optional { return }
-        e.errors.push("${w.alias}@${w.spec}: only registry specs are supported in this version")
+        e.errors.push("${w.alias}@${w.spec}: ${unsupported_reason(w.spec)}")
         return
     }
     let unlocked = (w.parent.is_empty() || w.parent.starts_with(IMPORTER)) && (e.cfg.unlocked.contains("*") || e.cfg.unlocked.contains(w.alias))
@@ -163,6 +174,10 @@ priv fn process_want(mut e: Engine, w0: Want) needs { std.sys.Fs, bnpm.sys.Nativ
         return
     }
     if !fits { e.warnings.push("$key is not built for ${host_os()}/${host_cpu()}") }
+    if !m.deprecated.is_empty() {
+        if w.parent.is_empty() || w.parent.starts_with(IMPORTER) { e.deprecated_direct.push("$key: ${m.deprecated}") }
+        else if !e.deprecated_sub.contains(key) { e.deprecated_sub.push(key.clone()) }
+    }
     let n = Node {
         key: key.clone(),
         name: w.name.clone(),
@@ -327,7 +342,7 @@ priv fn drain(mut e: Engine, timeout_ms: i32) -> i32 needs { std.sys.Fs, bnpm.sy
             on_remote_body(mut e, url, body)
         } else {
             for w in e.remote_wait.remove(url) ?? [] {
-                if !w.optional { e.errors.push("cannot download ${w.alias} from $url (status $status)") }
+                if !w.optional { e.errors.push("cannot download ${w.alias} from $url: ${status_text(status)}") }
             }
         }
     }
@@ -366,4 +381,51 @@ priv fn apply_extensions(mut m: bnpm.meta.Manifest, exts: Vec<bnpm.meta.Dep>) {
 priv fn has_dep(ds: Vec<bnpm.meta.Dep>, name: str) -> bool {
     for d in ds { if d.name == name { return true } }
     false
+}
+
+/// Peer dependencies the resolved graph does not satisfy: a peer at a version outside the
+/// requested range, or a required peer that is missing. Reported as warnings, as pnpm does.
+priv fn peer_warnings(e: Engine) -> Vec<str> needs { bnpm.sys.Native } {
+    let out: Vec<str> = []
+    for n in e.g.nodes {
+        if n.skip { continue }
+        for p in n.peers {
+            let (real, spec) = split_alias(p.name, p.spec)
+            let got = ""
+            for d in n.deps {
+                if d.name == p.name {
+                    if e.g.find(d.spec) is .Some(i) { got = e.g.nodes[i].version.clone() }
+                }
+            }
+            if got.is_empty() {
+                if !n.peer_optional.contains(p.name) { out.push("${n.key} is missing its peer $real@$spec") }
+                continue
+            }
+            let ok = try {
+                bnpm.semver.Range.parse(spec)?.test(bnpm.semver.Version.parse(got)?)
+            } catch { bnpm.semver.BadSemver { .. } => true }
+            if !ok { out.push("${n.key} wants peer $real@$spec, found $got") }
+        }
+    }
+    out.sort()
+    out
+}
+
+/// The warnings of a finished resolution: the engine's own, unmet peers, and deprecated
+/// versions (each direct dependency with its message, the rest summarized).
+priv fn final_warnings(e: Engine) -> Vec<str> needs { bnpm.sys.Native } {
+    let out = e.warnings.clone()
+    for w in peer_warnings(e) { out.push(w.clone()) }
+    let direct = e.deprecated_direct.clone()
+    direct.sort()
+    for d in direct { out.push("deprecated $d") }
+    if !e.deprecated_sub.is_empty() {
+        let sub = e.deprecated_sub.clone()
+        sub.sort()
+        let shown: Vec<str> = []
+        for k in 0..sub.len() { if k < 5 { shown.push(sub[k].clone()) } }
+        let more = if sub.len() > 5 { " and ${sub.len() - 5} more" } else { "" }
+        out.push("${sub.len()} deprecated subdependencies: ${std.text.join(shown, ", ")}$more")
+    }
+    out
 }

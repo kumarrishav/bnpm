@@ -128,3 +128,23 @@ pub fn token_for(rc: NpmRc, url: str) -> str {
     }
     token
 }
+
+
+/// Keys in one .npmrc file that bnpm does not act on, in file order. Settings that only change
+/// npm's own output (fund, update-notifier, progress, loglevel, color, audit) are not listed.
+pub fn unsupported_keys(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for raw in text.split("\n") {
+        let line = raw.trim()
+        if line.is_empty() || line.starts_with("#") || line.starts_with(";") { continue }
+        let eq = line.find("=") ?? continue
+        let key = line[0..eq].trim().clone()
+        let known = key == "registry" || key == "node-linker" || key == "bnpm-allow-http" || key == "global-virtual-store" || key == "engine-strict" ||
+            key == "save-exact" || key == "save-prefix" || key == "ignore-scripts" || key == "lockfile" || key == "package-lock" ||
+            key == "min-release-age-exclude" || key == "min-release-age-exclude[]" ||
+            (key.starts_with("@") && key.ends_with(":registry")) || (key.starts_with("//") && key.ends_with(":_authToken"))
+        let cosmetic = key == "fund" || key == "update-notifier" || key == "progress" || key == "loglevel" || key == "color" || key == "audit"
+        if !known && !cosmetic && !out.contains(key) { out.push(key.clone()) }
+    }
+    out
+}

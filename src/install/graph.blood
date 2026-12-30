@@ -231,6 +231,9 @@ priv struct Engine {
     guessed: Map<str, Vec<str>> = []
     errors: Vec<str> = []
     warnings: Vec<str> = []
+    /// Deprecated versions picked: direct dependencies (with npm's message) and the rest.
+    deprecated_direct: Vec<str> = []
+    deprecated_sub: Vec<str> = []
     stats: Stats = Stats {}
     now_ms: i64 = 0
 }

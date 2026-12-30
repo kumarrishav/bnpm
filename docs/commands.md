@@ -32,6 +32,7 @@ Each bnpm command next to its pnpm, Bun and npm equivalent.
 | `--frozen-lockfile` | Fail instead of changing `bnpm-lock.json` (what `bnpm ci` does) |
 | `--prod` | Skip devDependencies |
 | `--prefer-offline` | Use cached metadata even when it is older than 5 minutes |
+| `--offline` | Never use the network: install only from the metadata cache and the store, and fail on anything missing |
 | `--ignore-scripts` | Run no lifecycle scripts at all |
 | `--no-optional` | Skip optionalDependencies |
 | `--global-store` | Symlink into the shared global virtual store (fastest warm installs; opt-in) |
