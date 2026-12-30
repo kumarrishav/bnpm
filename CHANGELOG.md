@@ -105,6 +105,14 @@ a minor or patch release may contain breaking changes, which are listed under **
   sets the limit (`1` restores one-by-one runs), and `--parallel` starts every member at once
   for `dev` and `watch` scripts ([#59](https://github.com/kumarrishav/bnpm/issues/59)).
 
+### Performance
+
+- The project's own exactly pinned dependencies resolve sooner. bnpm used to fetch only the
+  small version document for them, which the registry serves from its origin (about 130 ms on
+  AWS); it now also requests the package document, which its CDN serves (about 45 ms for small
+  packages), and uses whichever arrives first. `bnpm add <pkg>@<exact version>` on AWS: 181 ms
+  → 89 ms (84 ms together with the Linux CA change). `BNPM_PIN_RACE=0` turns it off.
+
 ## 0.3.4 — 2026-12-29
 
 ### Security

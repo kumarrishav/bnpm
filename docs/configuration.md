@@ -68,7 +68,7 @@ registry. Tokens are never sent over plain HTTP to another host.
 | `BNPM_TRACE` | | With `-v`, print a per-request resolution timeline |
 | `BNPM_NET_TRACE` | | `1`: print, for every HTTP request, when it finished and its DNS, TCP, TLS, first-byte and total times, size and URL, plus libcurl's load and init time (on stderr) |
 
-Network tuning knobs (`BNPM_NETWORK_CONNECTIONS`, `BNPM_STREAMS_PER_CONNECTION`,
+Network tuning knobs (`BNPM_PIN_RACE`, `BNPM_NETWORK_CONNECTIONS`, `BNPM_STREAMS_PER_CONNECTION`,
 `BNPM_TARBALL_WINDOW`, `BNPM_PINNED_DOCS`, `BNPM_PARALLEL_LATEST`, `BNPM_META_ENCODING`)
 exist for experiments. Their defaults are the measured best.
 
