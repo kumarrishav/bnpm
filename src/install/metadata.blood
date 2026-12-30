@@ -182,6 +182,54 @@ priv fn blocking_meta(e: Engine) -> bool {
     false
 }
 
+priv fn is_full_result(r: MetaResult) -> bool {
+    if r.pack is .Some(p) { !p.lite && !p.pinned } else { false }
+}
+
+/// The answer to a background revalidation (stale-while-revalidate). 304: the copy in use is
+/// current; its cache timestamp is refreshed. 200: the new document replaces it, and every
+/// spec the old copy answered is picked again; a different answer means the install must
+/// resolve again (Stats.swr_redo). Errors keep the copy in use, as --prefer-offline would.
+priv fn on_swr(mut e: Engine, name: str, status: i64, move body: Vec<u8>, etag: str) needs { bnpm.sys.Native } {
+    let .Some(pi) = e.pack_index.lookup(name) else { return }
+    if status == 304 {
+        e.stats.revalidated += 1
+        e.fresh_packs.push(pi)
+        return
+    }
+    if status != 200 || body.is_empty() {
+        e.stats.swr_unconfirmed += 1
+        return
+    }
+    let fresh = try { Option.Some(bnpm.meta.parse_packument(body)?) } catch { bnpm.meta.BadMeta { .. } => Option<bnpm.meta.Packument>.None }
+    let .Some(p) = fresh else {
+        e.stats.swr_unconfirmed += 1
+        return
+    }
+    p.etag = etag.clone()
+    for spec in e.spec_log.lookup(name) ?? [] {
+        let before = if e.packs[pi].pick_npm(spec) is .Some(i) { e.packs[pi].versions[i].text.clone() } else { "" }
+        let after = if p.pick_npm(spec) is .Some(i) { p.versions[i].text.clone() } else { "" }
+        if before != after { e.stats.swr_redo = true }
+    }
+    e.fresh_packs.push(e.packs.len())
+    add_pack(mut e, name, move p)
+}
+
+/// Waits (bounded) for the background revalidations of stale documents, so a changed document
+/// is noticed before the install finishes.
+priv fn finish_swr(mut e: Engine) needs { std.tasks.Tasks, std.sys.Fs, bnpm.sys.Native } {
+    let deadline = bnpm.sys.Native.now_ms() + 30_000
+    while !e.swr_ids.is_empty() && bnpm.sys.Native.now_ms() < deadline {
+        while drain(mut e, 0) == 1 {}
+        if !e.meta_jobs.is_empty() { run_meta_jobs(mut e); continue }
+        if e.swr_ids.is_empty() { break }
+        let _ = drain(mut e, 20)
+    }
+    // Still unanswered at the deadline: the cached copies stay in use (warned about).
+    e.stats.swr_unconfirmed += e.swr_ids.len()
+}
+
 priv fn is_lite_result(r: MetaResult) -> bool {
     if r.pack is .Some(p) { p.lite } else { false }
 }
@@ -207,6 +255,22 @@ priv fn run_meta_jobs(mut e: Engine) needs { std.tasks.Tasks, std.sys.Fs, bnpm.s
     let now_ms = e.now_ms
     let results = std.tasks.par_map_dynamic(jobs, 1) { j => meta_work(j, cfg, now_ms) }
     for r in move results {
+        if r.stale && e.cfg.swr && is_full_result(r) {
+            // Stale-while-revalidate: resolve with the cached copy now and ask the registry in
+            // the background; on_swr re-checks the picks if the document changed.
+            let rr = r
+            let pk = std.mem.replace<Option<bnpm.meta.Packument>>(mut rr.pack, .None)
+            if pk is .Some(old) {
+                let id = e.next_id
+                e.next_id += 1
+                let _ = bnpm.sys.Native.net_submit_job(id, packument_url(e.cfg, rr.name), 0, old.etag)
+                e.swr_ids.insert(id, rr.name.clone())
+                e.stats.swr_used += 1
+                e.stats.meta_cache_hits += 1
+                add_pack(mut e, rr.name, move old)
+            }
+            continue
+        }
         if r.stale {
             // Too old to trust as is: ask the registry whether it changed. A 304 reuses it.
             if r.pack is .Some(old) {
@@ -274,6 +338,10 @@ priv fn prefetch_from(mut e: Engine, name: str, old: bnpm.meta.Packument) needs 
 }
 
 priv fn on_meta(mut e: Engine, id: u64, status: i64, move body: Vec<u8>, etag: str) needs { std.sys.Fs, bnpm.sys.Native } {
+    if e.swr_ids.remove(id) is .Some(sname) {
+        on_swr(mut e, sname, status, move body, etag)
+        return
+    }
     let name = e.req_meta.remove(id) ?? return
     if e.stats.first_meta_at == 0 { e.stats.first_meta_at = bnpm.sys.Native.now_ms() - e.now_ms }
     let lite = e.req_lite.remove(id)

@@ -149,8 +149,9 @@ static struct {
     int http1;
     int trace_net;         // BNPM_NET_TRACE=1: per-request phase timings on stderr
     struct timespec t0;    // engine start, for trace timestamps
-
     int ca_path;           // Linux: verify with /etc/ssl/certs' hashed links (see ca_dir_usable)
+    int stop;              // exit: the engine thread must stop calling libcurl (see engine_park)
+    int parked;            // the engine thread has stopped and will not touch libcurl again
 } G = { .mu = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER };
 
 static double ms_since(const struct timespec *a) {
@@ -246,10 +247,33 @@ static void push_done(Req *r, int64_t status) {
     pthread_mutex_unlock(&G.mu);
 }
 
+// At exit, before libcurl's and OpenSSL's own exit-time cleanup (this handler is registered
+// after them, so it runs first): park the engine thread outside libcurl. A request can still
+// be in flight then, such as the warm-up connection when everything came from the cache, and
+// a TLS handshake running while OpenSSL frees its state crashes the process.
+static void engine_park(void) {
+    pthread_mutex_lock(&G.mu);
+    G.stop = 1;
+    pthread_mutex_unlock(&G.mu);
+    curl_multi_wakeup(G.multi);
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    ts.tv_nsec += 500000000L; // bounded: never hold up exit for long
+    if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
+    pthread_mutex_lock(&G.mu);
+    while (!G.parked && pthread_cond_timedwait(&G.cv, &G.mu, &ts) != ETIMEDOUT) {}
+    pthread_mutex_unlock(&G.mu);
+}
+
 static void *engine(void *arg) {
     (void)arg;
     for (;;) {
         pthread_mutex_lock(&G.mu);
+        if (G.stop) {
+            G.parked = 1;
+            pthread_cond_broadcast(&G.cv);
+            for (;;) pthread_cond_wait(&G.cv, &G.mu); // until the process ends
+        }
         Req *p = G.meta_head;
         G.meta_head = G.meta_tail = NULL;
         Req *t = NULL, **tt = &t;
@@ -542,6 +566,7 @@ static int engine_start(void) {
     G.tar_window_resolving = (er && atoi(er) > 0) ? (uint64_t)atoi(er) : 12;
     if (pthread_create(&G.thread, NULL, engine, NULL) != 0) return -2;
     pthread_detach(G.thread);
+    atexit(engine_park);
     G.started = 1;
     return 0;
 }

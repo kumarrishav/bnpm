@@ -36,6 +36,10 @@ pub struct Node {
 }
 
 pub struct Config {
+    /// Stale-while-revalidate: metadata cached more than 5 minutes ago is used at once while
+    /// its revalidation runs in the background; if a document changed in a way that changes a
+    /// pick, the install resolves again with the fresh data (see Stats.swr_redo).
+    pub swr: bool = false
     pub root: str
     pub registry: str
     pub store: str
@@ -109,6 +113,12 @@ pub struct Stats {
     /// Exact-version races: the full packument arrived first (won) or after (lost).
     pub race_won: u64 = 0
     pub race_lost: u64 = 0
+    /// Stale cached documents used at once (stale-while-revalidate), and whether one of them
+    /// changed in a way that changes a pick, so the caller must resolve again.
+    pub swr_used: u64 = 0
+    pub swr_redo: bool = false
+    /// Stale documents whose background check failed or timed out: their cached copy was kept.
+    pub swr_unconfirmed: u64 = 0
     pub done_at: i64 = 0
 }
 
@@ -246,6 +256,10 @@ priv struct Engine {
     /// Deprecated versions picked: direct dependencies (with npm's message) and the rest.
     deprecated_direct: Vec<str> = []
     deprecated_sub: Vec<str> = []
+    /// Background revalidations of stale documents already in use (request id -> name), and
+    /// every spec each name answered, to re-check them if the document changed.
+    swr_ids: Map<u64, str> = []
+    spec_log: Map<str, Vec<str>> = []
     stats: Stats = Stats {}
     now_ms: i64 = 0
 }
