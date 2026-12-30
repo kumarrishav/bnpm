@@ -7,6 +7,7 @@ set -eu
 bin=$(cd "$(dirname "${1:?usage: tests/e2e.sh path/to/bnpm}")" && pwd)/$(basename "$1")
 work=$(mktemp -d "${TMPDIR:-/tmp}/bnpm-e2e.XXXXXX")
 trap 'rm -rf "$work"' EXIT
+work=$(cd "$work" && pwd -P) # resolved (macOS: /var is /private/var), as bnpm reports paths
 export BNPM_STORE="$work/store"
 unset BNPM_GLOBAL_STORE BNPM_LINKER || true
 pass=0
@@ -70,6 +71,14 @@ if "$bin" install --dry-run >/dev/null 2>&1; then fail "install --dry-run should
 [ ! -e bnpm-lock.json ] || fail "a refused command wrote a lockfile"
 if "$bin" version patch >/dev/null 2>&1; then fail "version patch should fail until it is implemented"; fi; ok
 
+step "a subfolder finds the project; scripts get npm's environment"
+p="$work/single"; mkdir -p "$p/src/deep"; cd "$p/src/deep"
+cp "$p/package.json" "$work/single.json"
+echo '{"name":"single","version":"1.0.0","config":{"port":"8080"},"scripts":{"env":"echo $INIT_CWD $npm_package_config_port $npm_package_json"},"dependencies":{"chalk":"^4","is-number":"github:jonschlinkert/is-number#7.0.0"}}' > "$p/package.json"
+out=$("$bin" run env)
+[ "$out" = "$p/src/deep 8080 $p/package.json" ] || fail "unexpected script environment: $out"
+cp "$work/single.json" "$p/package.json"; cd "$p"; ok
+
 # --- a workspace ------------------------------------------------------------------------
 w="$work/ws"; mkdir -p "$w/apps/web" "$w/apps/api"; cd "$w"
 echo '{"name":"ws","private":true,"workspaces":["apps/*"]}' > package.json
@@ -82,6 +91,10 @@ echo '{"name":"api","version":"1.0.0","bin":{"api-cli":"cli.js"}}' > apps/api/pa
 printf '#!/usr/bin/env node\nconsole.log("api ok")\n' > apps/api/cli.js
 echo '{"name":"web","version":"1.0.0","dependencies":{"ms":"^2","api":"workspace:*"}}' > apps/web/package.json
 "$bin" install >/dev/null; [ "$(cd apps/web && ./node_modules/.bin/api-cli)" = "api ok" ] || fail "api-cli not linked in web"; ok
+
+step "members' links are relative, so the workspace can move"
+case "$(readlink apps/web/node_modules/ms)" in /*) fail "absolute link in a member" ;; esac
+mv "$w" "$work/ws-moved"; req "$work/ws-moved/apps/web" ms; mv "$work/ws-moved" "$w"; cd "$w"; ok
 
 step "--filter add edits only the member"
 "$bin" --filter web add picocolors@1 >/dev/null

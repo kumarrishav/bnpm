@@ -78,7 +78,9 @@ priv fn link_locals(root: str, locals: Vec<bnpm.meta.Dep>) needs { std.sys.Fs, b
         if bnpm.sys.Native.kind(link) != 0 {
             bnpm.sys.best_effort_remove_tree(link)
         }
-        if bnpm.sys.Native.symlink(target, link) != 0 { fail CliError { what: "cannot link ${d.name}" } }
+        // relative inside the workspace (members, folders in the repo), like the root's links
+        let ws_root = enclosing_workspace(root) ?? (root.clone(), "")
+        if bnpm.sys.Native.symlink(bnpm.link.link_target(ws_root.0, target, link), link) != 0 { fail CliError { what: "cannot link ${d.name}" } }
         link_local_bins(root, d.name, target)?
     }
 }

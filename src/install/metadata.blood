@@ -305,7 +305,7 @@ priv fn on_meta(mut e: Engine, id: u64, status: i64, move body: Vec<u8>, etag: s
     }
     let ws = e.waiting.remove(name) ?? []
     for w in ws {
-        if !w.optional { e.errors.push(if status == -9 { "$name is not in the metadata cache, and --offline forbids the network" } else { "cannot fetch metadata for $name (status $status)" }) }
+        if !w.optional { e.errors.push("cannot fetch metadata for $name: ${status_text(status)}") }
     }
 }
 

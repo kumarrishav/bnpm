@@ -143,7 +143,7 @@ priv fn extract_worker(store: str, plan: Plan, vdir: str) -> Vec<Outcome> needs 
                 let _ = bnpm.sys.Native.net_submit_job(nid, j.url, 257, encode_job(retry))
                 continue
             }
-            let err = if j.optional { "" } else if status == -9 { "${j.key} is not in the store, and --offline forbids the network" } else { "cannot download ${j.key} (status $status)" }
+            let err = if j.optional { "" } else { "cannot download ${j.key}: ${status_text(status)}" }
             outs.push(Outcome { node: j.node, status, downloaded: 0, unpacked: 0, err })
             continue
         }
@@ -256,4 +256,25 @@ pub fn run(cfg: Config, wants: Vec<bnpm.meta.Dep>, wants_optional: Vec<bnpm.meta
         fail InstallError { what: msg }
     }
     (e.g, e.stats, e.warnings.clone())
+}
+
+
+/// A request's outcome in words: an HTTP status, or a libcurl error (negative), for messages.
+pub fn status_text(status: i64) -> str {
+    if status == 401 { return "401 Unauthorized (check the registry token in .npmrc)" }
+    if status == 403 { return "403 Forbidden" }
+    if status == 404 { return "404 Not Found" }
+    if status == 429 { return "429 Too Many Requests" }
+    if status >= 500 { return "server error $status" }
+    if status > 0 { return "HTTP $status" }
+    if status == -3 { return "refused: plain http to a host that is not allowed (see bnpm-allow-http)" }
+    if status == -6 { return "could not resolve the host name" }
+    if status == -7 { return "could not connect (connection refused or no route to the host)" }
+    if status == -9 { return "not cached, and --offline forbids the network" }
+    if status == -18 || status == -56 { return "the connection broke during the transfer" }
+    if status == -28 { return "timed out" }
+    if status == -35 { return "the TLS handshake failed" }
+    if status == -52 { return "the server sent no reply" }
+    if status == -60 { return "the server's TLS certificate could not be verified" }
+    "network error (curl code ${0 - status})"
 }

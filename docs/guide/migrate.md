@@ -42,4 +42,4 @@ To go back, delete `node_modules` and `bnpm-lock.json`, then install with your o
 - Windows support
 - Separate package copies per peer dependency version
 - Provenance when publishing
-- npm's full `npm_config_*` environment for install scripts
+- npm's `npm_config_*` variables for `.npmrc` settings in scripts

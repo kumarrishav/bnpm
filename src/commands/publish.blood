@@ -124,7 +124,7 @@ priv fn cmd_publish(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdi
     let resp: Vec<u8> = Vec.filled(n.to_u64(), 0u8)
     let _ = bnpm.sys.Native.http_take(mut resp)
     let msg = std.text.from_utf8_slice(resp) ?? ""
-    if status < 200 || status >= 300 { fail CliError { what: "publish failed (status $status): $msg" } }
+    if status < 200 || status >= 300 { fail CliError { what: "publish failed: ${bnpm.install.status_text(status)}${if msg.is_empty() { "" } else { ": $msg" }}" } }
     std.sys.Stdio.write_out("$out+ ${p.name}@${p.version}\n") ?? ()
     run_hook(root, ws, "publish", "publish", o)?
     run_hook(root, ws, "postpublish", "publish", o)?
