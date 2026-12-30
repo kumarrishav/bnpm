@@ -145,7 +145,16 @@ static struct {
     int tar_sealed;        // the resolver will submit no more tarballs
     char user_agent[64];
     int http1;
+    int trace_net;         // BNPM_NET_TRACE=1: per-request phase timings on stderr
+    struct timespec t0;    // engine start, for trace timestamps
 } G = { .mu = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER };
+
+static double ms_since(const struct timespec *a) {
+    struct timespec b;
+    clock_gettime(CLOCK_MONOTONIC, &b);
+    return (double)(b.tv_sec - a->tv_sec) * 1e3 + (double)(b.tv_nsec - a->tv_nsec) / 1e6;
+}
+
 
 // Captures the ETag of metadata responses so the cache can revalidate with If-None-Match.
 static size_t on_header(char *data, size_t sz, size_t nm, void *ud) {
@@ -274,6 +283,19 @@ static void *engine(void *arg) {
             long code = 0;
             curl_easy_getinfo(m->easy_handle, CURLINFO_RESPONSE_CODE, &code);
             int64_t st = m->data.result == CURLE_OK ? (int64_t)code : -(int64_t)m->data.result;
+            if (G.trace_net) {
+                curl_off_t dns = 0, tcp = 0, tls = 0, ttfb = 0, total = 0, size = 0;
+                curl_easy_getinfo(m->easy_handle, CURLINFO_NAMELOOKUP_TIME_T, &dns);
+                curl_easy_getinfo(m->easy_handle, CURLINFO_CONNECT_TIME_T, &tcp);
+                curl_easy_getinfo(m->easy_handle, CURLINFO_APPCONNECT_TIME_T, &tls);
+                curl_easy_getinfo(m->easy_handle, CURLINFO_STARTTRANSFER_TIME_T, &ttfb);
+                curl_easy_getinfo(m->easy_handle, CURLINFO_TOTAL_TIME_T, &total);
+                curl_easy_getinfo(m->easy_handle, CURLINFO_SIZE_DOWNLOAD_T, &size);
+                char *url = NULL;
+                curl_easy_getinfo(m->easy_handle, CURLINFO_EFFECTIVE_URL, &url);
+                fprintf(stderr, "net: done@%.1fms kind %u status %lld dns %.1f tcp %.1f tls %.1f ttfb %.1f total %.1f ms %lld B %s\n",
+                        ms_since(&G.t0), r->kind, (long long)st, dns / 1e3, tcp / 1e3, tls / 1e3, ttfb / 1e3, total / 1e3, (long long)size, url ? url : "");
+            }
             curl_multi_remove_handle(G.multi, m->easy_handle);
             curl_easy_cleanup(m->easy_handle);
             push_done(r, st);
@@ -457,8 +479,13 @@ static int ensure_started(void) {
 static int engine_start(void) {
     int32_t max_conns = G.max_conns;
     if (!G.configured) return -5;
+    clock_gettime(CLOCK_MONOTONIC, &G.t0);
+    const char *et = getenv("BNPM_NET_TRACE");
+    G.trace_net = et && et[0] == '1';
     if (load_curl() != 0) return -4;
+    double t_load = ms_since(&G.t0);
     if (curl_global_init(CURL_GLOBAL_DEFAULT) != 0) return -1;
+    if (G.trace_net) fprintf(stderr, "net: load libcurl %.1fms, global init %.1fms\n", t_load, ms_since(&G.t0) - t_load);
     G.multi = curl_multi_init();
     G.share = curl_share_init();
     curl_share_setopt(G.share, CURLSHOPT_SHARE, CURL_LOCK_DATA_DNS);

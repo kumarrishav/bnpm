@@ -66,6 +66,7 @@ registry. Tokens are never sent over plain HTTP to another host.
 | `BNPM_GLOBAL_STORE` | `0` | `1` uses the global virtual store (as `--global-store`); `0` forces the project-local layout |
 | `BNPM_LOW_MEMORY` | `0` | `1`: very large packages unpack one at a time (about 20% less peak memory on Next.js, about 5% slower) |
 | `BNPM_TRACE` | | With `-v`, print a per-request resolution timeline |
+| `BNPM_NET_TRACE` | | `1`: print, for every HTTP request, when it finished and its DNS, TCP, TLS, first-byte and total times, size and URL, plus libcurl's load and init time (on stderr) |
 
 Network tuning knobs (`BNPM_NETWORK_CONNECTIONS`, `BNPM_STREAMS_PER_CONNECTION`,
 `BNPM_TARBALL_WINDOW`, `BNPM_PINNED_DOCS`, `BNPM_PARALLEL_LATEST`, `BNPM_META_ENCODING`)

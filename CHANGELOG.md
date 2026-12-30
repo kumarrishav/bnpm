@@ -94,6 +94,8 @@ a minor or patch release may contain breaking changes, which are listed under **
   `--no-frozen-lockfile`, `--prefer-frozen-lockfile`; `run --if-present`;
   `--include-workspace-root` and npm's `--workspace <name>` for recursive commands; and
   `--flag=value` for every flag that takes a value.
+- `BNPM_NET_TRACE=1` prints the phases of every HTTP request (DNS, TCP, TLS, first byte,
+  total), its size and URL, and how long loading libcurl took, for diagnosing slow installs.
 
 ### Changed
 
