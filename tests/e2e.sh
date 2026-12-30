@@ -108,6 +108,18 @@ printf 'packages:\n  - "."\n' > pnpm-workspace.yaml; "$bin" install >/dev/null 2
 printf 'packages:\n  - "."\nallowBuilds:\n  es5-ext: true\n' > pnpm-workspace.yaml; "$bin" install >/dev/null 2>&1
 [ "$(built)" != 0 ] || fail "a hand-edited allowBuilds was not noticed"; ok
 
+step "another package manager's lockfile: versions kept, misses warned, ci points to import"
+mkdir -p "$work/imp"; cd "$work/imp"; echo '{"name":"imp","version":"1.0.0","dependencies":{"ms":"^2.0.0"}}' > package.json
+echo '{"name":"imp","lockfileVersion":3,"packages":{"":{"name":"imp"},"node_modules/ms":{"version":"2.1.2","resolved":"https://registry.npmjs.org/ms/-/ms-2.1.2.tgz"}}}' > package-lock.json
+if "$bin" ci >/dev/null 2> "$work/imp.err"; then fail "ci without bnpm-lock.json should fail"; fi; has "$work/imp.err" 'bnpm import'
+"$bin" install > "$work/imp.out" 2>&1; has "$work/imp.out" 'Importing versions from package-lock.json'
+[ "$(node -p "require('./node_modules/ms/package.json').version")" = 2.1.2 ] || fail "package-lock.json's ms@2.1.2 was not kept"
+has bnpm-lock.json '"ms@2.1.2"'; [ -f package-lock.json ] || fail "the old lockfile was removed"
+rm -rf node_modules bnpm-lock.json package-lock.json; printf "lockfileVersion: '9.0'\npackages:\n  ms@2.1.1:\n    resolution: {integrity: sha512-x}\n" > pnpm-lock.yaml
+"$bin" import >/dev/null 2>&1; [ "$(node -p "require('./node_modules/ms/package.json').version")" = 2.1.1 ] || fail "pnpm-lock.yaml's ms@2.1.1 was not kept"
+echo '{"name":"imp","version":"1.0.0","dependencies":{"ms":"^3.0.0-canary"}}' > package.json; rm -f bnpm-lock.json
+"$bin" install > "$work/imp.out" 2>&1 || true; has "$work/imp.out" 'did not fit the ranges'; ok
+
 step "add flags: -E, --save-prefix=, -O, --save-peer; run --if-present; -C"
 mkdir -p "$work/flags"; cd "$work/flags"; echo '{"name":"flags","version":"1.0.0","scripts":{"hi":"echo hi"}}' > package.json
 "$bin" add -E ms >/dev/null; has package.json '"ms":"2.1.3"'

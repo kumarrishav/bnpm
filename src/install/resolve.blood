@@ -152,7 +152,8 @@ priv fn process_want(mut e: Engine, w0: Want) needs { std.sys.Fs, bnpm.sys.Nativ
         }
         return
     }
-    let .Some(vi) = e.packs[pi].pick_npm(w.spec) else {
+    let imported = imported_pick(mut e, pi, w)
+    let .Some(vi) = (if imported.is_some() { imported } else { e.packs[pi].pick_npm(w.spec) }) else {
         if !w.optional { e.errors.push("no version of ${w.name} matches '${w.spec}'") }
         return
     }
@@ -443,8 +444,37 @@ priv fn peer_warnings(e: Engine) -> Vec<str> needs { bnpm.sys.Native } {
 
 /// The warnings of a finished resolution: the engine's own, unmet peers, and deprecated
 /// versions (each direct dependency with its message, the rest summarized).
+/// The highest version from the imported lockfile that satisfies the range, if the package
+/// document has it (#42). A name the lockfile had but whose versions all miss the range is
+/// noted, and resolved as usual.
+priv fn imported_pick(mut e: Engine, pi: u64, w: Want) -> Option<u64> {
+    let .Some(vs) = e.prefer.lookup(w.name) else { return .None }
+    let r = try { bnpm.semver.Range.parse(w.spec)? } catch { bnpm.semver.BadSemver { .. } => return .None }
+    let best: Option<u64> = .None
+    let best_v = bnpm.semver.Version { major: 0, minor: 0, patch: 0 }
+    for i in 0..e.packs[pi].versions.len() {
+        let text = e.packs[pi].versions[i].text.clone()
+        if !vs.contains(text) { continue }
+        let v = try { bnpm.semver.Version.parse(text)? } catch { bnpm.semver.BadSemver { .. } => continue }
+        if r.test(v) && (best.is_none() || v.cmp(best_v) == .Greater) {
+            best = .Some(i)
+            best_v = v
+        }
+    }
+    if best.is_none() && !e.import_misses.contains(w.name) { e.import_misses.push(w.name.clone()) }
+    best
+}
+
 priv fn final_warnings(e: Engine) -> Vec<str> needs { bnpm.sys.Native } {
     let out = e.warnings.clone()
+    if !e.import_misses.is_empty() {
+        let m = e.import_misses.clone()
+        m.sort()
+        let shown: Vec<str> = []
+        for k in 0..m.len() { if k < 8 { shown.push(m[k].clone()) } }
+        let more = if m.len() > 8 { " and ${m.len() - 8} more" } else { "" }
+        out.push("${m.len()} packages in ${e.cfg.imported_from} did not fit the ranges in package.json and were resolved again: ${std.text.join(shown, ", ")}$more")
+    }
     for w in peer_warnings(e) { out.push(w.clone()) }
     let direct = e.deprecated_direct.clone()
     direct.sort()

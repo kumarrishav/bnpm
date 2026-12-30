@@ -22,6 +22,7 @@ Each bnpm command next to its pnpm, Bun and npm equivalent.
 | Allow / deny dependency builds | `bnpm approve-builds <pkg>... [!pkg] [--all]` | `pnpm approve-builds` | `bun pm trust` | `npm approve-scripts` |
 | Patch a dependency | `bnpm patch <pkg>` then `bnpm patch-commit <dir>` | `pnpm patch` | `bun patch` | (patch-package) |
 | Link a local package | `bnpm link [<dir>\|<name>]` | `pnpm link` | `bun link` | `npm link` |
+| Import another tool's lockfile | `bnpm import` (also automatic on the first install) | `pnpm import` | (automatic) | — |
 | Create package.json | `bnpm init` | `pnpm init` | `bun init` | `npm init` |
 | node_modules / bin path | `bnpm root`, `bnpm bin` | `pnpm root`, `pnpm bin` | `bun pm bin` | `npm root` |
 | Store / cache maintenance | `bnpm store path\|prune`, `bnpm cache clean` | `pnpm store` | `bun pm cache` | `npm cache` |

@@ -13,9 +13,29 @@ bnpm run build
 bnpm run test
 ```
 
-::: warning Your old lockfile is not imported
-bnpm does not read `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock` or `bun.lock`. The first install picks versions again from the ranges in `package.json`, so some packages may be newer than before. Run your tests before you switch.
-:::
+### Your old lockfile is imported
+
+When there is no `bnpm-lock.json` yet, the first `bnpm install` reads your old lockfile and
+keeps the versions it recorded, so switching does not upgrade anything:
+
+```console
+$ bnpm install
+Importing versions from package-lock.json (1342 packages)
+```
+
+bnpm reads, in this order, `package-lock.json` (or `npm-shrinkwrap.json`, lockfile versions 1
+to 3), `pnpm-lock.yaml` (versions 5 to 9), `bun.lock` and `yarn.lock` (Yarn 1 and Yarn 2+). The
+old lockfile is left as it is; delete it once you have switched. Run `bnpm import` to do the
+same on purpose, for example to start over from the old lockfile when a `bnpm-lock.json`
+already exists.
+
+A version that no longer fits `package.json` (because a range was changed since the old
+lockfile was written) is resolved again, and bnpm names those packages in a warning.
+Dependencies from git, tarball URLs and local folders are resolved as usual. Bun's binary
+`bun.lockb` is not read: run `bun install --save-text-lockfile` first to get a `bun.lock`.
+
+`bnpm ci` needs a `bnpm-lock.json`, so run `bnpm install` (or `bnpm import`) once and commit
+the result before you switch CI.
 
 To go back, delete `node_modules` and `bnpm-lock.json`, then install with your old tool.
 

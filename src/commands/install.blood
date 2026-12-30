@@ -131,6 +131,22 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
     // lockfile=false / package-lock=false: no bnpm-lock.json is read or written
     let use_lockfile = load_npmrc(root, o.registry).lockfile
     let lock_text = if use_lockfile { read_text(lock_path) ?? "" } else { "" }
+    // Another package manager's lockfile (#42): with no bnpm-lock.json (or for `bnpm import`),
+    // resolve to the versions it recorded, so switching to bnpm upgrades nothing. Not for ci
+    // (which needs bnpm-lock.json) or update (which asks for newer versions).
+    let imported: Vec<bnpm.meta.Dep> = []
+    let imported_from = ""
+    if (o.import_lock || (lock_text.is_empty() && use_lockfile)) && !o.frozen && !o.update {
+        let (f, vs) = bnpm.lock.import_versions(root)
+        if !vs.is_empty() {
+            imported = vs
+            imported_from = f
+            lock_text = ""
+            if !o.quiet { std.sys.Stdio.write_out("Importing versions from $f (${imported.len()} packages)\n") ?? () }
+        } else if o.import_lock {
+            fail CliError { what: "bnpm import: no package-lock.json, pnpm-lock.yaml, bun.lock or yarn.lock in $root" }
+        }
+    }
     // what is on disk (lock_text may come from the resolution memo instead)
     let disk_lock = lock_text.clone()
     // The hidden lockfile, as npm keeps node_modules/.package-lock.json: node_modules/.bnpm/.state
@@ -138,7 +154,7 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
     // node_modules still there, one that matches package.json stands in for it (and is written
     // back), so nothing is resolved again. Never for --frozen-lockfile / ci, which need the real one.
     let from_hidden = false
-    if lock_text.is_empty() && !o.update && !o.frozen {
+    if lock_text.is_empty() && !o.update && !o.frozen && imported.is_empty() {
         if read_text("$root/node_modules/.bnpm/.state") is .Some(h) {
             let matches = try { bnpm.lock.read_specs(h)? == specs } catch { bnpm.lock.LockError { .. } => false }
             if matches {
@@ -153,7 +169,7 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
     let memo_path = if lock_text.is_empty() { "${store_root()}/memo/${memo_key(root, specs, project, include_dev, o.registry)}" } else { "" }
     let from_memo = false
     // (A minimum release age changes which versions are allowed, so it never uses the memo.)
-    if lock_text.is_empty() && !o.update && !o.frozen && min_release_age_ms(root, o) == 0 && (std.sys.Env.var("BNPM_RESOLUTION_MEMO") ?? "1") != "0" {
+    if lock_text.is_empty() && !o.update && !o.frozen && imported.is_empty() && min_release_age_ms(root, o) == 0 && (std.sys.Env.var("BNPM_RESOLUTION_MEMO") ?? "1") != "0" {
         if read_text(memo_path) is .Some(m) {
             let nl = m.find("\n") ?? 0
             let ts = std.num.parse_i64(m[0..nl].clone()) ?? 0
@@ -169,6 +185,9 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
     }
     let fresh = !lock_text.is_empty() && lock_specs == specs && !o.update
     if o.frozen && !fresh {
+        // switching from another package manager: say how to create bnpm-lock.json from its lockfile
+        let other = if disk_lock.is_empty() { bnpm.lock.import_versions(root).0 } else { "" }
+        if !other.is_empty() { fail CliError { what: "bnpm-lock.json is missing (--frozen-lockfile). Run `bnpm import` once to create it from $other, and commit it" } }
         fail CliError { what: "bnpm-lock.json is missing or out of date with package.json (--frozen-lockfile)" }
     }
     let rc = load_npmrc(root, o.registry)
@@ -184,7 +203,11 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
         trace: std.sys.Env.var("BNPM_TRACE").is_some(),
         // off by default: measured slower on 6 of 6 projects than exact-version documents alone
         parallel_latest: (std.sys.Env.var("BNPM_PARALLEL_LATEST") ?? "0") == "1",
-        pinned_docs: (std.sys.Env.var("BNPM_PINNED_DOCS") ?? "1") != "0",
+        // an import needs every version of a package (an older one may be preferred), not the
+        // latest-first or single-version documents
+        pinned_docs: imported.is_empty() && (std.sys.Env.var("BNPM_PINNED_DOCS") ?? "1") != "0",
+        imported: imported.clone(),
+        imported_from: imported_from.clone(),
         pin_race: (std.sys.Env.var("BNPM_PIN_RACE") ?? "1") != "0",
         // install only: add and update look for current versions, so they revalidate first
         swr: o.cmd == "install" && !o.update && (std.sys.Env.var("BNPM_STALE_WHILE_REVALIDATE") ?? "1") != "0",
@@ -290,7 +313,9 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
         specs = workspace_specs(p2, ms2, include_dev)
     }
     let new_lock = bnpm.lock.write(g, specs)
-    if !from_memo && !fresh && bumped.is_empty() && min_release_age_ms(root, o) == 0 {
+    // an import's versions come from that project's old lockfile, not from a resolution of these
+    // inputs: another project with the same package.json must not reuse them
+    if !from_memo && !fresh && bumped.is_empty() && imported.is_empty() && min_release_age_ms(root, o) == 0 {
         bnpm.sys.best_effort_mkdirs("${store_root()}/memo")
         let mp = if memo_path.is_empty() { "${store_root()}/memo/${memo_key(root, specs, project, include_dev, o.registry)}" } else { memo_path.clone() }
         bnpm.sys.best_effort_write(mp, "${now()}\n$new_lock")
