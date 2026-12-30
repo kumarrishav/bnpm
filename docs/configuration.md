@@ -66,8 +66,8 @@ registry. Tokens are never sent over plain HTTP to another host.
 | `BNPM_GLOBAL_STORE` | `0` | `1` uses the global virtual store (as `--global-store`); `0` forces the project-local layout |
 | `BNPM_LOW_MEMORY` | `0` | `1`: very large packages unpack one at a time (about 20% less peak memory on Next.js, about 5% slower) |
 | `BNPM_CA` | | Linux: `bundle` verifies TLS with the CA bundle file instead of the hashed `/etc/ssl/certs` folder (used by default when it has hash links) |
-
 | `BNPM_LINK_THREADS` | `16` | Threads that copy packages from the store into `node_modules` (linking waits on the disk more than on the CPU) |
+| `BNPM_STALE_WHILE_REVALIDATE` | `1` | `0`: `install` waits for the registry to confirm metadata cached more than 5 minutes ago before using it, as `add` and `update` always do. With it on, a registry error or a check still unanswered after 30 seconds keeps the cached copy and prints a warning |
 | `BNPM_TRACE` | | With `-v`, print a per-request resolution timeline |
 | `BNPM_NET_TRACE` | | `1`: print, for every HTTP request, when it finished and its DNS, TCP, TLS, first-byte and total times, size and URL, plus libcurl's load and init time (on stderr) |
 

@@ -132,6 +132,14 @@ a minor or patch release may contain breaking changes, which are listed under **
 - Linux: whether the store's filesystem can reflink is decided once from its type (ext4 and
   tmpfs cannot) before the first package is linked, so the first packages no longer go
   through the slower per-file fallback.
+- `bnpm install` no longer waits for the registry before using metadata cached more than 5
+  minutes ago (stale-while-revalidate). It resolves with the cached documents at once while
+  revalidating them all in parallel. If a document changed in a way that changes a pick, the
+  install resolves once more with the fresh data, so the result is the same as before. `add`
+  and `update` still revalidate first. If the registry errors or doesn't answer within 30
+  seconds, the cached copies are kept and bnpm prints a warning saying how many documents it
+  could not confirm. `BNPM_STALE_WHILE_REVALIDATE=0` turns it off
+  ([#81](https://github.com/kumarrishav/bnpm/issues/81)).
 
 ## 0.3.4 — 2026-12-29
 

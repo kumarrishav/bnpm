@@ -184,6 +184,8 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
         parallel_latest: (std.sys.Env.var("BNPM_PARALLEL_LATEST") ?? "0") == "1",
         pinned_docs: (std.sys.Env.var("BNPM_PINNED_DOCS") ?? "1") != "0",
         pin_race: (std.sys.Env.var("BNPM_PIN_RACE") ?? "1") != "0",
+        // install only: add and update look for current versions, so they revalidate first
+        swr: o.cmd == "install" && !o.update && (std.sys.Env.var("BNPM_STALE_WHILE_REVALIDATE") ?? "1") != "0",
         pin_family: (std.sys.Env.var("BNPM_PIN_FAMILY") ?? "1") != "0",
         min_age_ms: min_release_age_ms(root, o),
         catalog: catalogs(root, project),
@@ -238,10 +240,20 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
         try { bnpm.lock.read(lock_text)?.graph } catch { bnpm.lock.LockError { what } => fail CliError { what } }
     }
     let t_resolve = now()
-    let (g, stats, warnings) = try {
-        bnpm.install.run(cfg, wants, opt_wants, member_wants, move lock_graph)?
+    let lock_again = lock_graph.clone()
+    let first = try {
+        bnpm.install.run(cfg.clone(), wants.clone(), opt_wants.clone(), member_wants.clone(), move lock_graph)?
     } catch {
         bnpm.install.InstallError { what } => fail CliError { what: "install failed:\n  $what" }
+    }
+    // A stale cached document turned out to have changed a pick: resolve again, now from the
+    // fresh documents the first pass cached (rare; the result is what revalidating first gives)
+    let (g, stats, warnings) = if !first.1.swr_redo { first } else {
+        try {
+            bnpm.install.run(bnpm.install.Config { swr: false, ..cfg.clone() }, wants, opt_wants, member_wants, move lock_again)?
+        } catch {
+            bnpm.install.InstallError { what } => fail CliError { what: "install failed:\n  $what" }
+        }
     }
     let t_fetched = now()
     if !bumped.is_empty() {
@@ -338,6 +350,11 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
         bnpm.sys.best_effort_remove(state_path)
     }
     for w in warnings { std.sys.Stdio.eprintln("warn: $w") }
+    if stats.swr_unconfirmed > 0 {
+        let n = stats.swr_unconfirmed
+        let what = if n == 1 { "1 package document is" } else { "$n package documents are" }
+        std.sys.Stdio.eprintln("warn: could not confirm that $what current (registry error or timeout); used the cached copies, which may miss versions published in the last few minutes")
+    }
     if o.quiet { return 0 }
     print_summary(o, g, stats, ls, scripts, Timings { start: t0, resolve: t_resolve, fetched: t_fetched, linked: t_linked })
     0
@@ -369,7 +386,7 @@ priv fn print_summary(o: Opts, g: bnpm.install.Graph, stats: bnpm.install.Stats,
     if o.verbose {
         out.push("timing: prep ${t.resolve - t.start}ms, resolve+fetch+unpack ${t.fetched - t.resolve}ms (network wait ${stats.wait_ms}ms, unpack ${stats.unpack_ms}ms, metadata parse ${stats.meta_ms}ms), link ${t.linked - t.fetched}ms\n")
         for t in stats.trace { out.push("trace $t\n") }
-        out.push("timeline: first metadata at ${stats.first_meta_at}ms, resolved at ${stats.resolved_at}ms, all tarballs in at ${stats.done_at}ms; latest-first ${stats.lite_requests} requests, ${stats.lite_misses} needed the full packument; ${stats.pinned_requests} exact-version documents (full packument first in ${stats.race_won}, after in ${stats.race_lost}); ${stats.revalidated} revalidated (304)\n")
+        out.push("timeline: first metadata at ${stats.first_meta_at}ms, resolved at ${stats.resolved_at}ms, all tarballs in at ${stats.done_at}ms; latest-first ${stats.lite_requests} requests, ${stats.lite_misses} needed the full packument; ${stats.pinned_requests} exact-version documents (full packument first in ${stats.race_won}, after in ${stats.race_lost}); ${stats.revalidated} revalidated (304); ${stats.swr_used} stale documents used while revalidating${if stats.swr_redo { " (one changed a pick: resolved again)" } else { "" }}\n")
     }
     out.push("Done in ${now() - t.start}ms\n")
     std.sys.Stdio.write_out(out) ?? ()

@@ -156,6 +156,11 @@ priv fn process_want(mut e: Engine, w0: Want) needs { std.sys.Fs, bnpm.sys.Nativ
         if !w.optional { e.errors.push("no version of ${w.name} matches '${w.spec}'") }
         return
     }
+    if e.cfg.swr {
+        let log = e.spec_log.remove(w.name) ?? []
+        if !log.contains(w.spec) { log.push(w.spec.clone()) }
+        e.spec_log.insert(w.name.clone(), move log)
+    }
     let key = "${w.name}@${e.packs[pi].versions[vi].text}"
     if e.g.find(key).is_some() {
         attach(mut e, w.parent, w.alias, key)
@@ -354,7 +359,9 @@ priv fn drain(mut e: Engine, timeout_ms: i32) -> i32 needs { std.sys.Fs, bnpm.sy
     let etag = std.text.from_utf8_slice(tag) ?? ""
     let body: Vec<u8> = Vec.filled(out[2], 0u8)
     let _ = bnpm.sys.Native.net_take(id, mut body)
-    if e.req_meta.contains(id) {
+    if e.swr_ids.contains(id) {
+        on_meta(mut e, id, status, move body, etag)
+    } else if e.req_meta.contains(id) {
         if e.stats.tracing { e.stats.trace.push("${bnpm.sys.Native.now_ms() - e.now_ms} meta ${e.req_meta.lookup(id) ?? "?"} ${body.len()}B status $status") }
         on_meta(mut e, id, status, move body, etag)
     } else if e.req_libc.contains(id) {
