@@ -5,6 +5,11 @@ a minor or patch release may contain breaking changes, which are listed under **
 
 ## Unreleased
 
+### Performance
+
+- `bnpm add` and `bnpm update` open the registry connection (DNS, TCP, TLS) while the lockfile
+  is still being read, instead of at the first request.
+
 ## 0.3.4 — 2026-12-29
 
 ### Security

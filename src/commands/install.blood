@@ -188,6 +188,9 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
     check_registry(cfg.registry, "registry")?
     for s in rc.scopes { check_registry(s.spec, "registry for ${s.name}")? }
     if bnpm.sys.Native.net_start(64, "") != 0 { fail CliError { what: "cannot start the HTTP engine" } }
+    // add and update almost always ask the registry something: open the connection (DNS, TCP,
+    // TLS) now, while the lockfile is read and the graph rebuilt, instead of at the first request
+    if o.cmd == "add" || o.update { let _ = bnpm.sys.Native.net_preconnect("${cfg.registry}/") }
     let req = requests(root, project, ms, include_dev)
     let wants = req.wants
     let opt_wants = req.opt_wants
