@@ -1,0 +1,24 @@
+namespace bnpm
+
+priv fn parsed(args: Vec<str>) -> Opts {
+    try { parse_args(args)? } catch { CliError { what } => Opts { cmd: "error: $what" } }
+}
+
+test "--flag=value works for every flag that takes a value" {
+    let o = parsed(["add", "--save-prefix=~", "--registry=https://r.example/", "-E", "ms"])
+    assert o.cmd == "add" && o.save_prefix == "~" && o.registry == "https://r.example/" && o.save_exact && o.adds == ["ms"]
+    let f = parsed(["--filter=web", "--linker=hoisted", "install"])
+    assert f.filters == ["web"] && f.linker == "hoisted"
+    assert parsed(["install", "--registry"]).cmd.starts_with("error: --registry needs a value")
+}
+
+test "npm spellings: --omit, -C, --workspace, --if-present inside run" {
+    let o = parsed(["install", "--omit=dev", "--omit", "optional", "-C", "/p"])
+    assert o.prod && o.no_optional && o.dir == "/p"
+    assert parsed(["install", "--omit=peer"]).cmd.starts_with("error:")
+    let w = parsed(["--workspace", "web", "run", "build"])
+    assert w.recursive && w.filters == ["web"]
+    let r = parsed(["run", "build", "--if-present", "--", "--if-present"])
+    // the `--` itself is dropped (#28); what follows it goes to the script
+    assert r.if_present && r.rest == ["build", "--if-present"]
+}

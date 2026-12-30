@@ -6,6 +6,8 @@ priv struct Opts {
     frozen: bool = false
     prod: bool = false
     prefer_offline: bool = false
+    /// --offline: never use the network (implies prefer_offline)
+    offline: bool = false
     ignore_scripts: bool = false
     no_optional: bool = false
     verbose: bool = false
@@ -14,6 +16,20 @@ priv struct Opts {
     global_store: bool = false
     adds: Vec<str> = []
     add_dev: bool = false
+    /// add: -O (optionalDependencies), --save-peer (peerDependencies and devDependencies)
+    add_optional: bool = false
+    add_peer: bool = false
+    /// add: -E/--save-exact writes the exact version; --save-prefix <p> the prefix ("^" by default)
+    save_exact: bool = false
+    save_prefix: str = ""
+    /// --registry <url>: the default registry for this command (beats .npmrc and BNPM_REGISTRY)
+    registry: str = ""
+    /// run: --if-present exits 0 when the script is missing
+    if_present: bool = false
+    /// -w/--workspace-root: add/remove/update edit the workspace root, not the member
+    workspace_root: bool = false
+    /// -r/--filter: also run in the workspace root (--include-workspace-root)
+    include_root: bool = false
     /// Project directory (dlx installs into its own cache folder).
     dir: str = "."
     /// Arguments passed through verbatim (run, exec, dlx).
@@ -26,6 +42,10 @@ priv struct Opts {
     /// -r / --recursive: run in every workspace member (or those --filter selects).
     recursive: bool = false
     filters: Vec<str> = []
+    /// -r/--filter: members run at once (`--workspace-concurrency`, pnpm's default 4); 1 runs
+    /// them one by one. `--parallel` starts every member at once, ignoring dependency order.
+    concurrency: u64 = 4
+    parallel: bool = false
     /// audit: --json, --audit-level=<low|moderate|high|critical>
     json: bool = false
     audit_level: str = "low"
@@ -48,7 +68,16 @@ priv fn passthrough(cmd: str) -> bool {
     cmd == "run" || cmd == "exec" || cmd == "dlx" || cmd == "x" || cmd == "bnpx"
 }
 
-priv fn parse_args(args: Vec<str>) -> Opts fails { CliError } {
+/// Flags that take a value, as `--flag value` or `--flag=value`.
+priv fn takes_value(f: str) -> bool {
+    f == "--depth" || f == "--minimum-release-age" || f == "--linker" || f == "--tag" || f == "--access" ||
+    f == "--audit-level" || f == "--filter" || f == "--save-prefix" || f == "--registry" || f == "--omit" ||
+    f == "--workspace" || f == "--dir" || f == "--prefix" || f == "--loglevel" || f == "--reporter" ||
+    f == "--workspace-concurrency"
+}
+
+priv fn parse_args(args0: Vec<str>) -> Opts fails { CliError } {
+    let args = args0.clone()
     let o = Opts {}
     let first = true
     let i: u64 = 0
@@ -56,12 +85,25 @@ priv fn parse_args(args: Vec<str>) -> Opts fails { CliError } {
         let a = args[i].clone()
         i += 1
         if !first && passthrough(o.cmd) {
+            // npm reads --if-present itself, wherever it appears before `--`
+            if o.cmd == "run" && a == "--if-present" && !o.rest.contains("--") { o.if_present = true; continue }
             o.rest.push(a)
             continue
         }
+        // --flag=value -> --flag value
+        if a.starts_with("--") && a.contains("=") {
+            let eq = a.find("=") ?? 0
+            let name = a[0..eq].clone()
+            if takes_value(name) {
+                try { args.insert(i, a[eq + 1..].clone())? } catch { std.NotFound { .. } => args.push(a[eq + 1..].clone()) }
+                a = name
+            }
+        }
+        if takes_value(a) && i >= args.len() { fail CliError { what: "$a needs a value" } }
         if a == "--frozen-lockfile" || a == "--immutable" { o.frozen = true }
         else if a == "--prod" || a == "--production" || a == "-P" { o.prod = true }
-        else if a == "--prefer-offline" || a == "--offline" { o.prefer_offline = true }
+        else if a == "--prefer-offline" { o.prefer_offline = true }
+        else if a == "--offline" { o.offline = true; o.prefer_offline = true }
         else if a == "--ignore-scripts" { o.ignore_scripts = true }
         else if a == "--no-optional" { o.no_optional = true }
         else if a == "--version" || a == "-V" { o.cmd = "version"; first = false }
@@ -112,6 +154,42 @@ priv fn parse_args(args: Vec<str>) -> Opts fails { CliError } {
             o.filters.push(a[9..].clone())
             o.recursive = true
         }
+        else if a == "--workspace-concurrency" {
+            o.concurrency = std.num.parse_u64(args[i]) ?? fail CliError { what: "--workspace-concurrency needs a number" }
+            i += 1
+        }
+        else if a == "--parallel" { o.parallel = true }
+        else if a == "-E" || a == "--save-exact" { o.save_exact = true }
+        else if a == "-O" || a == "--save-optional" { o.add_optional = true }
+        else if a == "--save-peer" { o.add_peer = true }
+        else if a == "--save-prod" { o.add_dev = false }
+        else if a == "--save-prefix" { o.save_prefix = args[i].clone(); i += 1 }
+        else if a == "--registry" {
+            o.registry = args[i].clone()
+            i += 1
+            if !o.registry.starts_with("https://") && !o.registry.starts_with("http://") { fail CliError { what: "--registry needs an http(s) URL" } }
+        }
+        else if a == "--omit" {
+            let what = args[i].clone()
+            i += 1
+            if what == "dev" { o.prod = true } else if what == "optional" { o.no_optional = true } else { fail CliError { what: "--omit $what is not supported (dev or optional)" } }
+        }
+        else if a == "--dir" || a == "--prefix" || a == "-C" {
+            if i >= args.len() { fail CliError { what: "$a needs a folder" } }
+            o.dir = args[i].clone()
+            i += 1
+        }
+        else if a == "--workspace" { o.filters.push(args[i].clone()); o.recursive = true; i += 1 }
+        else if a == "-w" || a == "--workspace-root" { o.workspace_root = true }
+        else if a == "--include-workspace-root" { o.include_root = true }
+        else if a == "--if-present" { o.if_present = true }
+        else if a == "--no-frozen-lockfile" { o.frozen = false }
+        else if a == "--prefer-frozen-lockfile" { }
+        else if a == "--loglevel" || a == "--reporter" {
+            let v = args[i].clone()
+            i += 1
+            if v == "silent" { o.quiet = true }
+        }
         else if a.starts_with("-") { fail CliError { what: "unknown flag $a" } }
         else if first {
             o.cmd = if a == "i" { "install" } else if a == "rm" || a == "uninstall" || a == "un" { "remove" } else if a == "up" || a == "upgrade" { "update" } else if a == "ls" { "list" } else if a == "x" || a == "bnpx" { "dlx" } else { a.clone() }
@@ -122,7 +200,17 @@ priv fn parse_args(args: Vec<str>) -> Opts fails { CliError } {
     }
     // like npm, pnpm and bun: no command shows the help instead of installing
     if first { o.cmd = "help" }
+    // like npm, pnpm and bun: `install <pkg>...` adds the packages (`-D` to devDependencies)
+    if o.cmd == "install" && !o.adds.is_empty() { o.cmd = "add" }
+
+    // flags only some commands implement: elsewhere they would be silently ignored
+    if o.dry_run && o.cmd != "pack" && o.cmd != "publish" { fail CliError { what: "--dry-run is not supported by bnpm ${o.cmd}" } }
+    if o.json && o.cmd != "audit" { fail CliError { what: "--json is not supported by bnpm ${o.cmd}" } }
+    // exec/dlx/run: a leading `--` only separates bnpm's flags from the command, as in npm
+    if (o.cmd == "exec" || o.cmd == "dlx" || o.cmd == "x" || o.cmd == "bnpx") && !o.rest.is_empty() && o.rest[0] == "--" { let _ = o.rest.remove(0) ?? "" }
+    if o.cmd == "run" && o.rest.len() >= 2 && o.rest[1] == "--" { let _ = o.rest.remove(1) ?? "" }
     if o.cmd == "ci" {
+        if !o.adds.is_empty() { fail CliError { what: "bnpm ci takes no packages (use bnpm add <pkg>)" } }
         o.cmd = "install"
         o.frozen = true
     }
