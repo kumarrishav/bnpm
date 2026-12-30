@@ -89,6 +89,13 @@ has "$work/warn.out" 'react-dom@18.3.1 wants peer react@'
 echo 'engine-strict=true' >> .npmrc; rm -rf node_modules bnpm-lock.json
 if "$bin" install >/dev/null 2>&1; then fail "engine-strict should fail the install"; fi; ok
 
+step "pack includes bundleDependencies and their dependencies"
+mkdir -p "$work/bundle"; cd "$work/bundle"
+echo '{"name":"bundle","version":"1.0.0","dependencies":{"debug":"4.3.4"},"bundleDependencies":["debug"]}' > package.json
+"$bin" install >/dev/null; "$bin" pack >/dev/null
+tar -tzf bundle-1.0.0.tgz > "$work/bundle.list"
+has "$work/bundle.list" 'package/node_modules/debug/package.json'; has "$work/bundle.list" 'package/node_modules/ms/package.json'; ok
+
 # --- a workspace ------------------------------------------------------------------------
 w="$work/ws"; mkdir -p "$w/apps/web" "$w/apps/api"; cd "$w"
 echo '{"name":"ws","private":true,"workspaces":["apps/*"]}' > package.json

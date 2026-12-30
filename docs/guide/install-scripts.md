@@ -24,6 +24,10 @@ Add its name to `package.json` and run `bnpm install` again:
 
 pnpm's `pnpm.onlyBuiltDependencies` works too.
 
+A trusted package that ships a `binding.gyp` but no `install` or `preinstall` script is built
+with `node-gyp rebuild`, as npm does (unless its package.json sets `"gypfile": false`). bnpm
+uses the node-gyp that comes with npm, so npm must be installed for these packages.
+
 ## Turn off all scripts
 
 ```sh

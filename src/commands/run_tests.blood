@@ -1,0 +1,23 @@
+namespace bnpm
+
+/// implicit_gyp before and after a binding.gyp appears in `base`, for the cases npm checks.
+priv fn gyp_cases(base: str) -> Vec<bool> needs { std.sys.Fs, bnpm.sys.Native } fails { std.sys.IoError } {
+    let dir = std.sys.Fs.resolve(base)?
+    let none: Vec<bnpm.meta.Dep> = []
+    let own: Vec<bnpm.meta.Dep> = [bnpm.meta.Dep { name: "install", spec: "node-gyp-build" }]
+    let out: Vec<bool> = [implicit_gyp(dir, "{}", none)]
+    std.sys.Fs.write_atomic("$dir/binding.gyp", "{}")?
+    out.push(implicit_gyp(dir, "{\"name\":\"addon\"}", none))
+    out.push(implicit_gyp(dir, "{\"name\":\"addon\"}", own))
+    out.push(implicit_gyp(dir, "{\"name\":\"addon\",\"gypfile\":false}", none))
+    out
+}
+
+test "binding.gyp without an install script gets npm's implicit node-gyp rebuild" {
+    provide { std.sys.Host, bnpm.sys.Native } {
+        let t = std.r#test.TempDir.with_prefix("bnpm")?
+        let r = try { gyp_cases(t.path())? } catch { std.sys.IoError { .. } => [] }
+        std.r#test.TempDir.close(move t)?
+        assert r == [false, true, false, false]
+    }
+}
