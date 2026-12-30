@@ -125,6 +125,9 @@ priv fn parse_args(args: Vec<str>) -> Opts fails { CliError } {
     }
     // like npm, pnpm and bun: no command shows the help instead of installing
     if first { o.cmd = "help" }
+    // like npm, pnpm and bun: `install <pkg>...` adds the packages (`-D` to devDependencies)
+    if o.cmd == "install" && !o.adds.is_empty() { o.cmd = "add" }
+
     // flags only some commands implement: elsewhere they would be silently ignored
     if o.dry_run && o.cmd != "pack" && o.cmd != "publish" { fail CliError { what: "--dry-run is not supported by bnpm ${o.cmd}" } }
     if o.json && o.cmd != "audit" { fail CliError { what: "--json is not supported by bnpm ${o.cmd}" } }
@@ -132,6 +135,7 @@ priv fn parse_args(args: Vec<str>) -> Opts fails { CliError } {
     if (o.cmd == "exec" || o.cmd == "dlx" || o.cmd == "x" || o.cmd == "bnpx") && !o.rest.is_empty() && o.rest[0] == "--" { let _ = o.rest.remove(0) ?? "" }
     if o.cmd == "run" && o.rest.len() >= 2 && o.rest[1] == "--" { let _ = o.rest.remove(1) ?? "" }
     if o.cmd == "ci" {
+        if !o.adds.is_empty() { fail CliError { what: "bnpm ci takes no packages (use bnpm add <pkg>)" } }
         o.cmd = "install"
         o.frozen = true
     }

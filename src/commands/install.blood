@@ -381,6 +381,9 @@ priv fn requests(root: str, project: bnpm.lock.Project, ms: Vec<Member>, include
     for d in project.optional_deps {
         if is_local(d.spec) { locals.push(d.clone()) } else { opt_wants.push(d.clone()) }
     }
+    for d in bnpm.lock.required_peers(project) {
+        if is_local(d.spec) { locals.push(d.clone()) } else { wants.push(d.clone()) }
+    }
     // workspace members: registry deps join the one shared resolution; sibling members link
     let member_wants: Vec<bnpm.install.MemberWant> = []
     let member_locals: Vec<(str, bnpm.meta.Dep)> = []

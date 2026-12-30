@@ -196,3 +196,52 @@ priv fn add_to_manifest(text: str, section: str, name: str, spec: str) -> str {
     let last = ms[ms.len() - 1].end
     "${text[0..last]},$top_sep$block${text[last..]}"
 }
+
+// ------------------------------------------------------------------ package.json as published
+
+/// package.json as `pack` and `publish` ship it, the way pnpm publishes: `workspace:` specs
+/// become the member's version (`*` -> 1.2.3, `^`/`~` -> ^1.2.3/~1.2.3, a range as written,
+/// `workspace:x@*` -> npm:x@1.2.3) and `catalog:` specs the catalog's range. `versions` maps
+/// member names to versions; `catalog` holds `<catalog>:<package>` entries. A spec that
+/// cannot be resolved is an error: nobody could install the published package.
+priv fn published_manifest(text: str, versions: Vec<bnpm.meta.Dep>, catalog: Vec<bnpm.meta.Dep>) -> str fails { CliError } {
+    let t = text.clone()
+    for s in DEP_SECTIONS {
+        let .Some(o) = jsection(t, s) else { continue }
+        let ms = jmembers(t, o)
+        // last member first, so the offsets of the earlier ones stay valid
+        let k = ms.len()
+        while k > 0 {
+            k -= 1
+            let m = ms[k].clone()
+            if m.end < m.value + 2 || t.byte(m.value) != '"' { continue }
+            let spec = t[m.value + 1..m.end - 1].clone()
+            let out = published_spec(s, m.key, spec, versions, catalog)?
+            if out != spec { t = "${t[0..m.value]}${jquote(out)}${t[m.end..]}" }
+        }
+    }
+    t
+}
+
+priv fn published_spec(section: str, name: str, spec: str, versions: Vec<bnpm.meta.Dep>, catalog: Vec<bnpm.meta.Dep>) -> str fails { CliError } {
+    if spec.starts_with("workspace:") {
+        let rest = spec[10..].trim().clone()
+        // `workspace:<name>@<range>` publishes as an npm: alias of that member
+        let at = rest.rfind("@") ?? 0
+        let alias = at > 0
+        let target = if alias { rest[0..at].clone() } else { name.clone() }
+        let range = if alias { rest[at + 1..].clone() } else { rest.clone() }
+        let ver = ""
+        for v in versions { if v.name == target { ver = v.spec.clone() } }
+        if ver.is_empty() { fail CliError { what: "$section.$name: \"$spec\" matches no workspace member with a version" } }
+        let r = if range.is_empty() || range == "*" { ver } else if range == "^" || range == "~" { "$range$ver" } else { range }
+        return if alias { "npm:$target@$r" } else { r }
+    }
+    if spec.starts_with("catalog:") {
+        let cat0 = spec[8..].trim().clone()
+        let cat = if cat0.is_empty() { "default" } else { cat0 }
+        for c in catalog { if c.name == "$cat:$name" { return c.spec.clone() } }
+        fail CliError { what: "$section.$name: no entry for it in catalog '$cat'" }
+    }
+    spec.clone()
+}
