@@ -71,7 +71,7 @@ priv fn cmd_outdated(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Std
     let p = load_project(root)?
     let g = load_lock(root)?
     // the same registries, scopes and tokens as install
-    let rc = load_npmrc(root)
+    let rc = load_npmrc(root, o.registry)
     let registry = effective_registry(rc)
     apply_http_policy(rc)
     for t in rc.tokens { add_auth(t.name, t.spec) }

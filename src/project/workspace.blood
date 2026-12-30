@@ -30,6 +30,8 @@ priv fn workspace_route(o: Opts) -> Opts needs { std.sys.Fs, bnpm.sys.Native } f
     if c != "install" && c != "add" && c != "remove" && c != "update" { return o.clone() }
     let dir = try { std.sys.Fs.resolve(o.dir)? } catch { std.sys.IoError { .. } => return o.clone() }
     let (root, here) = enclosing_workspace(dir) ?? (dir.clone(), "")
+    // -w / --workspace-root: edit the root package.json even from inside a member (pnpm)
+    if o.workspace_root && !o.recursive { return Opts { dir: root, ..o.clone() } }
     if !o.recursive {
         if here.is_empty() { return o.clone() }
         if c == "install" { return Opts { dir: root, ..o.clone() } }
@@ -78,7 +80,31 @@ priv fn link_locals(root: str, locals: Vec<bnpm.meta.Dep>) needs { std.sys.Fs, b
         if bnpm.sys.Native.kind(link) != 0 {
             bnpm.sys.best_effort_remove_tree(link)
         }
-        if bnpm.sys.Native.symlink(target, link) != 0 { fail CliError { what: "cannot link ${d.name}" } }
+        // relative inside the workspace (members, folders in the repo), like the root's links
+        let ws_root = enclosing_workspace(root) ?? (root.clone(), "")
+        if bnpm.sys.Native.symlink(bnpm.link.link_target(ws_root.0, target, link), link) != 0 { fail CliError { what: "cannot link ${d.name}" } }
+        link_local_bins(root, d.name, target)?
+    }
+}
+
+/// A linked folder's binaries in `<root>/node_modules/.bin`, as npm and pnpm link them for
+/// `file:`, `link:` and workspace dependencies (both `"bin": "cli.js"` and the object form).
+priv fn link_local_bins(root: str, name: str, target: str) needs { std.sys.Fs, bnpm.sys.Native } fails { CliError } {
+    let text = read_text("$target/package.json") ?? ""
+    if text.is_empty() { return }
+    let m = try { bnpm.meta.decode_manifest(std.json.Cursor.new(text), name)? } catch { std.json.Bad { .. } => fail CliError { what: "$name: $target/package.json is not valid JSON" } }
+    if m.bins.is_empty() { return }
+    let bindir = "$root/node_modules/.bin"
+    bnpm.sys.best_effort_mkdirs(bindir)
+    for b in m.bins {
+        let rel = std.path.normalize(b.spec)
+        // a command name or path that would leave .bin or the package is skipped, as for registry packages
+        if b.name.is_empty() || b.name.contains("/") || b.name.starts_with(".") || rel.starts_with("/") || rel.starts_with("..") { continue }
+        let link = "$bindir/${b.name}"
+        // a .bin entry is a link or a file, never a folder to recurse into
+        if bnpm.sys.Native.kind(link) != 0 { bnpm.sys.best_effort_remove(link) }
+        if bnpm.sys.Native.symlink("../$name/$rel", link) != 0 { fail CliError { what: "cannot link the ${b.name} command of $name" } }
+        let _ = bnpm.sys.Native.chmod("$target/$rel", 493)
     }
 }
 
@@ -402,38 +428,135 @@ priv fn select_members(ms: Vec<Member>, filters: Vec<str>) -> Vec<Member> {
 
 /// `bnpm -r <cmd>` / `bnpm --filter <sel> <cmd>`: the command in each selected member, in
 /// dependency order. `run` skips members without the script (like pnpm).
-priv fn cmd_recursive(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, bnpm.sys.Native } fails { CliError } {
+/// The shell command that runs `o`'s script (with its pre/post scripts) or `exec` command in
+/// member `m`, or None when the member does not have the script.
+priv fn member_command(o: Opts, dir: str, m: Member) -> Option<str> needs { std.sys.Fs, std.sys.Env, bnpm.sys.Native } {
+    let c = o.cmd
+    if c == "exec" {
+        let cmd = ""
+        for a in o.rest {
+            if !cmd.is_empty() { cmd.push(" ") }
+            cmd.push(shq(a))
+        }
+        return .Some(cmd)
+    }
+    let rest: Vec<str> = if c == "run" { o.rest.clone() } else {
+        let r: Vec<str> = [c.clone()]
+        for a in o.adds { r.push(a.clone()) }
+        r
+    }
+    if rest.is_empty() { return .None }
+    let name = rest[0].clone()
+    let args = ""
+    for k in 1..rest.len() { args.push(" ${shq(rest[k])}") }
+    let main = ""
+    let found = false
+    for s in m.project.scripts { if s.name == name { main = s.spec.clone(); found = true } }
+    if !found { return .None }
+    let parts: Vec<str> = []
+    for s in m.project.scripts { if s.name == "pre$name" { parts.push("(${script_env(dir, "pre$name", "run-script")}${s.spec})") } }
+    parts.push("(${script_env(dir, name, "run-script")}$main$args)")
+    for s in m.project.scripts { if s.name == "post$name" { parts.push("(${script_env(dir, "post$name", "run-script")}${s.spec})") } }
+    .Some(std.text.join(parts, " && "))
+}
+
+/// The selected members in dependency waves: every member of a wave depends only on members
+/// of earlier waves, so a wave can run at once. `--parallel` puts everything in one wave.
+priv fn waves(ms: Vec<Member>, parallel: bool) -> Vec<Vec<Member>> {
+    let out: Vec<Vec<Member>> = []
+    if parallel { out.push(ms.clone()); return out }
+    let level: Map<str, u64> = []
+    for m in ms {
+        let l: u64 = 0
+        for d in ws_deps(ms, m) { if level.lookup(d) is .Some(x) { if x + 1 > l { l = x + 1 } } }
+        level.insert(m.path.clone(), l)
+        while out.len() <= l { out.push([]) }
+        out[l].push(m.clone())
+    }
+    out
+}
+
+/// -r / --filter: runs the script (or exec command) in each selected member, dependencies
+/// first. Up to `--workspace-concurrency` members of a dependency wave run at once, with each
+/// output line prefixed by the member's name, as pnpm prints them; with a concurrency of 1
+/// members run one by one with their own output. The first failure stops the run once its
+/// wave has finished.
+priv fn cmd_recursive(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, bnpm.sys.Native } fails { CliError } {
     let root = project_root(o)?
     let p = load_project(root)?
     let ms = topo_members(select_members(members(root, p), o.filters))
+    // --include-workspace-root: the root runs first, like a member with no dependencies
+    if o.include_root { ms.insert(0, Member { path: ".", project: p.clone() }) ?? () }
     if ms.is_empty() {
         std.sys.Stdio.write_out("No workspace members selected.\n") ?? ()
         return 0
     }
     let c = o.cmd
-    let script = if c == "run" { if o.rest.is_empty() { "" } else { o.rest[0].clone() } } else if c == "exec" { "" } else { c.clone() }
+    let script = if c == "run" { if o.rest.is_empty() { "" } else { o.rest[0].clone() } } else if c == "exec" { "exec" } else { c.clone() }
+    let tmp = "${store_root()}/tmp/run-${bnpm.sys.Native.now_ms()}"
+    bnpm.sys.best_effort_mkdirs(tmp)
     let ran: u64 = 0
-    for m in ms {
-        let dir = "$root/${m.path}"
-        if !script.is_empty() {
-            let has = false
-            for s in m.project.scripts { if s.name == script { has = true } }
-            if !has { continue }
+    let failed: u8 = 0
+    for wave in waves(ms, o.parallel) {
+        // (member, its folder, the command), for the members that have the script
+        let jobs: Vec<(Member, str, str)> = []
+        for m in wave {
+            let dir = "$root/${m.path}"
+            if member_command(o, dir, m) is .Some(cmd) { jobs.push((m.clone(), dir, cmd)) }
         }
-        if !o.quiet { std.sys.Stdio.write_out("\n> ${m.project.name} (${m.path}): ${if c == "exec" { "exec" } else { script }}\n") ?? () }
-        let sub = if c == "exec" { Opts { recursive: false, filters: [], dir, ..o.clone() } } else if c == "run" { Opts { recursive: false, filters: [], dir, ..o.clone() } } else {
-            let rest: Vec<str> = [c.clone()]
-            for a in o.adds { rest.push(a.clone()) }
-            Opts { cmd: "run", rest, recursive: false, filters: [], dir, ..o.clone() }
+        if jobs.is_empty() { continue }
+        ran += jobs.len()
+        let lim = if o.parallel { jobs.len() } else { std.num.max(1u64, o.concurrency) }
+        if lim == 1 || jobs.len() == 1 {
+            for j in jobs {
+                if !o.quiet { std.sys.Stdio.write_out("\n> ${j.0.project.name} (${j.0.path}): $script\n") ?? () }
+                let rc = bnpm.sys.Native.run(j.1, j.2, "${j.1}/node_modules/.bin")
+                if rc != 0 {
+                    std.sys.Stdio.write_err_bytes("bnpm: ${j.0.project.name} failed (exit $rc)\n") ?? ()
+                    bnpm.sys.best_effort_remove_tree(tmp)
+                    return rc_u8(rc)
+                }
+            }
+            continue
         }
-        let rc = if c == "exec" { cmd_exec(sub)? } else { cmd_run(sub)? }
-        ran += 1
-        if rc != 0 {
-            std.sys.Stdio.write_err_bytes("bnpm: ${m.project.name} failed (exit $rc)\n") ?? ()
-            return rc
+        if !o.quiet {
+            let names: Vec<str> = []
+            for j in jobs { names.push(j.0.project.name.clone()) }
+            std.sys.Stdio.write_out("\n> $script in ${std.text.join(names, ", ")}\n") ?? ()
         }
+        // each member's output goes through awk, which prefixes and flushes every line; the
+        // script's own exit status is kept in a file, since a pipeline reports awk's
+        let idx: Vec<u64> = []
+        for k in 0..jobs.len() { idx.push(k) }
+        let batch_start: u64 = 0
+        while batch_start < idx.len() {
+            let batch: Vec<u64> = []
+            for k in batch_start..std.num.min(idx.len(), batch_start + lim) { batch.push(k) }
+            batch_start += lim
+            let codes = std.tasks.par_map_dynamic(batch, 1) { k =>
+                let j = jobs[k]
+                let rcf = "$tmp/rc-$k"
+                let prefix = shq("${j.0.project.name}: ")
+                let wrapped = "{ ${j.2}\n} 2>&1; echo $$? > ${shq(rcf)}"
+                let sh = "( $wrapped ) | awk -v p=$prefix '{ print p $$0; fflush() }'"
+                let _ = bnpm.sys.Native.run(j.1, sh, "${j.1}/node_modules/.bin")
+                (k, rcf)
+            }
+            for r in codes {
+                let (k, rcf) = r
+                let rc = std.num.parse_i64((read_text(rcf) ?? "1").trim()) ?? 1
+                if rc != 0 && failed == 0 {
+                    std.sys.Stdio.write_err_bytes("bnpm: ${jobs[k].0.project.name} failed (exit $rc)\n") ?? ()
+                    failed = rc_u8(rc.to_i32())
+                }
+            }
+            if failed != 0 { break }
+        }
+        if failed != 0 { break }
     }
-    if ran == 0 && !script.is_empty() { std.sys.Stdio.write_out("No selected member has a \"$script\" script.\n") ?? () }
+    bnpm.sys.best_effort_remove_tree(tmp)
+    if failed != 0 { return failed }
+    if ran == 0 && script != "exec" { std.sys.Stdio.write_out("No selected member has a \"$script\" script.\n") ?? () }
     0
 }
 

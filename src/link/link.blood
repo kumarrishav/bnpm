@@ -351,7 +351,7 @@ pub fn link_members(root: str, g: bnpm.install.Graph, dirs: Vec<str>) -> u64 nee
             let .Some(i) = g.find(d.spec) else { continue }
             if g.nodes[i].skip { continue }
             ensure_scope_dir(nm, d.name, mut made)
-            if put_link(dirs[i], "$nm/${d.name}") { n += 1 }
+            if put_link(link_target(root, dirs[i], "$nm/${d.name}"), "$nm/${d.name}") { n += 1 }
             for b in g.nodes[i].bins {
                 if b.name.contains("/") || b.name.starts_with(".") || !safe_rel(std.path.normalize(b.spec)) { continue }
                 let _ = put_link("../${d.name}/${std.path.normalize(b.spec)}", "$nm/.bin/${b.name}")
@@ -359,6 +359,15 @@ pub fn link_members(root: str, g: bnpm.install.Graph, dirs: Vec<str>) -> u64 nee
         }
     }
     n
+}
+
+/// What a link at `link` should point to: a relative path when `target` is inside the project
+/// (so moving or mounting the repository elsewhere keeps it working, as the root's own links
+/// do), else `target` itself (the global store lives outside the project).
+pub fn link_target(root: str, target: str, link: str) -> str {
+    if !target.starts_with("$root/") { return target.clone() }
+    let slash = link.rfind("/") ?? return target.clone()
+    std.path.relative(link[0..slash].clone(), target)
 }
 
 /// Directory of an installed package inside the virtual store.
