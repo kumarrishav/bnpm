@@ -73,7 +73,7 @@ priv fn cmd_outdated(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Std
     // the same registries, scopes and tokens as install
     let rc = load_npmrc(root, o.registry)
     let registry = effective_registry(rc)
-    apply_http_policy(rc)
+    apply_http_policy(rc)?
     for t in rc.tokens { add_auth(t.name, t.spec) }
     let tok = std.sys.Env.var("NPM_TOKEN") ?? ""
     if !tok.is_empty() { add_auth("$registry/", tok) }
