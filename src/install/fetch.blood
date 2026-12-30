@@ -267,6 +267,11 @@ pub fn run(cfg: Config, wants: Vec<bnpm.meta.Dep>, wants_optional: Vec<bnpm.meta
     }
     // one copy per set of peers where importers need different ones (#41)
     e.g = peer_variants(e.g)
+    // strict-peer-dependencies (#52): unmet peers fail the install instead of warning
+    if e.cfg.strict_peers {
+        let unmet = peer_warnings(e)
+        if !unmet.is_empty() { fail InstallError { what: "peer dependencies are not satisfied (strict-peer-dependencies):\n  ${std.text.join(unmet, "\n  ")}" } }
+    }
     (e.g, e.stats, final_warnings(e))
 }
 

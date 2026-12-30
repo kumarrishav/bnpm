@@ -23,6 +23,11 @@ pub struct NpmRc {
     pub ignore_scripts: bool = false
     /// `lockfile=false` (pnpm) or `package-lock=false` (npm): no bnpm-lock.json
     pub lockfile: bool = true
+    /// Peer settings (#52): pnpm's auto-install-peers / strict-peer-dependencies, npm's
+    /// legacy-peer-deps ("" = not set)
+    pub auto_install_peers: str = ""
+    pub strict_peers: bool = false
+    pub legacy_peer_deps: bool = false
     /// npm 12's `allow-git` / `allow-remote` (#48): `all`, `root` (only the project's own
     /// dependencies; the default) or `none`
     pub allow_git: str = "root"
@@ -95,6 +100,12 @@ pub fn apply(mut rc: NpmRc, text: str) needs { std.sys.Env } {
             rc.allow_git = val.clone()
         } else if key == "allow-remote" {
             rc.allow_remote = val.clone()
+        } else if key == "auto-install-peers" {
+            rc.auto_install_peers = val.clone()
+        } else if key == "strict-peer-dependencies" {
+            rc.strict_peers = val == "true"
+        } else if key == "legacy-peer-deps" {
+            rc.legacy_peer_deps = val == "true"
         } else if key == "package-import-method" {
             rc.import_method = val.clone()
         } else if key == "lockfile" || key == "package-lock" {
@@ -233,7 +244,7 @@ pub fn unsupported_keys(text: str) -> Vec<str> {
             key == "_authToken" || key == "_auth" || key == "username" || key == "_password" ||
             (key.starts_with("//") && (key.ends_with(":_auth") || key.ends_with(":username") || key.ends_with(":_password") || key.ends_with(":strict-ssl"))) ||
 
-            key == "package-import-method" ||
+            key == "package-import-method" || key == "auto-install-peers" || key == "strict-peer-dependencies" || key == "legacy-peer-deps" ||
             (key.starts_with("@") && key.ends_with(":registry")) || (key.starts_with("//") && key.ends_with(":_authToken"))
         let cosmetic = key == "fund" || key == "update-notifier" || key == "progress" || key == "loglevel" || key == "color" || key == "audit"
         if !known && !cosmetic && !out.contains(key) { out.push(key.clone()) }

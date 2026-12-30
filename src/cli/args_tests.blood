@@ -15,7 +15,8 @@ test "--flag=value works for every flag that takes a value" {
 test "npm spellings: --omit, -C, --workspace, --if-present inside run" {
     let o = parsed(["install", "--omit=dev", "--omit", "optional", "-C", "/p"])
     assert o.prod && o.no_optional && o.dir == "/p"
-    assert parsed(["install", "--omit=peer"]).cmd.starts_with("error:")
+    assert parsed(["install", "--omit=peer"]).omit_peer
+    assert parsed(["install", "--omit=bundled"]).cmd.starts_with("error:")
     let w = parsed(["--workspace", "web", "run", "build"])
     assert w.recursive && w.filters == ["web"]
     let r = parsed(["run", "build", "--if-present", "--", "--if-present"])

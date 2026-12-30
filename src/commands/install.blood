@@ -88,6 +88,9 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
     let project = try { bnpm.lock.read_project(pj_text)? } catch { bnpm.lock.LockError { what } => fail CliError { what } }
     // build approvals from package.json and pnpm-workspace.yaml, as one policy
     project.trusted = build_rules(root, project)
+    // peers not auto-installed (#52): the project's own peers are neither installed nor inputs
+    let peers = peer_policy(root, o, load_npmrc(root, o.registry))
+    if !peers.auto { project = without_own_peers(project) }
     // `update --latest`: resolve the named (or all) direct deps at their latest version and
     // write `^<version>` back afterwards.
     if o.update && o.latest {
@@ -102,6 +105,7 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
     }
     let include_dev = !o.prod
     let ms = (if o.ignore_workspace { [] } else { members(root, project) })
+    if !peers.auto { for k in 0..ms.len() { ms[k].project = without_own_peers(ms[k].project) } }
     let member_paths: Vec<str> = []
     for m in ms { member_paths.push(m.path.clone()) }
     check_engines(root, member_paths)?
@@ -126,7 +130,7 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
             ms[i].project = mp
         }
     }
-    let specs = workspace_specs(project, ms, include_dev)
+    let specs = with_peer_settings(workspace_specs(project, ms, include_dev), peers)
     let lock_path = "$root/bnpm-lock.json"
     // lockfile=false / package-lock=false: no bnpm-lock.json is read or written
     let use_lockfile = load_npmrc(root, o.registry).lockfile
@@ -218,6 +222,9 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
         swr: o.cmd == "install" && !o.update && (std.sys.Env.var("BNPM_STALE_WHILE_REVALIDATE") ?? "1") != "0",
         pin_family: (std.sys.Env.var("BNPM_PIN_FAMILY") ?? "1") != "0",
         min_age_ms: min_release_age_ms(root, o),
+        auto_peers: peers.auto,
+        strict_peers: peers.strict,
+        quiet_peers: peers.quiet,
         catalog: catalogs(root, project),
         extensions: project.extensions.clone(),
         min_age_exclude: min_age_exclude(root, rc),
@@ -313,9 +320,11 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
             }
         }
         let p2 = try { bnpm.lock.read_project(pj_text)? } catch { bnpm.lock.LockError { what } => fail CliError { what } }
+        if !peers.auto { p2 = without_own_peers(p2) }
         let ms2 = if o.ignore_workspace { [] } else { members(root, p2) }
         with_edits(mut ms2, edits)?
-        specs = workspace_specs(p2, ms2, include_dev)
+        if !peers.auto { for k in 0..ms2.len() { ms2[k].project = without_own_peers(ms2[k].project) } }
+        specs = with_peer_settings(workspace_specs(p2, ms2, include_dev), peers)
     }
     let new_lock = bnpm.lock.write(g, specs)
     // an import's versions come from that project's old lockfile, not from a resolution of these
@@ -535,9 +544,12 @@ priv fn up_to_date(o: Opts) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Std
     if state != lock_text { return false }
     let pj_text = read_text("$root/package.json") ?? return false
     let project = try { bnpm.lock.read_project(pj_text)? } catch { bnpm.lock.LockError { .. } => return false }
+    let peers = peer_policy(root, o, load_npmrc(root, o.registry))
+    if !peers.auto { project = without_own_peers(project) }
     let lock_specs = try { bnpm.lock.read_specs(lock_text)? } catch { bnpm.lock.LockError { .. } => return false }
     let ms = (if o.ignore_workspace { [] } else { members(root, project) })
-    if lock_specs != workspace_specs(project, ms, !o.prod) { return false }
+    if !peers.auto { for k in 0..ms.len() { ms[k].project = without_own_peers(ms[k].project) } }
+    if lock_specs != with_peer_settings(workspace_specs(project, ms, !o.prod), peers) { return false }
     // a different node_modules layout was asked for than the one on disk
     let layout = read_text("$root/node_modules/.bnpm/.layout") ?? "isolated"
     if layout != requested_layout(root, o) { return false }
