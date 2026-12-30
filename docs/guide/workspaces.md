@@ -97,8 +97,7 @@ in the key:
 
 Peers come from each member's own dependencies. A package with only one set of peers keeps its
 plain `name@version` key, so a project without conflicting peers gets the same lockfile as
-before. A lockfile with these copies has `"lockfileVersion": 2`, which bnpm 0.3.4 and earlier
-cannot read.
+before. bnpm 0.3.4 and earlier cannot read a lockfile with these copies.
 
 ## Catalogs
 

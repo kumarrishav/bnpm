@@ -147,7 +147,7 @@ echo '{"name":"a","version":"1.0.0","dependencies":{"react":"18.3.1","use-sync-e
 echo '{"name":"b","version":"1.0.0","dependencies":{"react":"17.0.2","use-sync-external-store":"1.2.0"}}' > apps/b/package.json
 peer_react() { (cd "apps/$1" && node -p "const p=require.resolve('use-sync-external-store'); require(require.resolve('react/package.json',{paths:[p]})).version"); }
 "$bin" install >/dev/null; [ "$(peer_react a)" = 18.3.1 ] && [ "$(peer_react b)" = 17.0.2 ] || fail "a member got the other member's react"
-has bnpm-lock.json '"lockfileVersion": 2'; has bnpm-lock.json 'use-sync-external-store@1.2.0(react@17.0.2)'
+has bnpm-lock.json '"lockfileVersion": 1'; has bnpm-lock.json 'use-sync-external-store@1.2.0(react@17.0.2)'
 rm -rf node_modules apps/*/node_modules; "$bin" ci >/dev/null; [ "$(peer_react b)" = 17.0.2 ] || fail "ci lost the peer variant"
 cd "$w"; ok
 

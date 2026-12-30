@@ -27,10 +27,11 @@ a minor or patch release may contain breaking changes, which are listed under **
 
 ### Breaking
 
-- A `bnpm-lock.json` with peer variants (above) has `"lockfileVersion": 2`, which bnpm 0.3.4
-  and earlier cannot read; bnpm now refuses lockfile versions newer than it knows with a clear
-  message. Lockfiles also record each package's `peerDependencies`, so they change once on the
-  next resolution. An existing workspace lockfile written before this gets its variants at the
+- A `bnpm-lock.json` with peer variants (above) cannot be read by bnpm 0.3.4 and earlier, which
+  reject the `name@version(peer@version)` keys; it stays `"lockfileVersion": 1`. bnpm now refuses
+  a lockfile version newer than it knows, with a clear message, for future format changes.
+  Lockfiles also record each package's `peerDependencies` (a new field older versions ignore),
+  so they change once on the next resolution. An existing workspace lockfile written before this gets its variants at the
   next resolution (for example after changing a dependency).
 - A project with its own required `peerDependencies` gets `peer` lines in `bnpm-lock.json`'s
   `specs`, so its lockfile must be refreshed once with `bnpm install` (`bnpm ci` reports it

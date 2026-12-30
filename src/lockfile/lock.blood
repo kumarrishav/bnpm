@@ -221,11 +221,7 @@ priv fn put_list(mut out: str, key: str, items: Vec<str>) {
 }
 
 pub fn write(g: bnpm.install.Graph, specs: Vec<str>) -> str {
-    // 2 only when the graph has peer variants (`a@1.0.0(react@17.0.2)` keys, #41): bnpm 0.3.4 and
-    // earlier cannot read those, and a lockfile without them stays readable by every version
-    let variants = false
-    for n in g.nodes { if n.key.contains("(") { variants = true } }
-    let out = "{\n  \"lockfileVersion\": ${if variants { "2" } else { "1" }},\n  \"specs\": ["
+    let out = "{\n  \"lockfileVersion\": 1,\n  \"specs\": ["
     for i in 0..specs.len() {
         if i > 0 { out.push(",") }
         out.push("\n    ")
@@ -334,12 +330,12 @@ priv fn bad_names(n: bnpm.install.Node) -> Option<str> {
 pub fn read(text: str) -> Lockfile fails { LockError } {
     try {
         let lf = Lockfile {}
-        // "lockfileVersion": 1, or 2 when it has peer variants (#41); a newer format is refused
+        // "lockfileVersion" is 1; a newer one, from a future bnpm, is refused with a clear message
         let it = std.json.Cursor.new(text)
         while it.next_field()? is .Some(f) {
             if f.key_eq("lockfileVersion") {
                 let v = f.value.as_u64()?
-                if v > 2 { fail LockError { what: "bnpm-lock.json has lockfileVersion $v, written by a newer bnpm: upgrade bnpm" } }
+                if v > 1 { fail LockError { what: "bnpm-lock.json has lockfileVersion $v, written by a newer bnpm: upgrade bnpm" } }
             } else if f.key_eq("specs") {
                 str_list(f.value, mut lf.specs)?
             } else if f.key_eq("importers") {
