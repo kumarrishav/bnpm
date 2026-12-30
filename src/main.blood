@@ -13,6 +13,9 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Proc
             if needs_pool(o.cmd) {
                 // worker threads start only when there is install work
                 provide { std.tasks.PoolTasks } { dispatch_install(o)? }
+            } else if o.recursive {
+                // -r / --filter: members run on pool threads, several at once
+                provide { std.tasks.PoolTasks } { cmd_recursive(o)? }
             } else {
                 dispatch(o)?
             }
@@ -44,7 +47,6 @@ priv fn dispatch_install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std
 
 priv fn dispatch(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, bnpm.sys.Native } fails { CliError } {
     let c = o.cmd
-    if o.recursive && c != "install" && c != "add" && c != "remove" && c != "update" { return cmd_recursive(o)? }
     if c == "run" { return cmd_run(o)? }
     if c == "exec" { return cmd_exec(o)? }
     if c == "list" { return cmd_list(o)? }

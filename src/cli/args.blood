@@ -42,6 +42,10 @@ priv struct Opts {
     /// -r / --recursive: run in every workspace member (or those --filter selects).
     recursive: bool = false
     filters: Vec<str> = []
+    /// -r/--filter: members run at once (`--workspace-concurrency`, pnpm's default 4); 1 runs
+    /// them one by one. `--parallel` starts every member at once, ignoring dependency order.
+    concurrency: u64 = 4
+    parallel: bool = false
     /// audit: --json, --audit-level=<low|moderate|high|critical>
     json: bool = false
     audit_level: str = "low"
@@ -68,7 +72,8 @@ priv fn passthrough(cmd: str) -> bool {
 priv fn takes_value(f: str) -> bool {
     f == "--depth" || f == "--minimum-release-age" || f == "--linker" || f == "--tag" || f == "--access" ||
     f == "--audit-level" || f == "--filter" || f == "--save-prefix" || f == "--registry" || f == "--omit" ||
-    f == "--workspace" || f == "--dir" || f == "--prefix" || f == "--loglevel" || f == "--reporter"
+    f == "--workspace" || f == "--dir" || f == "--prefix" || f == "--loglevel" || f == "--reporter" ||
+    f == "--workspace-concurrency"
 }
 
 priv fn parse_args(args0: Vec<str>) -> Opts fails { CliError } {
@@ -149,6 +154,11 @@ priv fn parse_args(args0: Vec<str>) -> Opts fails { CliError } {
             o.filters.push(a[9..].clone())
             o.recursive = true
         }
+        else if a == "--workspace-concurrency" {
+            o.concurrency = std.num.parse_u64(args[i]) ?? fail CliError { what: "--workspace-concurrency needs a number" }
+            i += 1
+        }
+        else if a == "--parallel" { o.parallel = true }
         else if a == "-E" || a == "--save-exact" { o.save_exact = true }
         else if a == "-O" || a == "--save-optional" { o.add_optional = true }
         else if a == "--save-peer" { o.add_peer = true }

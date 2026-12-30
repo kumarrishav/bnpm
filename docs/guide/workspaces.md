@@ -35,7 +35,7 @@ Run `bnpm install` at the root to install every member. A member's `bin` command
 
 ## Run scripts across members
 
-`-r` runs a command in every member, dependencies first. Members without the script are skipped.
+`-r` runs a command in every member, dependencies first. Members without the script are skipped. Members that do not depend on each other run at the same time (4 at once by default; `--workspace-concurrency <n>` changes it, and `--parallel` starts all of them at once for `dev` scripts).
 
 ```console
 $ bnpm -r run build
