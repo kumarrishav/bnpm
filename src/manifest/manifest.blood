@@ -167,14 +167,19 @@ priv fn colon_of(t: str, open: u64, outer: str) -> str {
 /// Sets `name` to `spec` in `section`, adding the section (after the last top-level member)
 /// when the file has none. Indentation follows what the file already uses.
 priv fn add_to_manifest(text: str, section: str, name: str, spec: str) -> str {
+    add_raw_to_manifest(text, section, name, jquote(spec))
+}
+
+/// add_to_manifest with the value as raw JSON (`true`, `false`, a number), not a string.
+priv fn add_raw_to_manifest(text: str, section: str, name: str, raw: str) -> str {
     let .Some(r) = jroot(text) else { return text.clone() }
     let top_sep = member_sep(text, r, "\n")
     let top_colon = colon_of(text, r, ": ")
     if jsection(text, section) is .Some(o) {
-        let entry = "${jquote(name)}${colon_of(text, o, top_colon)}${jquote(spec)}"
+        let entry = "${jquote(name)}${colon_of(text, o, top_colon)}$raw"
         let ms = jmembers(text, o)
         for m in ms {
-            if m.key == name { return "${text[0..m.value]}${jquote(spec)}${text[m.end..]}" }
+            if m.key == name { return "${text[0..m.value]}$raw${text[m.end..]}" }
         }
         if ms.is_empty() {
             let inner = member_sep(text, o, top_sep)
@@ -185,7 +190,7 @@ priv fn add_to_manifest(text: str, section: str, name: str, spec: str) -> str {
         let last = ms[ms.len() - 1].end
         return "${text[0..last]},$sep$entry${text[last..]}"
     }
-    let entry = "${jquote(name)}$top_colon${jquote(spec)}"
+    let entry = "${jquote(name)}$top_colon$raw"
     let ms = jmembers(text, r)
     let inner = if top_sep.contains("\n") { "$top_sep  " } else { "" }
     let block = "${jquote(section)}$top_colon{$inner$entry${if top_sep.contains("\n") { top_sep.clone() } else { "" }}}"
