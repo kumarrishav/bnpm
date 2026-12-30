@@ -50,6 +50,7 @@ registry. Tokens are never sent over plain HTTP to another host.
 | `BNPM_MINIMUM_RELEASE_AGE` | `0` | Minutes, as `--minimum-release-age` |
 | `BNPM_GLOBAL_STORE` | `0` | `1` uses the global virtual store (as `--global-store`); `0` forces the project-local layout |
 | `BNPM_LOW_MEMORY` | `0` | `1`: very large packages unpack one at a time (about 20% less peak memory on Next.js, about 5% slower) |
+| `BNPM_LINK_THREADS` | `16` | Threads that copy packages from the store into `node_modules` (linking waits on the disk more than on the CPU) |
 | `BNPM_TRACE` | | With `-v`, print a per-request resolution timeline |
 
 Network tuning knobs (`BNPM_NETWORK_CONNECTIONS`, `BNPM_STREAMS_PER_CONNECTION`,

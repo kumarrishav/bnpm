@@ -5,6 +5,17 @@ a minor or patch release may contain breaking changes, which are listed under **
 
 ## Unreleased
 
+### Performance
+
+- Installs from the store (lockfile and cache present, no `node_modules`) link packages on a
+  16-thread I/O pool instead of one thread per core. Linking waits on the disk more than on
+  the CPU: on AWS (2 vCPUs, EBS) with a cold page cache, a Next.js app went from about 820–980
+  ms to about 620 ms and an Astro app from about 650 to about 290 ms (Bun: 870 and 550 ms).
+  `BNPM_LINK_THREADS` changes the count.
+- Linux: whether the store's filesystem can reflink is decided once from its type (ext4 and
+  tmpfs cannot) before the first package is linked, so the first packages no longer go
+  through the slower per-file fallback.
+
 ## 0.3.4 — 2026-12-29
 
 ### Security
