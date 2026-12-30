@@ -194,6 +194,14 @@ mkdir -p "$work/catov"; cd "$work/catov"; printf 'packages:\n  - "."\ncatalog:\n
 echo '{"name":"catov","dependencies":{"debug":"4.3.4"},"pnpm":{"overrides":{"ms":"catalog:"}}}' > package.json
 "$bin" install >/dev/null 2>&1; has bnpm-lock.json '"ms@2.1.1"'; lacks bnpm-lock.json '"ms@2.1.2"'; ok
 
+step "dependenciesMeta.optional skips a direct dependency built for another platform"
+mkdir -p "$work/metaopt"; cd "$work/metaopt"
+echo '{"name":"metaopt","devDependencies":{"@esbuild/win32-x64":"0.20.0"},"dependenciesMeta":{"@esbuild/win32-x64":{"optional":true}}}' > package.json
+"$bin" install > "$work/metaopt.out" 2>&1 || fail "install should succeed"; lacks "$work/metaopt.out" 'not built for'
+[ ! -e node_modules/@esbuild/win32-x64 ] || fail "the other platform's package was installed"; has bnpm-lock.json '"@esbuild/win32-x64@0.20.0"'
+echo '{"name":"metaopt","devDependencies":{"@esbuild/win32-x64":"99.0.0"},"dependenciesMeta":{"@esbuild/win32-x64":{"optional":true}}}' > package.json
+if "$bin" install >/dev/null 2>&1; then fail "an unresolvable version should still fail"; fi; ok
+
 step "add flags: -E, --save-prefix=, -O, --save-peer; run --if-present; -C"
 mkdir -p "$work/flags"; cd "$work/flags"; echo '{"name":"flags","version":"1.0.0","scripts":{"hi":"echo hi"}}' > package.json
 "$bin" add -E ms >/dev/null; has package.json '"ms":"2.1.3"'
