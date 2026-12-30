@@ -27,6 +27,11 @@ a minor or patch release may contain breaking changes, which are listed under **
 
 ### Breaking
 
+- Git and tarball-URL dependencies of dependencies are refused by default, as in npm 12: they
+  are allowed only as the project's (or a workspace member's) own dependencies. The error
+  names the package and what needs it. `allow-git=all` / `allow-remote=all` in `.npmrc`
+  restores the old behaviour; `none` refuses them entirely
+  ([#48](https://github.com/kumarrishav/bnpm/issues/48)).
 - A project with its own required `peerDependencies` gets `peer` lines in `bnpm-lock.json`'s
   `specs`, so its lockfile must be refreshed once with `bnpm install` (`bnpm ci` reports it
   as out of date until then).

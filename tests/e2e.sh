@@ -96,6 +96,11 @@ echo '{"name":"bundle","version":"1.0.0","dependencies":{"debug":"4.3.4"},"bundl
 tar -tzf bundle-1.0.0.tgz > "$work/bundle.list"
 has "$work/bundle.list" 'package/node_modules/debug/package.json'; has "$work/bundle.list" 'package/node_modules/ms/package.json'; ok
 
+step "allow-git=none refuses a git dependency"
+mkdir -p "$work/nogit"; cd "$work/nogit"; echo '{"name":"nogit","dependencies":{"is-number":"github:jonschlinkert/is-number#7.0.0"}}' > package.json
+printf 'allow-git=none\n' > .npmrc
+if "$bin" install > "$work/nogit.out" 2>&1; then fail "allow-git=none should refuse a git dependency"; fi; has "$work/nogit.out" 'allow-git=none'; ok
+
 step "add flags: -E, --save-prefix=, -O, --save-peer; run --if-present; -C"
 mkdir -p "$work/flags"; cd "$work/flags"; echo '{"name":"flags","version":"1.0.0","scripts":{"hi":"echo hi"}}' > package.json
 "$bin" add -E ms >/dev/null; has package.json '"ms":"2.1.3"'
