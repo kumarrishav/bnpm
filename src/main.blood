@@ -8,7 +8,11 @@ namespace bnpm
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } {
     provide { bnpm.sys.Native } {
         try {
-            let o = workspace_route(find_project(parse_args(std.os.args())?))?
+            let parsed = parse_args(std.os.args())?
+            // -g: the global packages, never the project in this folder (#44)
+            if parsed.global_pkg { return provide { std.tasks.PoolTasks } { cmd_global(parsed)? } }
+            if parsed.cmd == "setup" { return cmd_setup(parsed)? }
+            let o = workspace_route(find_project(parsed))?
             // the project's package manager and runtime pins hold for every install, also one
             // with nothing to do (#47)
             if needs_pool(o.cmd) && o.cmd != "dlx" {

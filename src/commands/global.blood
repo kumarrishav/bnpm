@@ -1,0 +1,173 @@
+/// Global installs (#44): `bnpm add -g <pkg>` installs each package into a project of its own
+/// under ~/.bnpm/global/<name> (as pnpm 10+ isolates them, so two tools never fight over a shared
+/// dependency), with the global virtual store, and links its commands into ~/.bnpm/bin.
+/// `bnpm setup` puts that folder on PATH.
+namespace bnpm
+
+/// ~/.bnpm, or BNPM_HOME.
+priv fn bnpm_home() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("BNPM_HOME") is .Some(h) { if !h.is_empty() { return h } }
+    "${std.sys.Env.var("HOME") ?? "."}/.bnpm"
+}
+
+priv fn global_dir() -> str needs { std.sys.Env } { "${bnpm_home()}/global" }
+priv fn global_bin() -> str needs { std.sys.Env } { "${bnpm_home()}/bin" }
+
+/// The project folder of one global package.
+priv fn global_pkg_dir(name: str) -> str needs { std.sys.Env } { "${global_dir()}/${name.replace("/", "+")}" }
+
+/// The global packages, as (name, project folder), in name order.
+priv fn global_pkgs() -> Vec<(str, str)> needs { std.sys.Fs, std.sys.Env } {
+    let out: Vec<(str, str)> = []
+    let ents = try { std.sys.Fs.list(global_dir())? } catch { std.sys.IoError { .. } => [] }
+    for e in ents {
+        if e.name.starts_with(".") { continue }
+        out.push((e.name.replace("+", "/"), "${global_dir()}/${e.name}"))
+    }
+    out.sort()
+    out
+}
+
+/// The commands a global package provides, from its installed package.json.
+priv fn global_bins(name: str, dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let text = read_text("$dir/node_modules/$name/package.json") ?? return []
+    let m = try { bnpm.meta.decode_manifest(std.json.Cursor.new(std.bytes.of_str(text)), name)? } catch { std.json.Bad { .. } => return [] }
+    let out: Vec<str> = []
+    for b in m.bins {
+        if b.name.is_empty() || b.name.contains("/") || b.name.starts_with(".") { continue }
+        out.push(b.name.clone())
+    }
+    out
+}
+
+/// Links a global package's commands into ~/.bnpm/bin. A command another global package
+/// already provides is refused, never silently taken over.
+priv fn link_global_bins(name: str, dir: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env, bnpm.sys.Native } fails { CliError } {
+    let bin = global_bin()
+    bnpm.sys.best_effort_mkdirs(bin)
+    let linked: Vec<str> = []
+    for b in global_bins(name, dir) {
+        let link = "$bin/$b"
+        let target = "$dir/node_modules/.bin/$b"
+        if bnpm.sys.Native.kind(link) != 0 {
+            let cur = bnpm.gvs.link_text(link)
+            if !cur.starts_with("$dir/") {
+                let gd = global_dir()
+                if cur.starts_with("$gd/") {
+                    let owner = cur[gd.len() + 1..].clone().split("/")[0].clone().replace("+", "/")
+                    fail CliError { what: "the $b command is already provided by the global package $owner: remove it first (bnpm remove -g $owner)" }
+                }
+                fail CliError { what: "$link already exists (${if cur.is_empty() { "a file" } else { "a link to $cur" }}), and bnpm will not replace it: remove it first" }
+            }
+            bnpm.sys.best_effort_remove(link)
+        }
+        if bnpm.sys.Native.symlink(target, link) != 0 { fail CliError { what: "cannot link $link" } }
+        linked.push(b.clone())
+    }
+    linked
+}
+
+/// Removes the ~/.bnpm/bin links that point into a global package's folder.
+priv fn unlink_global_bins(dir: str) needs { std.sys.Fs, std.sys.Env, bnpm.sys.Native } {
+    let bin = global_bin()
+    let ents = try { std.sys.Fs.list(bin)? } catch { std.sys.IoError { .. } => [] }
+    for e in ents {
+        let t = bnpm.gvs.link_text("$bin/${e.name}")
+        if t.starts_with("$dir/") { bnpm.sys.best_effort_remove("$bin/${e.name}") }
+    }
+}
+
+priv fn on_path(dir: str) -> bool needs { std.sys.Env } {
+    for p in (std.sys.Env.var("PATH") ?? "").split(":") { if p == dir { return true } }
+    false
+}
+
+/// add / install / remove / update / list / root / bin with -g.
+priv fn cmd_global(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, bnpm.sys.Native } fails { CliError } {
+    let c = o.cmd
+    if c == "root" {
+        std.sys.Stdio.write_out("${global_dir()}\n") ?? ()
+        return 0
+    }
+    if c == "bin" {
+        std.sys.Stdio.write_out("${global_bin()}\n") ?? ()
+        return 0
+    }
+    if c == "list" {
+        for (name, dir) in global_pkgs() {
+            let text = read_text("$dir/node_modules/$name/package.json") ?? ""
+            let v = try { std.json.Cursor.new(std.bytes.of_str(text)).str_or("version", "?")? } catch { std.json.Bad { .. } => "?" }
+            let bins = global_bins(name, dir)
+            std.sys.Stdio.write_out("$name@$v${if bins.is_empty() { "" } else { "  (${std.text.join(bins, ", ")})" }}\n") ?? ()
+        }
+        return 0
+    }
+    if c == "add" || c == "install" {
+        if o.adds.is_empty() { fail CliError { what: "usage: bnpm add -g <pkg>[@range]..." } }
+        for a in o.adds {
+            let (name, _) = split_add(a)
+            if !bnpm.meta.valid_name(name) { fail CliError { what: "invalid package name \"$name\"" } }
+            let dir = global_pkg_dir(name)
+            let _ = try { std.sys.Fs.make_dir_all(dir)? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot create $dir" } }
+            if bnpm.sys.Native.kind("$dir/package.json") != 2 {
+                let _ = try { std.sys.Fs.write_atomic("$dir/package.json", "{\n  \"name\": \"bnpm-global\",\n  \"private\": true\n}\n")? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot write $dir/package.json" } }
+            }
+            let _ = install(Opts { cmd: "add", dir: dir.clone(), adds: [a.clone()], global_store: true, global_pkg: false, ..o.clone() })?
+            let bins = link_global_bins(name, dir)?
+            if !o.quiet {
+                let note = if bins.is_empty() { "" } else { "\n  commands: ${std.text.join(bins, ", ")} in ${global_bin()}" }
+                std.sys.Stdio.write_out("+ $name (global)$note\n") ?? ()
+            }
+        }
+        if !o.quiet && !on_path(global_bin()) { std.sys.Stdio.write_out("${global_bin()} is not on PATH: run `bnpm setup`\n") ?? () }
+        return 0
+    }
+    if c == "remove" {
+        if o.adds.is_empty() { fail CliError { what: "usage: bnpm remove -g <pkg>..." } }
+        for a in o.adds {
+            let dir = global_pkg_dir(a)
+            if bnpm.sys.Native.kind(dir) == 0 { fail CliError { what: "$a is not installed globally (bnpm list -g)" } }
+            unlink_global_bins(dir)
+            let _ = try { std.sys.Fs.remove_tree(dir)? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot remove $dir" } }
+            if !o.quiet { std.sys.Stdio.write_out("- $a (global)\n") ?? () }
+        }
+        return 0
+    }
+    if c == "update" {
+        let names: Vec<str> = []
+        if o.adds.is_empty() { for (n, _) in global_pkgs() { names.push(n.clone()) } } else { for a in o.adds { names.push(split_add(a).0.clone()) } }
+        for name in names {
+            let dir = global_pkg_dir(name)
+            if bnpm.sys.Native.kind("$dir/package.json") != 2 { fail CliError { what: "$name is not installed globally (bnpm list -g)" } }
+            let _ = install(Opts { cmd: "update", update: true, dir: dir.clone(), adds: [name.clone()], global_store: true, global_pkg: false, ..o.clone() })?
+            let _ = link_global_bins(name, dir)?
+        }
+        return 0
+    }
+    fail CliError { what: "bnpm $c does not support -g" }
+}
+
+/// `bnpm setup`: puts ~/.bnpm/bin on PATH in the shell's startup file (once).
+priv fn cmd_setup(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, bnpm.sys.Native } fails { CliError } {
+    let bin = global_bin()
+    bnpm.sys.best_effort_mkdirs(bin)
+    let home = std.sys.Env.var("HOME") ?? fail CliError { what: "HOME is not set" }
+    let shell = std.sys.Env.var("SHELL") ?? ""
+    let (file, line) = if shell.ends_with("/fish") {
+        ("$home/.config/fish/conf.d/bnpm.fish", "fish_add_path $bin")
+    } else if shell.ends_with("/zsh") {
+        ("$home/.zshrc", "export PATH=\"$bin:$$PATH\"")
+    } else {
+        ("$home/.bashrc", "export PATH=\"$bin:$$PATH\"")
+    }
+    let cur = read_text(file) ?? ""
+    if cur.contains(bin) {
+        if !o.quiet { std.sys.Stdio.write_out("$bin is already set up in $file\n") ?? () }
+        return 0
+    }
+    bnpm.sys.best_effort_mkdirs(std.path.parent(file) ?? home)
+    let text = "$cur${if cur.is_empty() || cur.ends_with("\n") { "" } else { "\n" }}\n# bnpm global commands\n$line\n"
+    let _ = try { std.sys.Fs.write_atomic(file, text)? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot write $file" } }
+    if !o.quiet { std.sys.Stdio.write_out("Added $bin to PATH in $file. Open a new terminal (or source it) to use global commands.\n") ?? () }
+    0
+}
