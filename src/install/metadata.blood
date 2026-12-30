@@ -23,7 +23,7 @@ priv fn meta_work(j: MetaJob, cfg: Config, now_ms: i64) -> MetaResult needs { st
         return try {
             // parse only: the cache is written after resolution, off the critical path
             let p = if j.pinned { bnpm.meta.pinned_packument(j.body.clone(), j.name)? } else if j.lite { bnpm.meta.lite_packument(j.body.clone(), j.name)? } else { bnpm.meta.parse_packument(j.body)? }
-            if cfg.min_age_ms > 0 { p.cutoff_ms = now_ms - cfg.min_age_ms }
+            if cfg.min_age_ms > 0 && !age_excluded(cfg, j.name) { p.cutoff_ms = now_ms - cfg.min_age_ms }
             p.etag = j.etag.clone()
             MetaResult { name: j.name.clone(), pack: .Some(p), from_cache: false, err: "" }
         } catch {
@@ -111,6 +111,12 @@ priv fn fetch_meta(mut e: Engine, name: str) needs { bnpm.sys.Native } {
         let _ = e.req_lite.insert(id)
         let _ = e.req_pinned.insert(id)
         e.stats.pinned_requests += 1
+        if e.cfg.pin_race && e.race_names.contains(name) && !e.full_pending.contains(name) {
+            let fid = submit(mut e, packument_url(e.cfg, name), 0)
+            e.req_meta.insert(fid, name.clone())
+            let _ = e.req_race.insert(fid)
+            let _ = e.full_pending.insert(name.clone())
+        }
         return
     }
     if e.full_pending.contains(name) { return } // already on its way; waiters wait for it
@@ -167,7 +173,7 @@ priv fn blocking_meta(e: Engine) -> bool {
     let ids = e.req_meta.keys_view()
     let names = e.req_meta.values_view()
     for k in 0..ids.len() {
-        if e.req_bg.contains(ids[k]) { continue }
+        if e.req_bg.contains(ids[k]) || e.req_race.contains(ids[k]) { continue }
         if e.pack_index.lookup(names[k]) is .Some(pi) {
             if !e.packs[pi].lite { continue }
         }
@@ -341,6 +347,18 @@ priv fn on_meta(mut e: Engine, id: u64, status: i64, move body: Vec<u8>, etag: s
     let lite = e.req_lite.remove(id)
     let pinned = e.req_pinned.remove(id)
     let bg = e.req_bg.remove(id)
+    if e.req_race.remove(id) {
+        let _ = e.full_pending.remove(name)
+        // lost the race: the version document already resolved this name, so the (possibly
+        // huge) packument is not parsed; a later need for other versions fetches it again
+        // ... unless someone now waits for the full document (they need versions the version
+        // document does not have, and their request waited for this one)
+        if e.pack_index.contains(name) && e.waiting.get_view(name).is_none() {
+            e.stats.race_lost += 1
+            return
+        }
+        e.stats.race_won += 1
+    }
     if bg && (status == 200 || status == 304 || (status >= 400 && status < 500 && status != 429)) { let _ = e.full_pending.remove(name) }
     if status == 304 {
         if e.stale_packs.remove(name) is .Some(p) {
@@ -364,7 +382,7 @@ priv fn on_meta(mut e: Engine, id: u64, status: i64, move body: Vec<u8>, etag: s
     }
     let tries = (e.attempts.lookup(name) ?? 0) + 1
     e.attempts.insert(name.clone(), tries)
-    if (status < 0 || status >= 500 || status == 429) && tries < 4 {
+    if (status < 0 || status >= 500 || status == 429) && status != -9 && tries < 4 {
         // retry flag (0x100): the engine opens a fresh connection
         let nid = submit(mut e, packument_url(e.cfg, name), 256)
         e.req_meta.insert(nid, name.clone())
@@ -373,7 +391,7 @@ priv fn on_meta(mut e: Engine, id: u64, status: i64, move body: Vec<u8>, etag: s
     }
     let ws = e.waiting.remove(name) ?? []
     for w in ws {
-        if !w.optional { e.errors.push("cannot fetch metadata for $name (status $status)") }
+        if !w.optional { e.errors.push("cannot fetch metadata for $name: ${status_text(status)}") }
     }
 }
 
@@ -399,4 +417,11 @@ priv fn on_libc(mut e: Engine, id: u64, status: i64, body: [u8]) needs { bnpm.sy
     }
     e.libc_ok.insert(chk.key.clone(), ok)
     e.work.push(chk.want)
+}
+
+
+/// Whether `minimumReleaseAgeExclude` lists `name` (exactly, or by a glob such as `@scope/*`).
+priv fn age_excluded(cfg: Config, name: str) -> bool {
+    for p in cfg.min_age_exclude { if p == name || bnpm.glob_match(p, name) { return true } }
+    false
 }

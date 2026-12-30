@@ -43,6 +43,17 @@ priv fn unsupported(spec: str) -> bool {
     spec.starts_with("git") || spec.starts_with("http:") || spec.starts_with("https:") || spec.starts_with("file:") || spec.starts_with("link:") || spec.starts_with("workspace:") || spec.contains("/") && !spec.starts_with("npm:")
 }
 
+/// Why bnpm cannot install a spec, in terms the user can act on.
+priv fn unsupported_reason(spec: str) -> str {
+    if spec.contains("#semver:") { return "git dependencies with a #semver: range are not supported yet; pin a tag or commit (#58)" }
+    if spec.starts_with("git") || spec.starts_with("bitbucket:") || spec.starts_with("ssh:") { return "only GitHub and GitLab git dependencies are supported (#58)" }
+    if spec.starts_with("http:") { return "plain-http tarball URLs are not supported; use https" }
+    if spec.starts_with("https:") { return "only tarball URLs (.tgz, .tar.gz) and GitHub/GitLab repositories are supported" }
+    if spec.starts_with("workspace:") { return "no workspace member has this name" }
+    if spec.starts_with("file:") || spec.starts_with("link:") { return "local folders are supported only as dependencies of the project or a workspace member" }
+    "this kind of dependency spec is not supported"
+}
+
 priv fn process_want(mut e: Engine, w0: Want) needs { std.sys.Fs, bnpm.sys.Native } {
     let w = w0.clone()
     // names become folders under node_modules: "../x" must never get that far
@@ -99,7 +110,7 @@ priv fn process_want(mut e: Engine, w0: Want) needs { std.sys.Fs, bnpm.sys.Nativ
     }
     if unsupported(w.spec) {
         if w.optional { return }
-        e.errors.push("${w.alias}@${w.spec}: only registry specs are supported in this version")
+        e.errors.push("${w.alias}@${w.spec}: ${unsupported_reason(w.spec)}")
         return
     }
     let unlocked = (w.parent.is_empty() || w.parent.starts_with(IMPORTER)) && (e.cfg.unlocked.contains("*") || e.cfg.unlocked.contains(w.alias))
@@ -116,7 +127,12 @@ priv fn process_want(mut e: Engine, w0: Want) needs { std.sys.Fs, bnpm.sys.Nativ
         // origin in ~130 ms), so they keep the packument, unless their parent was itself
         // pinned: then they belong to the same release train (next -> @next/swc-*) and their
         // packuments are large too.
-        if e.cfg.pinned_docs && !e.exact.contains(w.name) && is_exact_version(w.spec) && (!w.optional || parent_pinned(e, w.parent)) && pin_worthy(e, w) { e.exact.insert(w.name.clone(), w.spec.trim().clone()) }
+        if e.cfg.pinned_docs && !e.exact.contains(w.name) && is_exact_version(w.spec) && (!w.optional || parent_pinned(e, w.parent)) && pin_worthy(e, w) {
+            e.exact.insert(w.name.clone(), w.spec.trim().clone())
+            // the project's own exact pins race the package document (see fetch_meta); pins
+            // deep in the tree don't, so a cold install doesn't download documents twice
+            if w.parent.is_empty() || w.parent.starts_with(IMPORTER) { let _ = e.race_names.insert(w.name.clone()) }
+        }
         let list = e.waiting.remove(w.name) ?? []
         list.push(w.clone())
         e.waiting.insert(w.name.clone(), move list)
@@ -156,6 +172,7 @@ priv fn process_want(mut e: Engine, w0: Want) needs { std.sys.Fs, bnpm.sys.Nativ
             return
         }
     }
+    apply_extensions(mut m, e.cfg.extensions)
     let libc = if (!m.os.is_empty() || !m.cpu.is_empty()) { libc_of(w.name, m.libc) } else { m.libc.clone() }
     let fits = fits_here(m.os, m.cpu, libc)
     if !fits && w.optional {
@@ -167,6 +184,10 @@ priv fn process_want(mut e: Engine, w0: Want) needs { std.sys.Fs, bnpm.sys.Nativ
         return
     }
     if !fits { e.warnings.push("$key is not built for ${host_os()}/${host_cpu()}") }
+    if !m.deprecated.is_empty() {
+        if w.parent.is_empty() || w.parent.starts_with(IMPORTER) { e.deprecated_direct.push("$key: ${m.deprecated}") }
+        else if !e.deprecated_sub.contains(key) { e.deprecated_sub.push(key.clone()) }
+    }
     let n = Node {
         key: key.clone(),
         name: w.name.clone(),
@@ -281,6 +302,7 @@ priv fn resolve_peers(mut e: Engine) -> bool {
 /// With `until_tarball`, returns as soon as the first tarball has been requested, so the
 /// caller can start the extraction workers.
 priv fn resolve(mut e: Engine, until_tarball: bool) needs { std.tasks.Tasks, std.sys.Fs, bnpm.sys.Native } {
+    let stalls: u64 = 0
     loop {
         if until_tarball && e.tar_submitted > 0 { return }
         while drain(mut e, 0) == 1 {}
@@ -304,8 +326,25 @@ priv fn resolve(mut e: Engine, until_tarball: bool) needs { std.tasks.Tasks, std
             continue
         }
         let tw = bnpm.sys.Native.now_ms()
-        let _ = drain(mut e, 20)
+        let dr = drain(mut e, 20)
         e.stats.wait_ms += bnpm.sys.Native.now_ms() - tw
+        // 2: no metadata request is in flight. If packages still wait for metadata, nothing
+        // would ever answer them: ask again for what they wait for (a request that was
+        // dropped), and give up with an error rather than spin if that keeps happening.
+        if dr == 2 && e.work.is_empty() && e.meta_jobs.is_empty() && !e.waiting.is_empty() {
+            stalls += 1
+            let names: Vec<str> = []
+            for n in e.waiting.keys_view() { names.push(n.clone()) }
+            if stalls > 3 {
+                e.errors.push("resolution stalled waiting for metadata of ${std.text.join(names, ", ")}")
+                break
+            }
+            for n in names {
+                let _ = e.full_pending.remove(n)
+                let _ = e.need_full.insert(n.clone())
+                fetch_meta(mut e, n)
+            }
+        }
     }
 }
 
@@ -333,9 +372,90 @@ priv fn drain(mut e: Engine, timeout_ms: i32) -> i32 needs { std.sys.Fs, bnpm.sy
             on_remote_body(mut e, url, body)
         } else {
             for w in e.remote_wait.remove(url) ?? [] {
-                if !w.optional { e.errors.push("cannot download ${w.alias} from $url (status $status)") }
+                if !w.optional { e.errors.push("cannot download ${w.alias} from $url: ${status_text(status)}") }
             }
         }
     }
     1
+}
+
+
+/// pnpm's `packageExtensions`: dependencies a package forgot to declare, added to its
+/// manifest when the selector (`name` or `name@range`) matches; the package's own entries win.
+priv fn apply_extensions(mut m: bnpm.meta.Manifest, exts: Vec<bnpm.meta.Dep>) {
+    for x in exts {
+        let parts = x.name.split("\t")
+        if parts.len() != 3 { continue }
+        let sel = parts[0].clone()
+        let at = if sel.starts_with("@") { sel[1..].find("@") ?? sel.len() } else { sel.find("@") ?? sel.len() }
+        let cut = if sel.starts_with("@") && at < sel.len() { at + 1 } else { at }
+        let name = if cut < sel.len() { sel[0..cut].clone() } else { sel.clone() }
+        if name != m.name { continue }
+        if cut < sel.len() {
+            let range = sel[cut + 1..].clone()
+            let ok = try { bnpm.semver.Range.parse(range)?.test(bnpm.semver.Version.parse(m.version)?) } catch { bnpm.semver.BadSemver { .. } => false }
+            if !ok { continue }
+        }
+        let dep = bnpm.meta.Dep { name: parts[2].clone(), spec: x.spec.clone() }
+        let field = parts[1].clone()
+        if field == "peerDependencies" {
+            if !has_dep(m.peer_deps, dep.name) { m.peer_deps.push(dep) }
+        } else if field == "optionalDependencies" {
+            if !has_dep(m.optional_deps, dep.name) && !has_dep(m.deps, dep.name) { m.optional_deps.push(dep) }
+        } else if !has_dep(m.deps, dep.name) {
+            m.deps.push(dep)
+        }
+    }
+}
+
+priv fn has_dep(ds: Vec<bnpm.meta.Dep>, name: str) -> bool {
+    for d in ds { if d.name == name { return true } }
+    false
+}
+
+/// Peer dependencies the resolved graph does not satisfy: a peer at a version outside the
+/// requested range, or a required peer that is missing. Reported as warnings, as pnpm does.
+priv fn peer_warnings(e: Engine) -> Vec<str> needs { bnpm.sys.Native } {
+    let out: Vec<str> = []
+    for n in e.g.nodes {
+        if n.skip { continue }
+        for p in n.peers {
+            let (real, spec) = split_alias(p.name, p.spec)
+            let got = ""
+            for d in n.deps {
+                if d.name == p.name {
+                    if e.g.find(d.spec) is .Some(i) { got = e.g.nodes[i].version.clone() }
+                }
+            }
+            if got.is_empty() {
+                if !n.peer_optional.contains(p.name) { out.push("${n.key} is missing its peer $real@$spec") }
+                continue
+            }
+            let ok = try {
+                bnpm.semver.Range.parse(spec)?.test(bnpm.semver.Version.parse(got)?)
+            } catch { bnpm.semver.BadSemver { .. } => true }
+            if !ok { out.push("${n.key} wants peer $real@$spec, found $got") }
+        }
+    }
+    out.sort()
+    out
+}
+
+/// The warnings of a finished resolution: the engine's own, unmet peers, and deprecated
+/// versions (each direct dependency with its message, the rest summarized).
+priv fn final_warnings(e: Engine) -> Vec<str> needs { bnpm.sys.Native } {
+    let out = e.warnings.clone()
+    for w in peer_warnings(e) { out.push(w.clone()) }
+    let direct = e.deprecated_direct.clone()
+    direct.sort()
+    for d in direct { out.push("deprecated $d") }
+    if !e.deprecated_sub.is_empty() {
+        let sub = e.deprecated_sub.clone()
+        sub.sort()
+        let shown: Vec<str> = []
+        for k in 0..sub.len() { if k < 5 { shown.push(sub[k].clone()) } }
+        let more = if sub.len() > 5 { " and ${sub.len() - 5} more" } else { "" }
+        out.push("${sub.len()} deprecated subdependencies: ${std.text.join(shown, ", ")}$more")
+    }
+    out
 }
