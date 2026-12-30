@@ -140,6 +140,8 @@ a minor or patch release may contain breaking changes, which are listed under **
   seconds, the cached copies are kept and bnpm prints a warning saying how many documents it
   could not confirm. `BNPM_STALE_WHILE_REVALIDATE=0` turns it off
   ([#81](https://github.com/kumarrishav/bnpm/issues/81)).
+- `bnpm add` and `bnpm update` open the registry connection (DNS, TCP, TLS) while the lockfile
+  is still being read, instead of at the first request.
 
 ## 0.3.4 — 2026-12-29
 
