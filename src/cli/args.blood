@@ -34,6 +34,9 @@ priv struct Opts {
     ignore_workspace: bool = false
     /// --network-concurrency N: at most N connections (0: the default)
     net_conns: u64 = 0
+
+    /// -g / --global: global installs (#44)
+    global_pkg: bool = false
     /// approve-builds --all: every build the last install skipped
     all: bool = false
 
@@ -204,6 +207,8 @@ priv fn parse_args(args0: Vec<str>) -> Opts fails { CliError } {
             o.net_conns = std.num.parse_u64(args[i]) ?? fail CliError { what: "--network-concurrency needs a number" }
             i += 1
         }
+
+        else if a == "-g" || a == "--global" { o.global_pkg = true }
         else if a == "--no-frozen-lockfile" { o.frozen = false }
         else if a == "--prefer-frozen-lockfile" { }
         else if a == "--loglevel" || a == "--reporter" {

@@ -27,6 +27,8 @@ priv const HELP: str = """
       bnpm run <script> [args]    run a package.json script (also: bnpm <script>)
       bnpm exec <cmd> [args]      run a binary from node_modules/.bin
       bnpm dlx | x <pkg> [args]   run a package's binary without adding it (like npx / bunx)
+      bnpm add -g <pkg>           install a command globally (remove -g, update -g, list -g);
+                                  bnpm setup puts ~/.bnpm/bin on PATH
       bnpm -r | --filter <sel> <cmd>  run in every (or the selected) workspace member
 
     Publish
