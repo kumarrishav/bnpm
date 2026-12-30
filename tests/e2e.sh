@@ -96,6 +96,15 @@ echo '{"name":"bundle","version":"1.0.0","dependencies":{"debug":"4.3.4"},"bundl
 tar -tzf bundle-1.0.0.tgz > "$work/bundle.list"
 has "$work/bundle.list" 'package/node_modules/debug/package.json'; has "$work/bundle.list" 'package/node_modules/ms/package.json'; ok
 
+step "add flags: -E, --save-prefix=, -O, --save-peer; run --if-present; -C"
+mkdir -p "$work/flags"; cd "$work/flags"; echo '{"name":"flags","version":"1.0.0","scripts":{"hi":"echo hi"}}' > package.json
+"$bin" add -E ms >/dev/null; has package.json '"ms":"2.1.3"'
+"$bin" add --save-prefix=~ left-pad@1 >/dev/null; has package.json '"left-pad":"~1.3.0"'
+"$bin" add -O picocolors@1 >/dev/null; has package.json '"optionalDependencies":{"picocolors"'
+"$bin" add --save-peer is-number@7 >/dev/null; has package.json '"peerDependencies":{"is-number"'
+"$bin" run nope --if-present || fail "--if-present should exit 0"
+[ "$(cd / && "$bin" -C "$work/flags" run hi)" = hi ] || fail "-C did not run in the folder"; ok
+
 # --- a workspace ------------------------------------------------------------------------
 w="$work/ws"; mkdir -p "$w/apps/web" "$w/apps/api"; cd "$w"
 echo '{"name":"ws","private":true,"workspaces":["apps/*"]}' > package.json

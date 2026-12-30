@@ -40,7 +40,24 @@ Each bnpm command next to its pnpm, Bun and npm equivalent.
 | `--linker hoisted` | Flat, npm-style `node_modules` (also `node-linker=hoisted` in `.npmrc`) |
 | `--minimum-release-age <minutes>` | Never pick a version published more recently than this |
 | `-v` | Print timings and a resolution timeline |
-| `--silent` | Print nothing on success |
+| `--silent` | Print nothing on success (also `--loglevel silent`, `--reporter silent`) |
+| `--omit dev`, `--omit optional` | npm's spelling of `--prod` and `--no-optional` |
+| `--registry <url>` | Use this registry for this command (beats `.npmrc` and `BNPM_REGISTRY`) |
+| `-C <dir>`, `--dir <dir>`, `--prefix <dir>` | Run as if started in `<dir>` |
+| `--no-frozen-lockfile`, `--prefer-frozen-lockfile` | Accepted for pnpm scripts; bnpm already updates the lockfile only when `package.json` changed |
+
+Every flag that takes a value also accepts `--flag=value`.
+
+## Add flags
+
+| Flag | Meaning |
+|---|---|
+| `-D`, `--save-dev` | Add to `devDependencies` |
+| `-O`, `--save-optional` | Add to `optionalDependencies` |
+| `--save-peer` | Add to `peerDependencies` and `devDependencies` (as pnpm does) |
+| `-E`, `--save-exact` | Save the exact resolved version (`1.2.3`) |
+| `--save-prefix <p>` | Save the resolved version with this prefix, such as `~` (default `^`) |
+| `-w`, `--workspace-root` | From inside a member, edit the workspace root's `package.json` |
 
 ## Workspace selectors
 
@@ -53,3 +70,5 @@ Each bnpm command next to its pnpm, Bun and npm equivalent.
 - `!selector`: exclude
 
 Commands run in dependency order. Members without the requested script are skipped.
+`--include-workspace-root` also runs the command in the root, first. npm's `--workspace <name>`
+selects a member like `--filter <name>`.

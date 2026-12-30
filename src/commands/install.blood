@@ -3,19 +3,29 @@
 namespace bnpm
 
 /// The package.json edits of add (`o.adds`) and remove (`o.removes`), applied to `text`; names
-/// added without a range go into `bumped`, to get the resolved version written back.
+/// added without a range (or with -E / --save-prefix) go into `bumped`, to get the resolved
+/// version written back.
 priv fn edit_manifest(text: str, o: Opts, mut bumped: Vec<str>) -> str {
     let t = text.clone()
     for r in o.removes { t = remove_from_manifest(t, r) }
     if !o.adds.is_empty() && o.cmd == "add" {
-        let section = if o.add_dev { "devDependencies" } else { "dependencies" }
+        // -O, --save-peer (pnpm: peerDependencies plus devDependencies, so it is installed), -D
+        let sections: Vec<str> = if o.add_peer { ["peerDependencies", "devDependencies"] } else if o.add_optional { ["optionalDependencies"] } else if o.add_dev { ["devDependencies"] } else { ["dependencies"] }
         for a in o.adds {
             let (n, r) = split_add(a)
-            if r == "latest" && !bumped.contains(n) { bumped.push(n.clone()) }
-            t = add_to_manifest(t, section, n, r)
+            let registry_spec = !r.contains(":") && !r.contains("/")
+            if (r == "latest" || ((o.save_exact || !o.save_prefix.is_empty()) && registry_spec)) && !bumped.contains(n) { bumped.push(n.clone()) }
+            for section in sections { t = add_to_manifest(t, section, n, r) }
         }
     }
     t
+}
+
+/// The range written back for a resolved version: exact with -E, else --save-prefix, else `^`.
+priv fn saved_range(o: Opts, version: str) -> str {
+    if o.save_exact { return version.clone() }
+    let prefix = if o.save_prefix.is_empty() { "^" } else { o.save_prefix.clone() }
+    "$prefix$version"
 }
 
 /// Members as `members` read them from disk, with the edited package.json of each in `edits`.
@@ -134,7 +144,7 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
     // Resolution memo: with no lockfile, reuse the resolution of these exact inputs when it is
     // as fresh as cached metadata may be (5 minutes) - the same answer a resolution would give.
     // (the key reads every member again, so it is only computed when there is no lockfile)
-    let memo_path = if lock_text.is_empty() { "${store_root()}/memo/${memo_key(root, specs, project, include_dev)}" } else { "" }
+    let memo_path = if lock_text.is_empty() { "${store_root()}/memo/${memo_key(root, specs, project, include_dev, o.registry)}" } else { "" }
     let from_memo = false
     // (A minimum release age changes which versions are allowed, so it never uses the memo.)
     if lock_text.is_empty() && !o.update && !o.frozen && min_release_age_ms(root, o) == 0 && (std.sys.Env.var("BNPM_RESOLUTION_MEMO") ?? "1") != "0" {
@@ -155,7 +165,7 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
     if o.frozen && !fresh {
         fail CliError { what: "bnpm-lock.json is missing or out of date with package.json (--frozen-lockfile)" }
     }
-    let rc = load_npmrc(root)
+    let rc = load_npmrc(root, o.registry)
     // Known before resolving: will this project get the project-local layout? (Next.js,
     // patches, --no-global-store.) Then workers copy packages into it as they unpack.
     let want_global = global_store_requested(root, o) && project.patches.is_empty()
@@ -228,12 +238,12 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
     }
     let t_fetched = now()
     if !bumped.is_empty() {
-        // write the resolved versions back as caret ranges
+        // write the resolved versions back (`^x.y.z`, or as -E / --save-prefix ask)
         for b in bumped {
             if edits.is_empty() {
                 for d in g.root_deps {
                     if d.name == b {
-                        if g.find(d.spec) is .Some(ni) { pj_text = set_spec_anywhere(pj_text, b, "^${g.nodes[ni].version}") }
+                        if g.find(d.spec) is .Some(ni) { pj_text = set_spec_anywhere(pj_text, b, saved_range(o, g.nodes[ni].version)) }
                     }
                 }
             }
@@ -242,7 +252,7 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
                     if im.path != edits[k].0 { continue }
                     for d in im.deps {
                         if d.name == b {
-                            if g.find(d.spec) is .Some(ni) { edits[k].2 = set_spec_anywhere(edits[k].2, b, "^${g.nodes[ni].version}") }
+                            if g.find(d.spec) is .Some(ni) { edits[k].2 = set_spec_anywhere(edits[k].2, b, saved_range(o, g.nodes[ni].version)) }
                         }
                     }
                 }
@@ -256,7 +266,7 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
     let new_lock = bnpm.lock.write(g, specs)
     if !from_memo && !fresh && bumped.is_empty() && min_release_age_ms(root, o) == 0 {
         bnpm.sys.best_effort_mkdirs("${store_root()}/memo")
-        let mp = if memo_path.is_empty() { "${store_root()}/memo/${memo_key(root, specs, project, include_dev)}" } else { memo_path.clone() }
+        let mp = if memo_path.is_empty() { "${store_root()}/memo/${memo_key(root, specs, project, include_dev, o.registry)}" } else { memo_path.clone() }
         bnpm.sys.best_effort_write(mp, "${now()}\n$new_lock")
     }
     // --frozen-lockfile / ci never rewrite the lockfile (it already matched package.json)

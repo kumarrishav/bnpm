@@ -16,6 +16,20 @@ priv struct Opts {
     global_store: bool = false
     adds: Vec<str> = []
     add_dev: bool = false
+    /// add: -O (optionalDependencies), --save-peer (peerDependencies and devDependencies)
+    add_optional: bool = false
+    add_peer: bool = false
+    /// add: -E/--save-exact writes the exact version; --save-prefix <p> the prefix ("^" by default)
+    save_exact: bool = false
+    save_prefix: str = ""
+    /// --registry <url>: the default registry for this command (beats .npmrc and BNPM_REGISTRY)
+    registry: str = ""
+    /// run: --if-present exits 0 when the script is missing
+    if_present: bool = false
+    /// -w/--workspace-root: add/remove/update edit the workspace root, not the member
+    workspace_root: bool = false
+    /// -r/--filter: also run in the workspace root (--include-workspace-root)
+    include_root: bool = false
     /// Project directory (dlx installs into its own cache folder).
     dir: str = "."
     /// Arguments passed through verbatim (run, exec, dlx).
@@ -50,7 +64,15 @@ priv fn passthrough(cmd: str) -> bool {
     cmd == "run" || cmd == "exec" || cmd == "dlx" || cmd == "x" || cmd == "bnpx"
 }
 
-priv fn parse_args(args: Vec<str>) -> Opts fails { CliError } {
+/// Flags that take a value, as `--flag value` or `--flag=value`.
+priv fn takes_value(f: str) -> bool {
+    f == "--depth" || f == "--minimum-release-age" || f == "--linker" || f == "--tag" || f == "--access" ||
+    f == "--audit-level" || f == "--filter" || f == "--save-prefix" || f == "--registry" || f == "--omit" ||
+    f == "--workspace" || f == "--dir" || f == "--prefix" || f == "--loglevel" || f == "--reporter"
+}
+
+priv fn parse_args(args0: Vec<str>) -> Opts fails { CliError } {
+    let args = args0.clone()
     let o = Opts {}
     let first = true
     let i: u64 = 0
@@ -58,9 +80,21 @@ priv fn parse_args(args: Vec<str>) -> Opts fails { CliError } {
         let a = args[i].clone()
         i += 1
         if !first && passthrough(o.cmd) {
+            // npm reads --if-present itself, wherever it appears before `--`
+            if o.cmd == "run" && a == "--if-present" && !o.rest.contains("--") { o.if_present = true; continue }
             o.rest.push(a)
             continue
         }
+        // --flag=value -> --flag value
+        if a.starts_with("--") && a.contains("=") {
+            let eq = a.find("=") ?? 0
+            let name = a[0..eq].clone()
+            if takes_value(name) {
+                try { args.insert(i, a[eq + 1..].clone())? } catch { std.NotFound { .. } => args.push(a[eq + 1..].clone()) }
+                a = name
+            }
+        }
+        if takes_value(a) && i >= args.len() { fail CliError { what: "$a needs a value" } }
         if a == "--frozen-lockfile" || a == "--immutable" { o.frozen = true }
         else if a == "--prod" || a == "--production" || a == "-P" { o.prod = true }
         else if a == "--prefer-offline" { o.prefer_offline = true }
@@ -114,6 +148,37 @@ priv fn parse_args(args: Vec<str>) -> Opts fails { CliError } {
         else if a.starts_with("--filter=") {
             o.filters.push(a[9..].clone())
             o.recursive = true
+        }
+        else if a == "-E" || a == "--save-exact" { o.save_exact = true }
+        else if a == "-O" || a == "--save-optional" { o.add_optional = true }
+        else if a == "--save-peer" { o.add_peer = true }
+        else if a == "--save-prod" { o.add_dev = false }
+        else if a == "--save-prefix" { o.save_prefix = args[i].clone(); i += 1 }
+        else if a == "--registry" {
+            o.registry = args[i].clone()
+            i += 1
+            if !o.registry.starts_with("https://") && !o.registry.starts_with("http://") { fail CliError { what: "--registry needs an http(s) URL" } }
+        }
+        else if a == "--omit" {
+            let what = args[i].clone()
+            i += 1
+            if what == "dev" { o.prod = true } else if what == "optional" { o.no_optional = true } else { fail CliError { what: "--omit $what is not supported (dev or optional)" } }
+        }
+        else if a == "--dir" || a == "--prefix" || a == "-C" {
+            if i >= args.len() { fail CliError { what: "$a needs a folder" } }
+            o.dir = args[i].clone()
+            i += 1
+        }
+        else if a == "--workspace" { o.filters.push(args[i].clone()); o.recursive = true; i += 1 }
+        else if a == "-w" || a == "--workspace-root" { o.workspace_root = true }
+        else if a == "--include-workspace-root" { o.include_root = true }
+        else if a == "--if-present" { o.if_present = true }
+        else if a == "--no-frozen-lockfile" { o.frozen = false }
+        else if a == "--prefer-frozen-lockfile" { }
+        else if a == "--loglevel" || a == "--reporter" {
+            let v = args[i].clone()
+            i += 1
+            if v == "silent" { o.quiet = true }
         }
         else if a.starts_with("-") { fail CliError { what: "unknown flag $a" } }
         else if first {

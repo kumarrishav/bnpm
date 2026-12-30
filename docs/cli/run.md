@@ -16,6 +16,8 @@ Everything after the script name goes to the script. You don't need `--`; if you
 bnpm run test --watch
 ```
 
+`--if-present` (anywhere before `--`) exits quietly when the script does not exist, as in npm.
+
 In a workspace, use `-r` for every member or `--filter` for some:
 
 ```sh

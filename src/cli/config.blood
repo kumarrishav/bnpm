@@ -21,13 +21,14 @@ priv fn read_text(path: str) -> Option<str> needs { std.sys.Fs } {
 /// dev inclusion, overrides, registry, platform and bnpm's version.
 /// The default registry, without a trailing slash: BNPM_REGISTRY, else .npmrc, else npmjs.
 priv fn effective_registry(rc: bnpm.npmrc.NpmRc) -> str needs { std.sys.Env } {
+    if rc.forced { return rc.registry[0..rc.registry.len() - 1].clone() }
     std.sys.Env.var("BNPM_REGISTRY") ?? (if rc.registry.is_empty() { "https://registry.npmjs.org" } else { rc.registry[0..rc.registry.len() - 1].clone() })
 }
 
-priv fn memo_key(root: str, specs: Vec<str>, p: bnpm.lock.Project, include_dev: bool) -> str needs { std.sys.Fs, std.sys.Env, bnpm.sys.Native } {
+priv fn memo_key(root: str, specs: Vec<str>, p: bnpm.lock.Project, include_dev: bool, registry: str) -> str needs { std.sys.Fs, std.sys.Env, bnpm.sys.Native } {
     let text = std.text.join(specs, "\n")
     // every registry the resolution can come from: a different .npmrc must not reuse it
-    let rc = load_npmrc(root)
+    let rc = load_npmrc(root, registry)
     text.push("\ndev=${include_dev}\nregistry=${effective_registry(rc)}")
     for sc in rc.scopes { text.push("\nscope ${sc.name} ${sc.spec}") }
     text.push("\nplatform=${bnpm.install.host_os()}/${bnpm.install.host_cpu()}/${bnpm.install.host_libc()}\nbnpm=$VERSION")
@@ -167,13 +168,17 @@ priv fn min_release_age_ms(root: str, o: Opts) -> i64 needs { std.sys.Fs, std.sy
     (minutes * 60_000).to_i64()
 }
 
-/// ~/.npmrc, then the project's .npmrc on top.
-priv fn load_npmrc(root: str) -> bnpm.npmrc.NpmRc needs { std.sys.Fs, std.sys.Env } {
+/// ~/.npmrc, then the project's .npmrc on top, then `--registry` (`registry`, when not "").
+priv fn load_npmrc(root: str, registry: str) -> bnpm.npmrc.NpmRc needs { std.sys.Fs, std.sys.Env } {
     let rc = bnpm.npmrc.NpmRc {}
     if std.sys.Env.var("HOME") is .Some(home) {
         if read_text("$home/.npmrc") is .Some(t) { bnpm.npmrc.apply(mut rc, t) }
     }
     if read_text("$root/.npmrc") is .Some(t) { bnpm.npmrc.apply(mut rc, t) }
+    if !registry.is_empty() {
+        rc.registry = if registry.ends_with("/") { registry.clone() } else { "$registry/" }
+        rc.forced = true
+    }
     rc
 }
 

@@ -41,3 +41,8 @@ Unlike `npm ci`, it does not delete `node_modules` first.
 | `--minimum-release-age <minutes>` | Skip versions published more recently than this |
 | `-v`, `--verbose` | Print timings |
 | `-s`, `--silent` | Print nothing on success |
+| `--omit dev`, `--omit optional` | npm's spelling of `--prod` and `--no-optional` |
+| `--registry <url>` | Use this registry for this install |
+
+`bnpm add` takes `-D`, `-O`, `--save-peer`, `-E`/`--save-exact`, `--save-prefix <p>` and `-w`.
+See [commands](/commands#add-flags).

@@ -81,8 +81,8 @@ priv fn cmd_publish(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdi
         std.json.Bad { .. } => fail CliError { what: "package.json is not valid JSON" }
     }
     if private { fail CliError { what: "this package is private (\"private\": true); refusing to publish" } }
-    let rc = load_npmrc(root)
-    let base0 = if !pub_reg.is_empty() { pub_reg.clone() } else { std.sys.Env.var("BNPM_REGISTRY") ?? (if rc.registry.is_empty() { "https://registry.npmjs.org/" } else { rc.registry.clone() }) }
+    let rc = load_npmrc(root, o.registry)
+    let base0 = if !pub_reg.is_empty() { pub_reg.clone() } else if rc.forced { rc.registry.clone() } else { std.sys.Env.var("BNPM_REGISTRY") ?? (if rc.registry.is_empty() { "https://registry.npmjs.org/" } else { rc.registry.clone() }) }
     let base1 = bnpm.npmrc.registry_for(rc, base0, pkg_name)
     let reg = if base1.ends_with("/") { base1[0..base1.len() - 1].clone() } else { base1 }
     let token = bnpm.npmrc.token_for(rc, reg)

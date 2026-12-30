@@ -36,7 +36,9 @@ priv const HELP: str = """
 
     Flags: --frozen-lockfile --prod --prefer-offline --ignore-scripts --no-optional
            --no-global-store --linker hoisted --minimum-release-age <minutes>
-           -v (timings) --silent
+           -v (timings) --silent --registry <url> --omit dev|optional -C <dir>
+    Add:   -D -O --save-peer -E/--save-exact --save-prefix <p> -w (workspace root)
+    Run:   --if-present, -r/--filter with --include-workspace-root
     """
 
 // ------------------------------------------------------------------ package.json helpers
