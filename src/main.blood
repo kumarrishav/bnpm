@@ -30,7 +30,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Proc
 
 /// Commands that install packages and so need the worker pool.
 priv fn needs_pool(cmd: str) -> bool {
-    cmd == "install" || cmd == "add" || cmd == "remove" || cmd == "update" || cmd == "dlx"
+    cmd == "install" || cmd == "add" || cmd == "remove" || cmd == "update" || cmd == "dlx" || cmd == "import" || cmd == "approve-builds"
 }
 
 priv fn dispatch_install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, bnpm.sys.Native } fails { CliError } {
@@ -42,6 +42,16 @@ priv fn dispatch_install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std
     }
     if c == "update" { return install(Opts { update: true, ..o.clone() })? }
     if c == "dlx" { return cmd_dlx(o)? }
+    if c == "import" {
+        if !o.adds.is_empty() { fail CliError { what: "usage: bnpm import (reads package-lock.json, pnpm-lock.yaml, bun.lock or yarn.lock)" } }
+        return install(Opts { cmd: "install", import_lock: true, ..o.clone() })?
+    }
+    if c == "approve-builds" {
+        // newly approved packages build right away, as in pnpm
+        if !approve_builds(o)? { return 0 }
+        if bnpm.sys.Native.kind("${project_root(o)?}/node_modules") == 0 { return 0 }
+        return install(Opts { cmd: "install", adds: [], all: false, ..o.clone() })?
+    }
     install(o)?
 }
 
