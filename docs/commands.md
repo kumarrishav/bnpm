@@ -18,7 +18,7 @@ Each bnpm command next to its pnpm, Bun and npm equivalent.
 | Every / selected workspace member | `bnpm -r <cmd>`, `bnpm --filter <sel> <cmd>` | `pnpm -r`, `--filter` | `bun --filter` | `npm -ws` |
 | Security audit | `bnpm audit [--json] [--audit-level L]` | `pnpm audit` | `bun audit` | `npm audit` |
 | Build the package tarball | `bnpm pack [--dry-run]` | `pnpm pack` | `bun pm pack` | `npm pack` |
-| Publish | `bnpm publish [--tag t] [--access a] [--dry-run]` | `pnpm publish` | `bun publish` | `npm publish` |
+| Publish (experimental) | `bnpm publish [--tag t] [--access a] [--dry-run]` | `pnpm publish` | `bun publish` | `npm publish` |
 | Allow / deny dependency builds | `bnpm approve-builds <pkg>... [!pkg] [--all]` | `pnpm approve-builds` | `bun pm trust` | `npm approve-scripts` |
 | Patch a dependency | `bnpm patch <pkg>` then `bnpm patch-commit <dir>` | `pnpm patch` | `bun patch` | (patch-package) |
 | Link a local package | `bnpm link [<dir>\|<name>]` | `pnpm link` | `bun link` | `npm link` |
