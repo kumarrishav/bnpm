@@ -217,6 +217,22 @@ pub fn check_registry(url: str, what: str) needs { bnpm.sys.Native } fails { Cli
 }
 
 
+/// The `- item` list under a top-level key of pnpm-workspace.yaml (`packages:`,
+/// `minimumReleaseAgeExclude:`), quotes removed.
+priv fn yaml_list(text: str, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let inside = false
+    for line in text.split("\n") {
+        let t = line.trim()
+        if !line.is_empty() && line.byte(0) != ' ' && line.byte(0) != '-' && line.byte(0) != '#' {
+            inside = t == "$key:"
+            continue
+        }
+        if inside && t.starts_with("-") { out.push(yaml_unquote(t[1..].clone())) }
+    }
+    out
+}
+
 /// Top-level keys of pnpm-workspace.yaml that bnpm does not read.
 priv fn unsupported_yaml_keys(y: str) -> Vec<str> {
     let out: Vec<str> = []
@@ -224,10 +240,36 @@ priv fn unsupported_yaml_keys(y: str) -> Vec<str> {
         if raw.is_empty() || raw.byte(0) == ' ' || raw.byte(0) == '\t' || raw.byte(0) == '#' || raw.byte(0) == '-' { continue }
         let colon = raw.find(":") ?? continue
         let key = yaml_unquote(raw[0..colon].clone())
-        let known = key == "packages" || key == "catalog" || key == "catalogs" || key == "nodeLinker" || key == "minimumReleaseAge" || key == "virtualStoreType"
+        let known = key == "packages" || key == "catalog" || key == "catalogs" || key == "nodeLinker" || key == "minimumReleaseAge" || key == "minimumReleaseAgeExclude" || key == "virtualStoreType"
         if !known && !out.contains(key) { out.push(key.clone()) }
     }
     out
+}
+
+/// Names the minimum release age does not apply to: pnpm-workspace.yaml's
+/// `minimumReleaseAgeExclude` and npm's `min-release-age-exclude`.
+priv fn min_age_exclude(root: str, rc: bnpm.npmrc.NpmRc) -> Vec<str> needs { std.sys.Fs } {
+    let out = rc.min_age_exclude.clone()
+    if read_text("$root/pnpm-workspace.yaml") is .Some(y) {
+        for n in yaml_list(y, "minimumReleaseAgeExclude") { if !out.contains(n) { out.push(n.clone()) } }
+    }
+    out
+}
+
+/// Command-line options with the project's .npmrc defaults filled in: `save-exact`,
+/// `save-prefix` and `ignore-scripts` apply unless the command line already says otherwise.
+priv fn with_npmrc_defaults(o: Opts, rc: bnpm.npmrc.NpmRc) -> Opts {
+    let out = o.clone()
+    if rc.save_exact { out.save_exact = true }
+    if out.save_prefix.is_empty() { out.save_prefix = rc.save_prefix.clone() }
+    if rc.ignore_scripts { out.ignore_scripts = true }
+    out
+}
+
+test "yaml_list reads one top-level list" {
+    let y = "packages:\n  - 'apps/*'\nminimumReleaseAgeExclude:\n  - \"is-*\"\n  - webpack\ncatalog:\n  react: ^18\n"
+    assert yaml_list(y, "minimumReleaseAgeExclude") == ["is-*", "webpack"]
+    assert yaml_list(y, "packages") == ["apps/*"]
 }
 
 /// One line naming the project's settings bnpm ignores (its .npmrc and pnpm-workspace.yaml;

@@ -56,9 +56,11 @@ priv fn with_update_names(o: Opts, root: str) -> Opts needs { std.sys.Fs } {
     Opts { adds: names, ..o.clone() }
 }
 
-priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, bnpm.sys.Native } fails { CliError } {
+priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, bnpm.sys.Native } fails { CliError } {
     let t0 = now()
-    let root = try { std.sys.Fs.resolve(o.dir)? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot resolve ${o.dir}" } }
+    let root = try { std.sys.Fs.resolve(o0.dir)? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot resolve ${o0.dir}" } }
+    // .npmrc defaults (save-exact, save-prefix, ignore-scripts) under the command line's flags
+    let o = with_npmrc_defaults(o0, load_npmrc(root, o0.registry))
     let pj_path = "$root/package.json"
     let pj_text = read_text(pj_path) ?? fail CliError { what: "no package.json in $root (run `bnpm init`)" }
     let original_pj = pj_text.clone()
@@ -124,7 +126,9 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
     }
     let specs = workspace_specs(project, ms, include_dev)
     let lock_path = "$root/bnpm-lock.json"
-    let lock_text = read_text(lock_path) ?? ""
+    // lockfile=false / package-lock=false: no bnpm-lock.json is read or written
+    let use_lockfile = load_npmrc(root, o.registry).lockfile
+    let lock_text = if use_lockfile { read_text(lock_path) ?? "" } else { "" }
     // what is on disk (lock_text may come from the resolution memo instead)
     let disk_lock = lock_text.clone()
     // The hidden lockfile, as npm keeps node_modules/.package-lock.json: node_modules/.bnpm/.state
@@ -182,6 +186,8 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
         pin_family: (std.sys.Env.var("BNPM_PIN_FAMILY") ?? "1") != "0",
         min_age_ms: min_release_age_ms(root, o),
         catalog: catalogs(root, project),
+        extensions: project.extensions.clone(),
+        min_age_exclude: min_age_exclude(root, rc),
         registry: default_registry,
         store: store_root(),
         prefer_offline: o.prefer_offline,
@@ -270,7 +276,7 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
         bnpm.sys.best_effort_write(mp, "${now()}\n$new_lock")
     }
     // --frozen-lockfile / ci never rewrite the lockfile (it already matched package.json)
-    if new_lock != disk_lock && !o.frozen {
+    if new_lock != disk_lock && !o.frozen && use_lockfile {
         let _ = try { std.sys.Fs.write_atomic(lock_path, new_lock)? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot write bnpm-lock.json" } }
     }
     if pj_text != original_pj && !o.frozen {

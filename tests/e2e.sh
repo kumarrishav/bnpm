@@ -82,9 +82,9 @@ cp "$work/single.json" "$p/package.json"; cd "$p"; ok
 step "engines, unsupported settings and peer warnings"
 mkdir -p "$work/warn"; cd "$work/warn"
 echo '{"name":"warn","engines":{"node":">=999"},"dependencies":{"react":"17.0.2","react-dom":"18.3.1"}}' > package.json
-printf 'save-exact=true\nfund=false\n' > .npmrc
+printf 'shamefully-hoist=true\nfund=false\n' > .npmrc
 "$bin" install > "$work/warn.out" 2>&1
-has "$work/warn.out" 'needs node >=999'; has "$work/warn.out" 'save-exact'; lacks "$work/warn.out" 'fund'
+has "$work/warn.out" 'needs node >=999'; has "$work/warn.out" 'shamefully-hoist'; lacks "$work/warn.out" 'fund'
 has "$work/warn.out" 'react-dom@18.3.1 wants peer react@'
 echo 'engine-strict=true' >> .npmrc; rm -rf node_modules bnpm-lock.json
 if "$bin" install >/dev/null 2>&1; then fail "engine-strict should fail the install"; fi; ok
@@ -104,6 +104,14 @@ mkdir -p "$work/flags"; cd "$work/flags"; echo '{"name":"flags","version":"1.0.0
 "$bin" add --save-peer is-number@7 >/dev/null; has package.json '"peerDependencies":{"is-number"'
 "$bin" run nope --if-present || fail "--if-present should exit 0"
 [ "$(cd / && "$bin" -C "$work/flags" run hi)" = hi ] || fail "-C did not run in the folder"; ok
+
+step ".npmrc save-exact, package-lock=false and pnpm.packageExtensions"
+mkdir -p "$work/rc"; cd "$work/rc"
+echo '{"name":"rc","version":"1.0.0","pnpm":{"packageExtensions":{"debug@4":{"dependencies":{"left-pad":"1.3.0"}}}}}' > package.json
+printf 'save-exact=true\npackage-lock=false\n' > .npmrc
+"$bin" add debug@^4.3.0 >/dev/null; has package.json '"debug":"4.'; lacks package.json '"debug":"^'
+[ ! -e bnpm-lock.json ] || fail "package-lock=false still wrote a lockfile"
+ls node_modules/.bnpm | grep -q '^left-pad@1.3.0$' || fail "packageExtensions did not add left-pad"; ok
 
 # --- a workspace ------------------------------------------------------------------------
 w="$work/ws"; mkdir -p "$w/apps/web" "$w/apps/api"; cd "$w"

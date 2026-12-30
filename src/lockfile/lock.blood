@@ -27,6 +27,9 @@ pub struct Project {
     /// `workspaces` globs (array form or `{ packages: [...] }`).
     pub workspaces: Vec<str> = []
     pub bins: Vec<bnpm.meta.Dep> = []
+    /// pnpm's `packageExtensions`, flattened: name "<selector>\t<field>\t<dependency>" with the
+    /// range as spec (field: dependencies, optionalDependencies or peerDependencies).
+    pub extensions: Vec<bnpm.meta.Dep> = []
 }
 
 pub struct LockError { pub what: str }
@@ -122,11 +125,27 @@ pub fn read_project(text: str) -> Project fails { LockError } {
                 if f.value.opt_field("onlyBuiltDependencies")? is .Some(b) { str_list(b, mut p.trusted)? }
                 if f.value.opt_field("patchedDependencies")? is .Some(pd) { str_map(pd, mut p.patches)? }
                 if f.value.opt_field("overrides")? is .Some(ov) { override_map(ov, "", mut p.overrides)? }
+                if f.value.opt_field("packageExtensions")? is .Some(px) { extension_map(px, mut p.extensions)? }
             }
         }
         p
     } catch {
         std.json.Bad { .. } => fail LockError { what: "package.json is not valid JSON" }
+    }
+}
+
+priv fn extension_map(c: std.json.Cursor, mut out: Vec<bnpm.meta.Dep>) fails { std.json.Bad } {
+    if c.kind()? != .Object { return }
+    let it = c
+    while it.next_field()? is .Some(sel) {
+        if sel.value.kind()? != .Object { continue }
+        let selector = std.json.key_str(sel.key_raw)?
+        for field in ["dependencies", "optionalDependencies", "peerDependencies"] {
+            let .Some(d) = sel.value.opt_field(field)? else { continue }
+            let deps: Vec<bnpm.meta.Dep> = []
+            str_map(d, mut deps)?
+            for x in deps { out.push(bnpm.meta.Dep { name: "$selector\t$field\t${x.name}", spec: x.spec.clone() }) }
+        }
     }
 }
 
@@ -158,6 +177,7 @@ pub fn spec_lines(p: Project, include_dev: bool) -> Vec<str> {
     // inputs that change the install without changing a dependency range
     for d in p.overrides { lines.push("override ${d.name} ${d.spec}") }
     for d in p.patches { lines.push("patch ${d.name} ${d.spec}") }
+    for d in p.extensions { lines.push("extension ${d.name.replace("\t", " ")} ${d.spec}") }
     lines.sort()
     lines
 }

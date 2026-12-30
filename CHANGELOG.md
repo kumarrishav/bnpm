@@ -62,6 +62,10 @@ a minor or patch release may contain breaking changes, which are listed under **
   unchanged.
 - With `engine-strict=true` in `.npmrc`, an install now fails when the `node` on `PATH` does not
   satisfy `engines.node` (bnpm used to ignore the setting).
+- bnpm used to ignore these `.npmrc` settings. A project that already sets `ignore-scripts=true`
+  now runs no install scripts, `package-lock=false` / `lockfile=false` now stop
+  `bnpm-lock.json` from being written, and `save-exact` / `save-prefix` change what
+  `bnpm add` writes.
 
 ### Added
 
@@ -79,6 +83,10 @@ a minor or patch release may contain breaking changes, which are listed under **
   ([#24](https://github.com/kumarrishav/bnpm/issues/24)).
 - A trusted package with a `binding.gyp` and no `install` or `preinstall` script was not built.
   It now gets npm's implicit `node-gyp rebuild` ([#38](https://github.com/kumarrishav/bnpm/issues/38)).
+- `.npmrc` settings `save-exact`, `save-prefix`, `ignore-scripts`, `lockfile=false` /
+  `package-lock=false` and `min-release-age-exclude`; pnpm's `minimumReleaseAgeExclude` in
+  `pnpm-workspace.yaml`; and `pnpm.packageExtensions` in package.json
+  ([#52](https://github.com/kumarrishav/bnpm/issues/52), in part).
 - npm and pnpm flags that scripts commonly use ([#51](https://github.com/kumarrishav/bnpm/issues/51)):
   `add -E/--save-exact`, `-O/--save-optional`, `--save-peer`, `--save-prefix <p>`,
   `--save-prod`, `-w/--workspace-root`; `--registry <url>`, `--omit dev|optional`,

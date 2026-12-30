@@ -23,7 +23,7 @@ priv fn meta_work(j: MetaJob, cfg: Config, now_ms: i64) -> MetaResult needs { st
         return try {
             // parse only: the cache is written after resolution, off the critical path
             let p = if j.pinned { bnpm.meta.pinned_packument(j.body.clone(), j.name)? } else if j.lite { bnpm.meta.lite_packument(j.body.clone(), j.name)? } else { bnpm.meta.parse_packument(j.body)? }
-            if cfg.min_age_ms > 0 { p.cutoff_ms = now_ms - cfg.min_age_ms }
+            if cfg.min_age_ms > 0 && !age_excluded(cfg, j.name) { p.cutoff_ms = now_ms - cfg.min_age_ms }
             p.etag = j.etag.clone()
             MetaResult { name: j.name.clone(), pack: .Some(p), from_cache: false, err: "" }
         } catch {
@@ -331,4 +331,11 @@ priv fn on_libc(mut e: Engine, id: u64, status: i64, body: [u8]) needs { bnpm.sy
     }
     e.libc_ok.insert(chk.key.clone(), ok)
     e.work.push(chk.want)
+}
+
+
+/// Whether `minimumReleaseAgeExclude` lists `name` (exactly, or by a glob such as `@scope/*`).
+priv fn age_excluded(cfg: Config, name: str) -> bool {
+    for p in cfg.min_age_exclude { if p == name || bnpm.glob_match(p, name) { return true } }
+    false
 }

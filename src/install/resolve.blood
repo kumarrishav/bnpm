@@ -162,6 +162,7 @@ priv fn process_want(mut e: Engine, w0: Want) needs { std.sys.Fs, bnpm.sys.Nativ
             return
         }
     }
+    apply_extensions(mut m, e.cfg.extensions)
     let libc = if (!m.os.is_empty() || !m.cpu.is_empty()) { libc_of(w.name, m.libc) } else { m.libc.clone() }
     let fits = fits_here(m.os, m.cpu, libc)
     if !fits && w.optional {
@@ -348,6 +349,39 @@ priv fn drain(mut e: Engine, timeout_ms: i32) -> i32 needs { std.sys.Fs, bnpm.sy
     1
 }
 
+
+/// pnpm's `packageExtensions`: dependencies a package forgot to declare, added to its
+/// manifest when the selector (`name` or `name@range`) matches; the package's own entries win.
+priv fn apply_extensions(mut m: bnpm.meta.Manifest, exts: Vec<bnpm.meta.Dep>) {
+    for x in exts {
+        let parts = x.name.split("\t")
+        if parts.len() != 3 { continue }
+        let sel = parts[0].clone()
+        let at = if sel.starts_with("@") { sel[1..].find("@") ?? sel.len() } else { sel.find("@") ?? sel.len() }
+        let cut = if sel.starts_with("@") && at < sel.len() { at + 1 } else { at }
+        let name = if cut < sel.len() { sel[0..cut].clone() } else { sel.clone() }
+        if name != m.name { continue }
+        if cut < sel.len() {
+            let range = sel[cut + 1..].clone()
+            let ok = try { bnpm.semver.Range.parse(range)?.test(bnpm.semver.Version.parse(m.version)?) } catch { bnpm.semver.BadSemver { .. } => false }
+            if !ok { continue }
+        }
+        let dep = bnpm.meta.Dep { name: parts[2].clone(), spec: x.spec.clone() }
+        let field = parts[1].clone()
+        if field == "peerDependencies" {
+            if !has_dep(m.peer_deps, dep.name) { m.peer_deps.push(dep) }
+        } else if field == "optionalDependencies" {
+            if !has_dep(m.optional_deps, dep.name) && !has_dep(m.deps, dep.name) { m.optional_deps.push(dep) }
+        } else if !has_dep(m.deps, dep.name) {
+            m.deps.push(dep)
+        }
+    }
+}
+
+priv fn has_dep(ds: Vec<bnpm.meta.Dep>, name: str) -> bool {
+    for d in ds { if d.name == name { return true } }
+    false
+}
 
 /// Peer dependencies the resolved graph does not satisfy: a peer at a version outside the
 /// requested range, or a required peer that is missing. Reported as warnings, as pnpm does.
