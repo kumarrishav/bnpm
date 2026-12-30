@@ -122,7 +122,10 @@ priv fn parse_args(args: Vec<str>) -> Opts fails { CliError } {
     }
     // like npm, pnpm and bun: no command shows the help instead of installing
     if first { o.cmd = "help" }
+    // like npm, pnpm and bun: `install <pkg>...` adds the packages (`-D` to devDependencies)
+    if o.cmd == "install" && !o.adds.is_empty() { o.cmd = "add" }
     if o.cmd == "ci" {
+        if !o.adds.is_empty() { fail CliError { what: "bnpm ci takes no packages (use bnpm add <pkg>)" } }
         o.cmd = "install"
         o.frozen = true
     }
