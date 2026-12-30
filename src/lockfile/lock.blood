@@ -40,6 +40,8 @@ pub struct Project {
     /// pnpm's `packageExtensions`, flattened: name "<selector>\t<field>\t<dependency>" with the
     /// range as spec (field: dependencies, optionalDependencies or peerDependencies).
     pub extensions: Vec<bnpm.meta.Dep> = []
+    /// dependenciesMeta.<name>.injected (pnpm): workspace members installed as copies (#52)
+    pub injected: Vec<str> = []
 }
 
 pub struct LockError { pub what: str }
@@ -155,6 +157,12 @@ pub fn read_project(text: str) -> Project fails { LockError } {
             else if f.key_eq("devDependencies") { str_map(f.value, mut p.dev_deps)? }
             else if f.key_eq("optionalDependencies") { str_map(f.value, mut p.optional_deps)? }
             else if f.key_eq("peerDependencies") { str_map(f.value, mut p.peer_deps)? }
+            else if f.key_eq("dependenciesMeta") && f.value.kind()? == .Object {
+                let dit = f.value
+                while dit.next_field()? is .Some(df) {
+                    if df.value.kind()? == .Object && df.value.bool_or("injected", false)? { p.injected.push(std.json.key_str(df.key_raw)?) }
+                }
+            }
             else if f.key_eq("peerDependenciesMeta") && f.value.kind()? == .Object {
                 let pit = f.value
                 while pit.next_field()? is .Some(pf) {

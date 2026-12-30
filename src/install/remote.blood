@@ -73,7 +73,9 @@ priv fn want_remote(mut e: Engine, w: Want, url: str) needs { std.sys.Fs, bnpm.s
     if !first { return }
     if folder {
         let path = local_path(e.cfg, url)
-        let raw = try { Option.Some(std.sys.Fs.read("$path/package.json")?) } catch { std.sys.IoError { .. } => Option<Vec<u8>>.None }
+        let prepared = ""
+        for m in e.cfg.local_manifests { if m.name == url { prepared = m.spec.clone() } }
+        let raw = if !prepared.is_empty() { Option.Some(std.bytes.of_str(prepared)) } else { try { Option.Some(std.sys.Fs.read("$path/package.json")?) } catch { std.sys.IoError { .. } => Option<Vec<u8>>.None } }
         let .Some(bytes) = raw else {
             for x in e.remote_wait.remove(url) ?? [] { if !x.optional { e.errors.push("${x.alias} ($url): no package.json in $path") } }
             return

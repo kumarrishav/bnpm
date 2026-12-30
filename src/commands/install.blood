@@ -186,6 +186,8 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
     // a file: folder dependency is packed again on every install (#46): never "up to date"
     let has_folder = false
     for sp in specs { if sp.contains(" file:") && !sp.ends_with(".tgz") && !sp.ends_with(".tar.gz") { has_folder = true } }
+    if !project.injected.is_empty() { has_folder = true }
+    for m in ms { if !m.project.injected.is_empty() { has_folder = true } }
     let fresh = !lock_text.is_empty() && lock_specs == specs && !o.update && !has_folder
     if o.frozen && !fresh {
         // switching from another package manager: say how to create bnpm-lock.json from its lockfile
@@ -254,6 +256,13 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
     let locals = req.locals
     let member_wants = req.member_wants
     let member_locals = req.member_locals
+    // the package.json each packed folder is installed with: workspace: specs of its
+    // dependencies point at the (injected) members, catalog: specs at their versions
+    let folders: Vec<str> = []
+    for d in wants { if is_folder_spec(d.spec) { folders.push(d.spec.clone()) } }
+    for d in opt_wants { if is_folder_spec(d.spec) { folders.push(d.spec.clone()) } }
+    for mw in member_wants { if is_folder_spec(mw.dep.spec) { folders.push(mw.dep.spec.clone()) } }
+    cfg.local_manifests = local_manifests(root, project, ms, folders)?
     // Fast path: node_modules already matches this exact lockfile.
     let state_path = "$root/node_modules/.bnpm/.state"
     let same_layout = (read_text("$root/node_modules/.bnpm/.layout") ?? "isolated") == requested_layout(root, o)
@@ -460,12 +469,14 @@ priv fn requests(root: str, project: bnpm.lock.Project, ms: Vec<Member>, include
     // file: folders are packed and installed with their own dependencies, as pnpm injects them
     // (#46); link: folders are symlinked
     for d in project.deps {
-        if injected_spec(root, root, d.spec) is .Some(s) { wants.push(bnpm.meta.Dep { name: d.name.clone(), spec: s }) }
+        if project.injected.contains(d.name) && member_target(root, ms, d) is .Some(t) { wants.push(bnpm.meta.Dep { name: d.name.clone(), spec: folder_spec(root, t[5..].clone()) }) }
+        else if injected_spec(root, root, d.spec) is .Some(s) { wants.push(bnpm.meta.Dep { name: d.name.clone(), spec: s }) }
         else if is_local(d.spec) { locals.push(d.clone()) } else { wants.push(d.clone()) }
     }
     if include_dev {
         for d in project.dev_deps {
-            if injected_spec(root, root, d.spec) is .Some(s) { wants.push(bnpm.meta.Dep { name: d.name.clone(), spec: s }) }
+            if project.injected.contains(d.name) && member_target(root, ms, d) is .Some(t) { wants.push(bnpm.meta.Dep { name: d.name.clone(), spec: folder_spec(root, t[5..].clone()) }) }
+            else if injected_spec(root, root, d.spec) is .Some(s) { wants.push(bnpm.meta.Dep { name: d.name.clone(), spec: s }) }
             else if is_local(d.spec) { locals.push(d.clone()) } else { wants.push(d.clone()) }
         }
     }
@@ -493,7 +504,9 @@ priv fn requests(root: str, project: bnpm.lock.Project, ms: Vec<Member>, include
         }
         for pair in move all {
             let (d, optional) = pair
-            if member_target(root, ms, d) is .Some(t) {
+            if m.project.injected.contains(d.name) && member_target(root, ms, d) is .Some(t) {
+                member_wants.push(bnpm.install.MemberWant { path: m.path.clone(), dep: bnpm.meta.Dep { name: d.name.clone(), spec: folder_spec(root, t[5..].clone()) }, optional })
+            } else if member_target(root, ms, d) is .Some(t) {
                 member_locals.push((m.path.clone(), bnpm.meta.Dep { name: d.name.clone(), spec: t }))
             } else if injected_spec(root, "$root/${m.path}", d.spec) is .Some(sp) {
                 member_wants.push(bnpm.install.MemberWant { path: m.path.clone(), dep: bnpm.meta.Dep { name: d.name.clone(), spec: sp }, optional })

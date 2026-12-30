@@ -74,6 +74,50 @@ priv fn injected_spec(root: str, dir: str, spec: str) -> Option<str> needs { bnp
     .Some(if rel.starts_with(".") || rel.starts_with("/") { "file:$rel" } else { "file:./$rel" })
 }
 
+/// `file:<path from root>` for a folder (as injected_spec writes them).
+priv fn folder_spec(root: str, abs: str) -> str {
+    let rel = std.path.relative(root, abs)
+    if rel.starts_with(".") || rel.starts_with("/") { "file:$rel" } else { "file:./$rel" }
+}
+
+priv fn is_folder_spec(spec: str) -> bool {
+    spec.starts_with("file:") && !spec.ends_with(".tgz") && !spec.ends_with(".tar.gz")
+}
+
+/// The package.json to pack each folder with (#46, #52): its dependencies on workspace members
+/// become `file:` paths, so those members are injected too (recursively, as pnpm does), and the
+/// rest of workspace:/catalog: specs become versions, as `bnpm pack` writes them.
+priv fn local_manifests(root: str, p: bnpm.lock.Project, ms: Vec<Member>, start: Vec<str>) -> Vec<bnpm.meta.Dep> needs { std.sys.Fs, bnpm.sys.Native } fails { CliError } {
+    let out: Vec<bnpm.meta.Dep> = []
+    if start.is_empty() { return out }
+    let versions: Vec<bnpm.meta.Dep> = []
+    for m in ms { if !m.project.name.is_empty() && !m.project.version.is_empty() { versions.push(bnpm.meta.Dep { name: m.project.name.clone(), spec: m.project.version.clone() }) } }
+    let catalog = catalogs(root, p)
+    let todo = start.clone()
+    let seen: Set<str> = []
+    while !todo.is_empty() {
+        let spec = todo.pop() ?? break
+        if !seen.insert(spec.clone()) { continue }
+        let dir = local_target(root, spec)
+        let text = read_text("$dir/package.json") ?? continue
+        if text.contains("workspace:") {
+            let proj = try { bnpm.lock.read_project(text)? } catch { bnpm.lock.LockError { what } => fail CliError { what: "$dir/package.json: $what" } }
+            for (section, deps) in [("dependencies", proj.deps), ("optionalDependencies", proj.optional_deps)] {
+                for d in deps {
+                    if !d.spec.starts_with("workspace:") { continue }
+                    let .Some(t) = member_target(root, ms, d) else { continue }
+                    let fs = folder_spec(root, t[5..].clone())
+                    text = add_to_manifest(text, section, d.name, fs)
+                    todo.push(fs)
+                }
+            }
+        }
+        if text.contains("workspace:") || text.contains("catalog:") { text = published_manifest(text, versions, catalog)? }
+        out.push(bnpm.meta.Dep { name: spec.clone(), spec: text })
+    }
+    out
+}
+
 priv fn local_target(root: str, spec: str) -> str {
     let colon = spec.find(":") ?? 0
     let p = spec[colon + 1..].clone()

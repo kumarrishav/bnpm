@@ -237,6 +237,19 @@ echo '{"name":"b","version":"1.0.0","dependencies":{"left-pad":"1.3.0","a":"work
 req apps/b left-pad; (cd apps/b && node -e "require.resolve('a/package.json')") || fail "member b cannot resolve member a"; [ "$(cd apps/a && ./node_modules/.bin/semver 1.2.3)" = 1.2.3 ] || fail "member command not linked"
 cd "$w"; ok
 
+step "dependenciesMeta.injected: each app gets its own copy of a shared member, with its own peers"
+iw="$work/injws"; mkdir -p "$iw/packages/ui" "$iw/packages/utils" "$iw/apps/web" "$iw/apps/legacy"; cd "$iw"
+echo '{"name":"iw","private":true,"workspaces":["apps/*","packages/*"]}' > package.json
+echo '{"name":"utils","version":"1.0.0","main":"i.js","dependencies":{"ms":"2.1.3"}}' > packages/utils/package.json; echo "module.exports=()=>require('ms')(1000)" > packages/utils/i.js
+echo '{"name":"ui","version":"1.0.0","main":"i.js","peerDependencies":{"react":"^17.0.0 || ^18.0.0"},"dependencies":{"utils":"workspace:*"}}' > packages/ui/package.json
+echo "module.exports=()=>require('react/package.json').version+' '+require('utils')()" > packages/ui/i.js
+echo '{"name":"web","version":"1.0.0","dependencies":{"react":"18.3.1","ui":"workspace:*"},"dependenciesMeta":{"ui":{"injected":true}}}' > apps/web/package.json
+echo '{"name":"legacy","version":"1.0.0","dependencies":{"react":"17.0.2","ui":"workspace:*"},"dependenciesMeta":{"ui":{"injected":true}}}' > apps/legacy/package.json
+"$bin" install >/dev/null
+[ "$(cd apps/web && node -p "require('ui')()")" = "18.3.1 1s" ] || fail "web's injected ui should see react 18 and load utils"
+[ "$(cd apps/legacy && node -p "require('ui')()")" = "17.0.2 1s" ] || fail "legacy's injected ui should see react 17"
+cd "$w"; ok
+
 step "add inside a member keeps one lockfile"
 (cd apps/api && "$bin" add ms@2.1.3 >/dev/null)
 has apps/api/package.json '"ms"'; [ ! -e apps/api/bnpm-lock.json ] || fail "second lockfile in apps/api"
