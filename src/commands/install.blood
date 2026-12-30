@@ -173,6 +173,8 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
     // Known before resolving: will this project get the project-local layout? (Next.js,
     // patches, --no-global-store.) Then workers copy packages into it as they unpack.
     let want_global = global_store_requested(root, o) && project.patches.is_empty()
+    // before any package is copied out of the store (early copies start during extraction)
+    bnpm.sys.Native.set_import_mode(import_method(root, rc)?)
     let early_local = !hoisted_layout(root, o, rc) && !want_global
     let default_registry = effective_registry(rc)
     for t in rc.tokens { add_auth(t.name, t.spec) }

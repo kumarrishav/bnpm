@@ -17,6 +17,7 @@ pub shareable extern service Native {
     fn clone_batch(list: [u8], threads: i32, mut errs: [u64]) -> i32 = "bn_clone_batch";
     fn symlink(target: [u8], link: [u8]) -> i32 = "bn_symlink";
     fn hardlink(from: [u8], to: [u8]) -> i32 = "bn_hardlink";
+    fn set_import_mode(m: i32) = "bn_set_import_mode";
     fn write_file(path: [u8], data: [u8], mode: u32) -> i32 = "bn_write_file";
     fn chmod(path: [u8], mode: u32) -> i32 = "bn_chmod";
     fn mkdir(path: [u8]) -> i32 = "bn_mkdir";
