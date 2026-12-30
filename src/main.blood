@@ -65,6 +65,8 @@ priv fn dispatch(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, 
     if c == "store" { return cmd_store(o)? }
     if c == "cache" { return cmd_cache(o)? }
     if c == "version" {
+        // npm's `version <bump>` is not implemented yet (#55): never pretend it worked
+        if !o.adds.is_empty() { fail CliError { what: "bnpm version ${o.adds[0]}: bumping the package version is not supported yet (use npm version)" } }
         std.sys.Stdio.write_out("bnpm $VERSION (blood)\n") ?? ()
         return 0
     }

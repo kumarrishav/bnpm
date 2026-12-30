@@ -30,6 +30,20 @@ a minor or patch release may contain breaking changes, which are listed under **
 - A project with its own required `peerDependencies` gets `peer` lines in `bnpm-lock.json`'s
   `specs`, so its lockfile must be refreshed once with `bnpm install` (`bnpm ci` reports it
   as out of date until then).
+- `bnpm exec -- <cmd>` ran `--` as the command; a leading `--` is now dropped, as npm does.
+  `bnpm run <script> -- <args>` also passes the arguments without the `--`
+  ([#28](https://github.com/kumarrishav/bnpm/issues/28)).
+- `bnpm version patch` printed bnpm's own version and exited 0. Bumping the package version is
+  not implemented yet, so it now fails with a message instead
+  ([#29](https://github.com/kumarrishav/bnpm/issues/29)).
+- The migration guide still said `--filter <member> add` differs from pnpm
+  ([#40](https://github.com/kumarrishav/bnpm/issues/40)).
+- `--offline` no longer falls back to the network: an install uses only the metadata cache and
+  the store and fails, naming the package, when something is missing. `--prefer-offline` keeps
+  the old behaviour ([#37](https://github.com/kumarrishav/bnpm/issues/37)).
+- `--dry-run` (pack, publish) and `--json` (audit) are refused by other commands instead of
+  being silently ignored; `bnpm install --dry-run` used to install for real
+  ([#27](https://github.com/kumarrishav/bnpm/issues/27)).
 
 ## 0.3.4 — 2026-12-29
 

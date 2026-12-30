@@ -6,6 +6,8 @@ priv struct Opts {
     frozen: bool = false
     prod: bool = false
     prefer_offline: bool = false
+    /// --offline: never use the network (implies prefer_offline)
+    offline: bool = false
     ignore_scripts: bool = false
     no_optional: bool = false
     verbose: bool = false
@@ -61,7 +63,8 @@ priv fn parse_args(args: Vec<str>) -> Opts fails { CliError } {
         }
         if a == "--frozen-lockfile" || a == "--immutable" { o.frozen = true }
         else if a == "--prod" || a == "--production" || a == "-P" { o.prod = true }
-        else if a == "--prefer-offline" || a == "--offline" { o.prefer_offline = true }
+        else if a == "--prefer-offline" { o.prefer_offline = true }
+        else if a == "--offline" { o.offline = true; o.prefer_offline = true }
         else if a == "--ignore-scripts" { o.ignore_scripts = true }
         else if a == "--no-optional" { o.no_optional = true }
         else if a == "--version" || a == "-V" { o.cmd = "version"; first = false }
@@ -124,6 +127,13 @@ priv fn parse_args(args: Vec<str>) -> Opts fails { CliError } {
     if first { o.cmd = "help" }
     // like npm, pnpm and bun: `install <pkg>...` adds the packages (`-D` to devDependencies)
     if o.cmd == "install" && !o.adds.is_empty() { o.cmd = "add" }
+
+    // flags only some commands implement: elsewhere they would be silently ignored
+    if o.dry_run && o.cmd != "pack" && o.cmd != "publish" { fail CliError { what: "--dry-run is not supported by bnpm ${o.cmd}" } }
+    if o.json && o.cmd != "audit" { fail CliError { what: "--json is not supported by bnpm ${o.cmd}" } }
+    // exec/dlx/run: a leading `--` only separates bnpm's flags from the command, as in npm
+    if (o.cmd == "exec" || o.cmd == "dlx" || o.cmd == "x" || o.cmd == "bnpx") && !o.rest.is_empty() && o.rest[0] == "--" { let _ = o.rest.remove(0) ?? "" }
+    if o.cmd == "run" && o.rest.len() >= 2 && o.rest[1] == "--" { let _ = o.rest.remove(1) ?? "" }
     if o.cmd == "ci" {
         if !o.adds.is_empty() { fail CliError { what: "bnpm ci takes no packages (use bnpm add <pkg>)" } }
         o.cmd = "install"

@@ -136,14 +136,14 @@ priv fn extract_worker(store: str, plan: Plan, vdir: str) -> Vec<Outcome> needs 
             continue
         }
         if status != 200 {
-            if (status < 0 || status >= 500 || status == 429) && j.attempt < 3 {
+            if (status < 0 || status >= 500 || status == 429) && status != -9 && j.attempt < 3 {
                 let retry = Job { attempt: j.attempt + 1, ..j.clone() }
                 // a retry id outside the resolver's range; 0x100 asks for a fresh connection
                 let nid = id | (1u64 << 62) | ((j.attempt + 1) << 54)
                 let _ = bnpm.sys.Native.net_submit_job(nid, j.url, 257, encode_job(retry))
                 continue
             }
-            let err = if j.optional { "" } else { "cannot download ${j.key} (status $status)" }
+            let err = if j.optional { "" } else if status == -9 { "${j.key} is not in the store, and --offline forbids the network" } else { "cannot download ${j.key} (status $status)" }
             outs.push(Outcome { node: j.node, status, downloaded: 0, unpacked: 0, err })
             continue
         }
