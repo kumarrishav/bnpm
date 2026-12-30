@@ -6,6 +6,7 @@ priv const HELP: str = """
 
     Install and manage dependencies
       bnpm install | i            install everything in package.json (alias: bnpm ci --frozen-lockfile)
+      bnpm install <pkg>          same as bnpm add <pkg>
       bnpm add <pkg>[@range] [-D] add a dependency (devDependency with -D)
       bnpm remove | rm <pkg>...   remove dependencies
       bnpm update | up [pkg]...   re-resolve within ranges; --latest moves to the latest version
@@ -35,7 +36,9 @@ priv const HELP: str = """
 
     Flags: --frozen-lockfile --prod --prefer-offline --ignore-scripts --no-optional
            --no-global-store --linker hoisted --minimum-release-age <minutes>
-           -v (timings) --silent
+           -v (timings) --silent --registry <url> --omit dev|optional -C <dir>
+    Add:   -D -O --save-peer -E/--save-exact --save-prefix <p> -w (workspace root)
+    Run:   --if-present, -r/--filter with --include-workspace-root
     """
 
 // ------------------------------------------------------------------ package.json helpers

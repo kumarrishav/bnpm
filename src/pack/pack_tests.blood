@@ -48,3 +48,10 @@ test "an unreadable .npmignore is an error, not an empty one" {
         std.r#test.TempDir.close(move t)?
     }
 }
+
+test "bundleDependencies: listed names, true for every dependency" {
+    let a = try { bundled_names(std.bytes.of_str("{\"dependencies\":{\"a\":\"1\",\"b\":\"1\"},\"bundleDependencies\":[\"b\"]}"))? } catch { PackError { .. } => Vec<str>.new() }
+    assert a == ["b"]
+    let all = try { bundled_names(std.bytes.of_str("{\"dependencies\":{\"a\":\"1\",\"b\":\"1\"},\"bundledDependencies\":true}"))? } catch { PackError { .. } => Vec<str>.new() }
+    assert all == ["a", "b"]
+}

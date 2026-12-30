@@ -84,3 +84,15 @@ test "the global store is recorded as its own layout" {
         std.r#test.TempDir.close(move t)?
     }
 }
+
+test "members run in dependency waves; --parallel is one wave" {
+    let dep: Vec<bnpm.meta.Dep> = [bnpm.meta.Dep { name: "a", spec: "workspace:*" }]
+    let ms: Vec<Member> = [
+        Member { path: "p/a", project: bnpm.lock.Project { name: "a" } },
+        Member { path: "p/b", project: bnpm.lock.Project { name: "b" } },
+        Member { path: "p/c", project: bnpm.lock.Project { name: "c", deps: dep } },
+    ]
+    let w = waves(topo_members(ms), false)
+    assert w.len() == 2 && w[0].len() == 2 && w[1].len() == 1 && w[1][0].path == "p/c"
+    assert waves(ms, true).len() == 1
+}
