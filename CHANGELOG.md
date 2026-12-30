@@ -97,6 +97,11 @@ a minor or patch release may contain breaking changes, which are listed under **
 
 ### Added
 
+- `dependenciesMeta.<name>.optional` (pnpm): a direct dependency that cannot be installed on this
+  platform is skipped (and kept in the lockfile for other platforms) instead of installed with a
+  warning; it stays in its own group, and an unresolvable version still fails. `dependenciesMeta`
+  flags are now inputs of `bnpm-lock.json`, so a lockfile written by a project using `injected`
+  is refreshed once ([#52](https://github.com/kumarrishav/bnpm/issues/52)).
 - pnpm's `public-hoist-pattern` (with `!` exclusions) and `shamefully-hoist`, in `.npmrc` or
   as `publicHoistPattern` / `shamefullyHoist` in pnpm-workspace.yaml: matching packages are also
   linked into the root `node_modules` of the isolated layouts. Nothing is hoisted by default

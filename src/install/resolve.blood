@@ -180,7 +180,8 @@ priv fn process_want(mut e: Engine, w0: Want) needs { std.sys.Fs, bnpm.sys.Nativ
     }
     let imported = imported_pick(mut e, pi, w)
     let .Some(vi) = (if imported.is_some() { imported } else { e.packs[pi].pick_npm(w.spec) }) else {
-        if !w.optional { e.errors.push("no version of ${w.name} matches '${w.spec}'") }
+        let direct = w.parent.is_empty() || w.parent.starts_with(IMPORTER)
+        if !w.optional || (direct && e.cfg.optional_meta.contains(w.alias)) { e.errors.push("no version of ${w.name} matches '${w.spec}'") }
         return
     }
     if e.cfg.swr {

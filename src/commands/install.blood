@@ -224,6 +224,7 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
         swr: o.cmd == "install" && !o.update && (std.sys.Env.var("BNPM_STALE_WHILE_REVALIDATE") ?? "1") != "0",
         pin_family: (std.sys.Env.var("BNPM_PIN_FAMILY") ?? "1") != "0",
         min_age_ms: min_release_age_ms(root, o),
+        optional_meta: meta_optional_names(project, ms),
         auto_peers: peers.auto,
         strict_peers: peers.strict,
         quiet_peers: peers.quiet,
@@ -487,13 +488,17 @@ priv fn requests(root: str, project: bnpm.lock.Project, ms: Vec<Member>, include
     for d in project.deps {
         if project.injected.contains(d.name) && member_target(root, ms, d) is .Some(t) { wants.push(bnpm.meta.Dep { name: d.name.clone(), spec: folder_spec(root, t[5..].clone()) }) }
         else if injected_spec(root, root, d.spec) is .Some(s) { wants.push(bnpm.meta.Dep { name: d.name.clone(), spec: s }) }
-        else if is_local(d.spec) { locals.push(d.clone()) } else { wants.push(d.clone()) }
+        else if is_local(d.spec) { locals.push(d.clone()) }
+        else if project.optional_meta.contains(d.name) { opt_wants.push(d.clone()) } else { wants.push(d.clone()) }
     }
     if include_dev {
         for d in project.dev_deps {
             if project.injected.contains(d.name) && member_target(root, ms, d) is .Some(t) { wants.push(bnpm.meta.Dep { name: d.name.clone(), spec: folder_spec(root, t[5..].clone()) }) }
             else if injected_spec(root, root, d.spec) is .Some(s) { wants.push(bnpm.meta.Dep { name: d.name.clone(), spec: s }) }
-            else if is_local(d.spec) { locals.push(d.clone()) } else { wants.push(d.clone()) }
+            else if is_local(d.spec) { locals.push(d.clone()) }
+            // dependenciesMeta.<name>.optional: skipped where it cannot be installed, but still
+            // a devDependency (left out by --prod)
+            else if project.optional_meta.contains(d.name) { opt_wants.push(d.clone()) } else { wants.push(d.clone()) }
         }
     }
     for d in project.optional_deps {
@@ -519,7 +524,8 @@ priv fn requests(root: str, project: bnpm.lock.Project, ms: Vec<Member>, include
             if !listed { all.push((d.clone(), false)) }
         }
         for pair in move all {
-            let (d, optional) = pair
+            let (d, optional0) = pair
+            let optional = optional0 || m.project.optional_meta.contains(d.name)
             if m.project.injected.contains(d.name) && member_target(root, ms, d) is .Some(t) {
                 member_wants.push(bnpm.install.MemberWant { path: m.path.clone(), dep: bnpm.meta.Dep { name: d.name.clone(), spec: folder_spec(root, t[5..].clone()) }, optional })
             } else if member_target(root, ms, d) is .Some(t) {
@@ -607,4 +613,11 @@ priv fn links_intact(record: str) -> bool needs { bnpm.sys.Native } {
         if !std.slice.eq(buf[0..n.to_u64()], std.bytes.of_str(line[tab + 1..])) { return false }
     }
     true
+}
+
+/// Every dependenciesMeta.<name>.optional name of the project and its members.
+priv fn meta_optional_names(p: bnpm.lock.Project, ms: Vec<Member>) -> Vec<str> {
+    let out = p.optional_meta.clone()
+    for m in ms { for n in m.project.optional_meta { if !out.contains(n) { out.push(n.clone()) } } }
+    out
 }

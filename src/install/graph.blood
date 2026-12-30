@@ -80,6 +80,9 @@ pub struct Config {
     pub pin_family: bool = true
     /// Catalog entries `<catalog>:<package>` -> range, for `catalog:` specs.
     pub catalog: Vec<bnpm.meta.Dep> = []
+    /// Direct dependencies marked dependenciesMeta.<name>.optional: skipped on another platform,
+    /// but a version that cannot be resolved still fails, as pnpm documents
+    pub optional_meta: Vec<str> = []
     /// Peer policy (#52): install missing peers, fail on unmet peers, report unmet peers.
     pub auto_peers: bool = true
     pub strict_peers: bool = false

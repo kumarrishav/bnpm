@@ -42,6 +42,9 @@ pub struct Project {
     pub extensions: Vec<bnpm.meta.Dep> = []
     /// dependenciesMeta.<name>.injected (pnpm): workspace members installed as copies (#52)
     pub injected: Vec<str> = []
+    /// dependenciesMeta.<name>.optional (pnpm): a direct dependency skipped where it cannot be
+    /// installed, like an optionalDependencies entry, while staying in its own group
+    pub optional_meta: Vec<str> = []
 }
 
 pub struct LockError { pub what: str }
@@ -161,6 +164,7 @@ pub fn read_project(text: str) -> Project fails { LockError } {
                 let dit = f.value
                 while dit.next_field()? is .Some(df) {
                     if df.value.kind()? == .Object && df.value.bool_or("injected", false)? { p.injected.push(std.json.key_str(df.key_raw)?) }
+                    if df.value.kind()? == .Object && df.value.bool_or("optional", false)? { p.optional_meta.push(std.json.key_str(df.key_raw)?) }
                 }
             }
             else if f.key_eq("peerDependenciesMeta") && f.value.kind()? == .Object {
@@ -253,6 +257,9 @@ pub fn spec_lines(p: Project, include_dev: bool) -> Vec<str> {
     for d in p.overrides { lines.push("override ${d.name} ${d.spec}") }
     for d in p.patches { lines.push("patch ${d.name} ${d.spec}") }
     for d in p.extensions { lines.push("extension ${d.name.replace("\t", " ")} ${d.spec}") }
+    // dependenciesMeta changes how a dependency is installed, not its range
+    for n in p.injected { lines.push("injected $n") }
+    for n in p.optional_meta { lines.push("meta-optional $n") }
     lines.sort()
     lines
 }
