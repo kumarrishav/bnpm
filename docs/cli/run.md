@@ -10,7 +10,7 @@ bnpm build            # the same, when no bnpm command has that name
 bnpm run              # list the scripts
 ```
 
-Everything after the script name goes to the script. You don't need `--`; if you write it, the script receives it too.
+Everything after the script name goes to the script. You don't need `--`; if you write it right after the script name, bnpm drops it, as npm does (`bnpm run test -- --watch` passes `--watch`). `bnpm exec -- <cmd>` drops a leading `--` too.
 
 ```sh
 bnpm run test --watch

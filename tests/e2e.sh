@@ -35,6 +35,20 @@ step "add and remove"
 "$bin" add ms@2.1.3 >/dev/null; has package.json '"ms"'; req . ms
 "$bin" remove ms >/dev/null; lacks package.json '"ms"'; [ ! -e node_modules/ms ] || fail "ms still linked"; ok
 
+step "install <pkg> adds it, like npm"
+"$bin" install ms@2.1.3 >/dev/null; has package.json '"ms"'; req . ms
+"$bin" i -D picocolors@1 >/dev/null; grep -A2 devDependencies package.json | grep -q picocolors || fail "picocolors not in devDependencies"
+if "$bin" ci ms >/dev/null 2>&1; then fail "ci with a package should fail"; fi
+"$bin" remove ms picocolors >/dev/null; ok
+
+step "the project's own peerDependencies and a file: folder's commands"
+mkdir -p "$p/tool"; echo '{"name":"tool","version":"1.0.0","bin":"cli.js"}' > "$p/tool/package.json"
+printf '#!/usr/bin/env node\nconsole.log("tool ok")\n' > "$p/tool/cli.js"
+cp package.json "$work/single.json"
+echo '{"name":"single","version":"1.0.0","dependencies":{"chalk":"^4","is-number":"github:jonschlinkert/is-number#7.0.0","tool":"file:./tool"},"peerDependencies":{"ms":"^2"}}' > package.json
+"$bin" install >/dev/null; req . ms; [ "$(./node_modules/.bin/tool)" = "tool ok" ] || fail "tool command not linked"
+cp "$work/single.json" package.json; "$bin" install >/dev/null; ok
+
 step "global store on and off relinks"
 "$bin" install --global-store >/dev/null; req . chalk
 [ "$(cat node_modules/.bnpm/.layout)" = global ] || fail "layout not recorded as global"
@@ -46,6 +60,16 @@ mkdir -p "$work/esc/proj"; cd "$work/esc/proj"
 echo '{"name":"esc","dependencies":{"../../escaped":"npm:ms@2.1.3"}}' > package.json
 if "$bin" install >/dev/null 2>&1; then fail "expected an error"; fi
 [ ! -e "$work/esc/escaped" ] && [ ! -L "$work/esc/escaped" ] || fail "a link was created outside the project"; ok
+
+step "exec --, offline installs, and unsupported flags fail"
+p="$work/single"; cd "$p"
+[ "$("$bin" exec -- node -e 'console.log(1)')" = 1 ] || fail "exec -- should drop the separator"
+rm -rf node_modules; "$bin" install --offline >/dev/null; req . chalk
+mkdir -p "$work/off"; cd "$work/off"; echo '{"name":"off","dependencies":{"left-pad":"1.3.0"}}' > package.json
+if BNPM_STORE="$work/empty-store" "$bin" install --offline >/dev/null 2>&1; then fail "--offline with an empty cache should fail"; fi
+if "$bin" install --dry-run >/dev/null 2>&1; then fail "install --dry-run should be refused"; fi
+[ ! -e bnpm-lock.json ] || fail "a refused command wrote a lockfile"
+if "$bin" version patch >/dev/null 2>&1; then fail "version patch should fail until it is implemented"; fi; ok
 
 step "a subfolder finds the project; scripts get npm's environment"
 p="$work/single"; mkdir -p "$p/src/deep"; cd "$p/src/deep"
@@ -61,6 +85,12 @@ echo '{"name":"ws","private":true,"workspaces":["apps/*"]}' > package.json
 echo '{"name":"web","version":"1.0.0","dependencies":{"ms":"^2"}}' > apps/web/package.json
 echo '{"name":"api","version":"1.0.0"}' > apps/api/package.json
 "$bin" install >/dev/null
+
+step "a member's commands are linked for the members that depend on it"
+echo '{"name":"api","version":"1.0.0","bin":{"api-cli":"cli.js"}}' > apps/api/package.json
+printf '#!/usr/bin/env node\nconsole.log("api ok")\n' > apps/api/cli.js
+echo '{"name":"web","version":"1.0.0","dependencies":{"ms":"^2","api":"workspace:*"}}' > apps/web/package.json
+"$bin" install >/dev/null; [ "$(cd apps/web && ./node_modules/.bin/api-cli)" = "api ok" ] || fail "api-cli not linked in web"; ok
 
 step "members' links are relative, so the workspace can move"
 case "$(readlink apps/web/node_modules/ms)" in /*) fail "absolute link in a member" ;; esac
@@ -80,5 +110,17 @@ step "add inside a member keeps one lockfile"
 (cd apps/api && "$bin" add ms@2.1.3 >/dev/null)
 has apps/api/package.json '"ms"'; [ ! -e apps/api/bnpm-lock.json ] || fail "second lockfile in apps/api"
 rm -rf node_modules apps/*/node_modules; "$bin" ci >/dev/null; req apps/api ms; ok
+
+step "pack resolves workspace: and catalog: specs and runs prepack"
+cd "$w"
+printf 'catalog:\n  ms: 2.1.3\n' > pnpm-workspace.yaml
+echo '{"name":"lib","version":"1.0.0","scripts":{"prepack":"echo built > built.txt"},"files":["built.txt"],"dependencies":{"web":"workspace:^","ms":"catalog:"}}' > apps/lib.json
+mkdir -p apps/lib && mv apps/lib.json apps/lib/package.json
+(cd apps/lib && "$bin" pack >/dev/null)
+tar -xzOf apps/lib/lib-1.0.0.tgz package/package.json > "$work/packed.json"
+has "$work/packed.json" '"web":"^1.0.0"'; has "$work/packed.json" '"ms":"2.1.3"'; lacks "$work/packed.json" 'workspace:'
+tar -tzf apps/lib/lib-1.0.0.tgz | grep -q package/built.txt || fail "prepack output not packed"
+echo '{"name":"bad","version":"1.0.0","dependencies":{"nope":"workspace:*"}}' > apps/lib/package.json
+if (cd apps/lib && "$bin" pack >/dev/null 2>&1); then fail "an unknown workspace member should fail"; fi; ok
 
 echo "e2e: $pass checks passed"

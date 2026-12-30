@@ -30,7 +30,6 @@ To go back, delete `node_modules` and `bnpm-lock.json`, then install with your o
 - The default layout is the same idea as pnpm's: isolated, with only your direct dependencies at the top.
 - These settings carry over: `packages`, `catalog`, `catalogs`, `nodeLinker: hoisted` and `minimumReleaseAge` from `pnpm-workspace.yaml`, and `overrides`, `onlyBuiltDependencies` and `patchedDependencies` from the `pnpm` field in `package.json`.
 - bnpm does not create separate copies of a package for different peer dependency versions.
-- `bnpm --filter <name> add <pkg>` does not work like pnpm's. See [Workspaces](/guide/workspaces#add-a-dependency-to-a-member).
 
 ## Coming from Bun
 

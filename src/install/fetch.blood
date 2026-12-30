@@ -136,7 +136,7 @@ priv fn extract_worker(store: str, plan: Plan, vdir: str) -> Vec<Outcome> needs 
             continue
         }
         if status != 200 {
-            if (status < 0 || status >= 500 || status == 429) && j.attempt < 3 {
+            if (status < 0 || status >= 500 || status == 429) && status != -9 && j.attempt < 3 {
                 let retry = Job { attempt: j.attempt + 1, ..j.clone() }
                 // a retry id outside the resolver's range; 0x100 asks for a fresh connection
                 let nid = id | (1u64 << 62) | ((j.attempt + 1) << 54)

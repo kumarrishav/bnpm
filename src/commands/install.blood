@@ -185,6 +185,7 @@ priv fn install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env,
     if !auth.is_empty() { add_auth("${cfg.registry}/", auth) }
     // Refuse a registry the engine won't fetch from up front, instead of waiting on a request it refused.
     apply_http_policy(rc)
+    if o.offline { bnpm.sys.Native.net_offline() }
     check_registry(cfg.registry, "registry")?
     for s in rc.scopes { check_registry(s.spec, "registry for ${s.name}")? }
     if bnpm.sys.Native.net_start(64, "") != 0 { fail CliError { what: "cannot start the HTTP engine" } }
@@ -379,6 +380,9 @@ priv fn requests(root: str, project: bnpm.lock.Project, ms: Vec<Member>, include
     }
     for d in project.optional_deps {
         if is_local(d.spec) { locals.push(d.clone()) } else { opt_wants.push(d.clone()) }
+    }
+    for d in bnpm.lock.required_peers(project) {
+        if is_local(d.spec) { locals.push(d.clone()) } else { wants.push(d.clone()) }
     }
     // workspace members: registry deps join the one shared resolution; sibling members link
     let member_wants: Vec<bnpm.install.MemberWant> = []
