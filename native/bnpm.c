@@ -946,6 +946,10 @@ int32_t bn_clone_batch(const uint8_t *list, size_t ln, int32_t threads, uint64_t
         src[n] = a; dst[n] = b; n++;
     }
     CloneBatch cb = { src, dst, errs, n, 0 };
+#ifndef __APPLE__
+    // decide reflink support before the threads start, so none of them races the probe
+    if (n > 0) probe_reflink(src[0]);
+#endif
     int t = threads < 1 ? 1 : threads > 64 ? 64 : threads;
     if ((size_t)t > n) t = (int)n;
     pthread_t th[64];
