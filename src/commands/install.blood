@@ -271,7 +271,10 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
     let links_ok = links.is_empty() || ((read_text(links_path) ?? "") == links && links_intact(links))
     // changed build approvals: newly approved packages must build (see run_scripts)
     let builds_ok = o.ignore_scripts || (read_text("$root/node_modules/.bnpm/.builds") ?? "") == bnpm.lock.build_policy_text(project.trusted)
-    if fresh && !from_memo && same_layout && (read_text(state_path) ?? "") == lock_text && links_ok && builds_ok {
+    // changed public-hoist patterns relink (#52)
+    let hoist_now = if requested_linker(root, o) == "hoisted" { "" } else { std.text.join(hoist_patterns(root, load_npmrc(root, o.registry)), "\n") }
+    let hoist_ok = (read_text("$root/node_modules/.bnpm/.hoist") ?? "") == hoist_now
+    if fresh && !from_memo && same_layout && (read_text(state_path) ?? "") == lock_text && links_ok && builds_ok && hoist_ok {
         if from_hidden {
             let _ = try { std.sys.Fs.write_atomic(lock_path, lock_text)? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot write bnpm-lock.json" } }
         }
@@ -394,6 +397,10 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
     // replaced on every install (Native.write_file only creates new files)
     let layout_ok = write_record("$root/node_modules/.bnpm/.layout", if hoisted { "hoisted" } else if global_store_requested(root, o) { "global" } else { "isolated" })
     let records_ok = write_record(links_path, links) && layout_ok
+    // public-hoist-pattern / shamefully-hoist (#52): the isolated layouts only (hoisted is flat)
+    let hoist = if hoisted { [] } else { hoist_patterns(root, cfg.npmrc) }
+    let _ = bnpm.link.public_hoist(root, g, ls.dirs, hoist)
+    let _ = write_record("$root/node_modules/.bnpm/.hoist", std.text.join(hoist, "\n"))
     apply_patches(root, cfg.store, g, ls.dirs, project)?
     let t_linked = now()
     let scripts = run_scripts(root, g, ls.dirs, project, o)?
@@ -556,6 +563,8 @@ priv fn up_to_date(o: Opts) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Std
     // the build approvals changed since the last install: newly approved packages must build
     let policy = bnpm.lock.build_policy_text(build_rules(root, project))
     if policy != (read_text("$root/node_modules/.bnpm/.builds") ?? "") { return false }
+    let hoist_now = if requested_linker(root, o) == "hoisted" { "" } else { std.text.join(hoist_patterns(root, load_npmrc(root, o.registry)), "\n") }
+    if hoist_now != (read_text("$root/node_modules/.bnpm/.hoist") ?? "") { return false }
     if !ms.is_empty() { return false }
     for d in project.deps { if is_local(d.spec) || d.spec.starts_with("workspace:") { return false } }
     if !o.quiet { std.sys.Stdio.write_out("Already up to date (${now() - t0}ms)\n") ?? () }

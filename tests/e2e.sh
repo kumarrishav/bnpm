@@ -82,9 +82,9 @@ cp "$work/single.json" "$p/package.json"; cd "$p"; ok
 step "engines, unsupported settings and peer warnings"
 mkdir -p "$work/warn"; cd "$work/warn"
 echo '{"name":"warn","engines":{"node":">=999"},"dependencies":{"react":"17.0.2","react-dom":"18.3.1"}}' > package.json
-printf 'shamefully-hoist=true\nfund=false\n' > .npmrc
+printf 'dedupe-peer-dependents=true\nfund=false\n' > .npmrc
 "$bin" install > "$work/warn.out" 2>&1
-has "$work/warn.out" 'needs node >=999'; has "$work/warn.out" 'shamefully-hoist'; lacks "$work/warn.out" 'fund'
+has "$work/warn.out" 'needs node >=999'; has "$work/warn.out" 'dedupe-peer-dependents'; lacks "$work/warn.out" 'fund'
 has "$work/warn.out" 'react-dom@18.3.1 wants peer react@'
 echo 'engine-strict=true' >> .npmrc; rm -rf node_modules bnpm-lock.json
 if "$bin" install >/dev/null 2>&1; then fail "engine-strict should fail the install"; fi; ok
@@ -181,6 +181,13 @@ printf 'legacy-peer-deps=true\n' > .npmrc; "$bin" install > "$work/peers.out" 2>
 rm .npmrc; "$bin" install >/dev/null 2>&1; has_react || fail "react not installed again after turning auto-install back on"
 echo '{"name":"peers","dependencies":{"react":"17.0.2","react-dom":"18.3.1"}}' > package.json; printf 'strict-peer-dependencies=true\n' > .npmrc
 if "$bin" install > "$work/peers.out" 2>&1; then fail "strict-peer-dependencies should fail on a wrong peer version"; fi; has "$work/peers.out" 'strict-peer-dependencies'; ok
+
+step "public-hoist-pattern and shamefully-hoist"
+mkdir -p "$work/hp"; cd "$work/hp"; echo '{"name":"hp","dependencies":{"react":"18.3.1","react-dom":"18.3.1"}}' > package.json
+"$bin" install >/dev/null 2>&1; [ ! -e node_modules/scheduler ] || fail "nothing should be hoisted by default"
+printf 'public-hoist-pattern=scheduler\n' > .npmrc; "$bin" install >/dev/null 2>&1; req . scheduler; [ ! -e node_modules/js-tokens ] || fail "only the pattern should be hoisted"
+printf 'shamefully-hoist=true\n' > .npmrc; "$bin" install >/dev/null 2>&1; req . js-tokens
+rm .npmrc; "$bin" install >/dev/null 2>&1; [ ! -e node_modules/scheduler ] || fail "hoisted links should go when the setting does"; ok
 
 step "add flags: -E, --save-prefix=, -O, --save-peer; run --if-present; -C"
 mkdir -p "$work/flags"; cd "$work/flags"; echo '{"name":"flags","version":"1.0.0","scripts":{"hi":"echo hi"}}' > package.json

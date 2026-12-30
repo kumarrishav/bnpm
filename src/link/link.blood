@@ -619,3 +619,61 @@ priv fn import_error(what: str, rc: i32) -> str {
     if rc == 95 || rc == 45 { return "$what failed: this file system cannot clone files (package-import-method=clone); use clone-or-copy or auto" }
     "$what failed (errno $rc)"
 }
+
+/// A name glob: `*` matches any run of characters (including `/` in a scoped name).
+pub fn glob_match(pat: str, name: str) -> bool {
+    let parts = pat.split("*")
+    if parts.len() == 1 { return pat == name }
+    if !name.starts_with(parts[0]) { return false }
+    let at = parts[0].len()
+    for k in 1..parts.len() {
+        let piece = parts[k].clone()
+        if k == parts.len() - 1 { return name.len() >= at + piece.len() && name.ends_with(piece) }
+        if piece.is_empty() { continue }
+        let rest = name[at..].clone()
+        let f = rest.find(piece) ?? return false
+        at = at + f + piece.len()
+    }
+    true
+}
+
+/// Whether `name` is publicly hoisted: some pattern matches it and no `!pattern` excludes it.
+pub fn hoist_matches(patterns: Vec<str>, name: str) -> bool {
+    let hit = false
+    for p in patterns {
+        if p.starts_with("!") { if glob_match(p[1..].clone(), name) { return false } }
+        else if glob_match(p, name) { hit = true }
+    }
+    hit
+}
+
+/// pnpm's public-hoist-pattern / shamefully-hoist (#52): links packages whose names match into
+/// the root node_modules, next to the project's own dependencies (which always win), one version
+/// per name: the root's when it depends on it, else the first resolved. `dirs` are the installed
+/// package folders by node index. Runs after link(), whose pruning removes what no longer matches.
+pub fn public_hoist(root: str, g: bnpm.install.Graph, dirs: Vec<str>, patterns: Vec<str>) -> u64 needs { std.sys.Fs, bnpm.sys.Native } {
+    if patterns.is_empty() { return 0 }
+    let nm = "$root/node_modules"
+    let taken: Set<str> = []
+    for d in g.root_deps { let _ = taken.insert(d.name.clone()) }
+    let order: Vec<u64> = []
+    for d in g.root_deps { if g.find(d.spec) is .Some(i) { order.push(i) } }
+    for i in 0..g.nodes.len() { order.push(i) }
+    let made: Set<str> = []
+    let n: u64 = 0
+    for i in order {
+        let node = g.nodes[i]
+        if node.skip || dirs[i].is_empty() || !hoist_matches(patterns, node.name) { continue }
+        if !taken.insert(node.name.clone()) { continue }
+        ensure_scope_dir(nm, node.name, mut made)
+        if put_link(link_target(root, dirs[i], "$nm/${node.name}"), "$nm/${node.name}") { n += 1 }
+    }
+    n
+}
+
+test "hoist patterns: globs, scopes and exclusions" {
+    assert hoist_matches(["*eslint*"], "eslint-plugin-react") && hoist_matches(["*eslint*"], "@typescript-eslint/parser")
+    assert !hoist_matches(["*eslint*"], "prettier")
+    assert hoist_matches(["*"], "anything") && !hoist_matches(["*", "!react*"], "react-dom")
+    assert hoist_matches(["@types/*"], "@types/node") && !hoist_matches(["@types/*"], "types")
+}
