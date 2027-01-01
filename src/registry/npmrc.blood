@@ -33,8 +33,8 @@ pub struct NpmRc {
     pub legacy_peer_deps: bool = false
     /// npm 12's `allow-git` / `allow-remote` (#48): `all`, `root` (only the project's own
     /// dependencies; the default) or `none`
-    pub allow_git: str = "root"
-    pub allow_remote: str = "root"
+    pub allow_git: str = "all"
+    pub allow_remote: str = "all"
     /// Network settings (#45): npm's proxy / https-proxy / noproxy, cafile and ca (a CA bundle
     /// that replaces the system's), and the hosts of `//host/:strict-ssl=false`.
     pub proxy: str = ""
@@ -48,6 +48,8 @@ pub struct NpmRc {
     pub passwords: Vec<bnpm.meta.Dep> = []
     /// Settings bnpm refuses (an unscoped token, a global strict-ssl=false), as messages.
     pub errors: Vec<str> = []
+    /// settings ignored with a warning, as bnpm 0.3 ignored them silently
+    pub warnings: Vec<str> = []
 
     /// pnpm's `package-import-method`: auto, clone, clone-or-copy, hardlink or copy (#49)
     pub import_method: str = ""
@@ -58,20 +60,24 @@ pub struct NpmRc {
 /// Expands `${NAME}` references from the environment, as npm does.
 pub fn expand(v: str) -> str needs { std.sys.Env } {
     let out = ""
+    // text between references is copied in whole runs, so non-ASCII values stay intact
+    let start: u64 = 0
     let i: u64 = 0
     while i < v.len() {
         if v.byte(i) == '$' && i + 1 < v.len() && v.byte(i + 1) == '{' {
             let end = v.find_from("}", i) ?? v.len()
             if end < v.len() {
+                out.push(v[start..i].clone())
                 let name = v[i + 2..end].clone()
                 out.push(std.sys.Env.var(name) ?? "")
                 i = end + 1
+                start = i
                 continue
             }
         }
-        out.push(v[i..i + 1].clone())
         i += 1
     }
+    out.push(v[start..].clone())
     out
 }
 
@@ -148,12 +154,12 @@ pub fn apply(mut rc: NpmRc, text: str) needs { std.sys.Env } {
             if key == "ca" { rc.ca = [] }
             if !val.is_empty() && val != "null" { rc.ca.push(val.replace("\\n", "\n")) }
         } else if key == "strict-ssl" {
-            if val == "false" { rc.errors.push("strict-ssl=false would turn off certificate checks for every registry; bnpm allows it only per host: //registry.internal/:strict-ssl=false") }
+            if val == "false" { rc.warnings.push("strict-ssl=false in .npmrc is ignored: it would turn off certificate checks for every registry; to allow one host, write //registry.internal/:strict-ssl=false") }
         } else if key.starts_with("//") && key.ends_with(":strict-ssl") {
             let host = host_of(key[0..key.len() - 11].clone())
             if val == "false" && !host.is_empty() && !rc.insecure_hosts.contains(host) { rc.insecure_hosts.push(host) }
         } else if key == "_authToken" || key == "_auth" || key == "username" || key == "_password" {
-            rc.errors.push("an .npmrc $key without a registry is refused (as in pnpm 13), because it would go to every registry: write //registry.example.com/:$key=...")
+            rc.warnings.push("an .npmrc $key without a registry is ignored (as in pnpm 13), because it would go to every registry: write //registry.example.com/:$key=...")
         } else if key.starts_with("//") && key.ends_with(":_auth") {
             let prefix = with_slash("https:${key[0..key.len() - 6]}")
             rc.tokens.retain { d => d.name != prefix }

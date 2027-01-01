@@ -15,7 +15,7 @@ bnpm reads the same files as npm and pnpm, so existing projects need no changes.
 | `pnpm.packageExtensions` | Dependencies a package forgot to declare: `{"react-redux@7": {"peerDependencies": {"react-dom": "*"}}}`. The key is a name or `name@range`; `dependencies`, `optionalDependencies` and `peerDependencies` can be added, and the package's own entries win. |
 | `workspaces` (array or `{ packages, catalog, catalogs }`) | Workspace members and Bun-style catalogs. |
 | `engines.node` | Checked against the `node` on `PATH` for the project and each workspace member: a warning, or an error with `engine-strict=true` in `.npmrc`. |
-| `packageManager` | `"bnpm@0.4.0"`: bnpm stops when it is not a compatible version (`^0.4.0`; before 1.0 a different minor version is not). Another package manager (`"pnpm@10.…"`): a warning, and bnpm installs anyway. |
+| `packageManager` | `"bnpm@0.4.0"`: a warning when this bnpm is not a compatible version (`^0.4.0`; before 1.0 a different minor version is not), and bnpm installs anyway. Another package manager (`"pnpm@10.…"`): a warning, and bnpm installs anyway. |
 | `devEngines` | npm's `devEngines.packageManager` and `devEngines.runtime` (`node`), an object or a list. A version that does not match is a warning, or an error with `engine-strict=true` or `"onFail": "error"`; `"onFail": "ignore"` skips the check. Naming only other package managers is a warning. |
 | `publishConfig.registry` | Where `bnpm publish` goes. |
 
@@ -39,7 +39,7 @@ save-exact=true                  # bnpm add writes 1.2.3 (or save-prefix=~ for ~
 ignore-scripts=true              # installs run no lifecycle scripts
 package-lock=false               # no bnpm-lock.json (pnpm's lockfile=false works too)
 min-release-age-exclude=@acme/*  # comma-separated, like pnpm's minimumReleaseAgeExclude
-allow-git=root                   # git dependencies: root (default: the project's own), all, none
+allow-git=root                   # git dependencies: all (default), root (only the project's own), none
 allow-remote=root                # tarball-URL dependencies: the same choices
 
 package-import-method=auto       # auto, clone, clone-or-copy, hardlink, copy (see below)
@@ -100,11 +100,11 @@ cafile=/etc/ssl/corp-ca.pem           # trust these CAs instead of the system's
 system's CAs like `cafile`. The `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` environment variables
 work too when `.npmrc` sets no proxy.
 
-Two npm settings are refused, because they apply to every registry at once:
+Two npm settings are ignored with a warning, because they apply to every registry at once:
 
 - `strict-ssl=false`: turn off certificate checks per host instead, as above.
 - A token or password without a registry (`_authToken=…`, `_auth=…`, `username=…`), as pnpm 13
-  refuses it: write `//registry.example.com/:_authToken=…`.
+  ignores it: write `//registry.example.com/:_authToken=…`.
 
 Each token is sent only to URLs under its own registry prefix. `${VAR}` is expanded from
 the environment.

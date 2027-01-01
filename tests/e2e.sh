@@ -126,7 +126,7 @@ mkdir -p "$work/pins"; cd "$work/pins"
 echo '{"name":"pins","packageManager":"pnpm@10.0.0","dependencies":{"ms":"2.1.3"}}' > package.json
 "$bin" install > "$work/pins.out" 2>&1 || fail "another packageManager should only warn"; has "$work/pins.out" 'pins pnpm@10.0.0'
 echo '{"name":"pins","packageManager":"bnpm@0.0.1","dependencies":{"ms":"2.1.3"}}' > package.json
-if "$bin" install >/dev/null 2>&1; then fail "an incompatible bnpm pin should stop the install"; fi
+"$bin" install > "$work/pins.out" 2>&1 || fail "an older bnpm pin should only warn (as before 0.4.0)"; has "$work/pins.out" 'pins bnpm@0.0.1'
 echo '{"name":"pins","devEngines":{"packageManager":{"name":"bnpm","version":">=999","onFail":"error"}},"dependencies":{"ms":"2.1.3"}}' > package.json
 if "$bin" install >/dev/null 2>&1; then fail "devEngines onFail error should stop the install"; fi; ok
 
@@ -142,7 +142,7 @@ mkdir -p "$work/lfo"; cd "$work/lfo"; echo '{"name":"lfo","version":"1.0.0","dep
 cp package.json "$work/lfo.pj"; cp bnpm-lock.json "$work/lfo.lock"
 "$bin" add left-pad@1.3.0 --no-save >/dev/null 2>&1; req . left-pad
 cmp -s package.json "$work/lfo.pj" && cmp -s bnpm-lock.json "$work/lfo.lock" || fail "--no-save changed package.json or the lockfile"; ok
-step ".npmrc proxy, noproxy, cafile and refused settings"
+step ".npmrc proxy, noproxy, cafile and ignored settings"
 mkdir -p "$work/net"; cd "$work/net"; echo '{"name":"net","dependencies":{"left-pad":"1.3.0"}}' > package.json
 printf 'https-proxy=http://127.0.0.1:9\n' > .npmrc
 if BNPM_STORE="$work/net-store" "$bin" install >/dev/null 2>&1; then fail "a dead https-proxy should make the install fail"; fi
@@ -150,7 +150,7 @@ printf 'https-proxy=http://127.0.0.1:9\nnoproxy=registry.npmjs.org\n' > .npmrc
 BNPM_STORE="$work/net-store" "$bin" install >/dev/null 2>&1 || fail "noproxy should bypass the proxy"
 printf 'cafile=/nonexistent/ca.pem\n' > .npmrc; rm -rf node_modules; if "$bin" install --frozen-lockfile >/dev/null 2>&1; then fail "a missing cafile should be an error"; fi
 printf 'strict-ssl=false\n' > .npmrc; rm -rf node_modules
-if "$bin" install > "$work/net.out" 2>&1; then fail "a global strict-ssl=false should be refused"; fi; has "$work/net.out" ':strict-ssl=false'; ok
+"$bin" install > "$work/net.out" 2>&1 || fail "a global strict-ssl=false should only warn (as before 0.4.0)"; has "$work/net.out" ':strict-ssl=false'; ok
 
 step "global installs: add -g, list -g, remove -g, setup"
 mkdir -p "$work/gl"; cd "$work/gl"; export BNPM_HOME="$work/gl-home"

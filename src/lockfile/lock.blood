@@ -266,15 +266,27 @@ pub fn spec_lines(p: Project, include_dev: bool) -> Vec<str> {
 
 priv fn put_str(mut out: str, s: str) {
     out.push("\"")
+    // copy runs of plain bytes whole and cut only at the ASCII bytes that are escaped, so a
+    // multi-byte UTF-8 character (a peer range or name with non-ASCII text) is never split
+    let start: u64 = 0
     for i in 0..s.len() {
         let c = s.byte(i)
+        if c != '"' && c != '\\' && c >= 32 { continue }
+        if i > start { out.push(s[start..i].clone()) }
         if c == '"' { out.push("\\\"") }
         else if c == '\\' { out.push("\\\\") }
         else if c == '\n' { out.push("\\n") }
-        else if c < 32 { out.push(" ") }
-        else { out.push(s[i..i + 1].clone()) }
+        else { out.push(" ") }
+        start = i + 1
     }
+    if s.len() > start { out.push(s[start..].clone()) }
     out.push("\"")
+}
+
+test "lockfile strings keep non-ASCII text and escape quotes, backslashes and control bytes" {
+    let out = ""
+    put_str(mut out, "≥1.0.0 \"a\\b\"\nx\tñ")
+    assert out == "\"≥1.0.0 \\\"a\\\\b\\\"\\nx ñ\""
 }
 
 priv fn put_map(mut out: str, indent: str, items: Vec<bnpm.meta.Dep>) {
@@ -463,4 +475,8 @@ pub fn read(text: str) -> Lockfile fails { LockError } {
         std.json.Bad { .. } => fail LockError { what: "bnpm-lock.json is not valid JSON" },
         _ => ?
     }
+}
+
+test "package.json, .npmrc, shell and publish text keep non-ASCII characters" {
+    provide { std.sys.Host } { assert bnpm.npmrc.expand("/Users/josé/ñ") == "/Users/josé/ñ" }
 }

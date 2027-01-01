@@ -192,7 +192,10 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
     for sp in specs { if sp.contains(" file:") && !sp.ends_with(".tgz") && !sp.ends_with(".tar.gz") { has_folder = true } }
     if !project.injected.is_empty() { has_folder = true }
     for m in ms { if !m.project.injected.is_empty() { has_folder = true } }
-    let fresh = !lock_text.is_empty() && lock_specs == specs && !o.update && !has_folder
+    // a lockfile written before 0.4.0 has no `peer` lines for the project's own peers: --frozen-lockfile
+    // and ci accept it as it is (it installs what 0.3 installed); a plain install refreshes it
+    let legacy = o.frozen && !has_peer_line(lock_specs) && lock_specs == without_peer_lines(specs)
+    let fresh = !lock_text.is_empty() && (lock_specs == specs || legacy) && !o.update && !has_folder
     if o.frozen && !fresh {
         // switching from another package manager: say how to create bnpm-lock.json from its lockfile
         let other = if disk_lock.is_empty() { bnpm.lock.import_versions(root).0 } else { "" }
@@ -620,4 +623,29 @@ priv fn meta_optional_names(p: bnpm.lock.Project, ms: Vec<Member>) -> Vec<str> {
     let out = p.optional_meta.clone()
     for m in ms { for n in m.project.optional_meta { if !out.contains(n) { out.push(n.clone()) } } }
     out
+}
+
+/// A `peer` spec line, the root's or a workspace member's (`ws <path> peer <name> <range>`).
+priv fn is_peer_line(s: str) -> bool {
+    if s.starts_with("peer ") { return true }
+    let parts = s.split(" ")
+    parts.len() > 2 && parts[0] == "ws" && parts[2] == "peer"
+}
+
+priv fn has_peer_line(specs: Vec<str>) -> bool {
+    for s in specs { if is_peer_line(s) { return true } }
+    false
+}
+
+priv fn without_peer_lines(specs: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in specs { if !is_peer_line(s) { out.push(s.clone()) } }
+    out
+}
+
+test "a lockfile from before peer lines still matches, once its peer lines are set aside" {
+    let want: Vec<str> = ["prod ms 2.1.3", "peer react *", "ws apps/a peer vue ^3", "ws apps/a prod peer-x 1.0.0"]
+    let old: Vec<str> = ["prod ms 2.1.3", "ws apps/a prod peer-x 1.0.0"]
+    assert !has_peer_line(old) && has_peer_line(want)
+    assert without_peer_lines(want) == old
 }

@@ -331,14 +331,15 @@ priv fn blocked_sources(g: Graph, rc: bnpm.npmrc.NpmRc) -> Vec<str> {
     out
 }
 
-test "git and tarball-URL dependencies: allowed for the project, blocked deeper by default" {
+test "git and tarball-URL dependencies: allowed everywhere by default; root or none restrict them" {
     let g = Graph {}
     let _ = g.add(Node { key: "app-dep@1.0.0", name: "app-dep", version: "1.0.0", tarball: "", integrity: "", deps: [bnpm.meta.Dep { name: "deep", spec: "deep@1.0.0" }, bnpm.meta.Dep { name: "deepurl", spec: "deepurl@1.0.0" }] })
     let _ = g.add(Node { key: "deep@1.0.0", name: "deep", version: "1.0.0", tarball: "", integrity: "", source: "https://codeload.github.com/o/deep/tar.gz/abc" })
     let _ = g.add(Node { key: "deepurl@1.0.0", name: "deepurl", version: "1.0.0", tarball: "", integrity: "", source: "https://example.com/deepurl.tgz" })
     let _ = g.add(Node { key: "mine@1.0.0", name: "mine", version: "1.0.0", tarball: "", integrity: "", source: "https://codeload.github.com/o/mine/tar.gz/def" })
     g.root_deps = [bnpm.meta.Dep { name: "app-dep", spec: "app-dep@1.0.0" }, bnpm.meta.Dep { name: "mine", spec: "mine@1.0.0" }]
-    let def = blocked_sources(g, bnpm.npmrc.NpmRc {})
+    assert blocked_sources(g, bnpm.npmrc.NpmRc {}).is_empty()
+    let def = blocked_sources(g, bnpm.npmrc.NpmRc { allow_git: "root", allow_remote: "root" })
     assert def.len() == 2 && def[0].starts_with("deep comes from a git") && def[0].contains("needed by app-dep@1.0.0") && def[1].contains("allow-remote=root")
     assert blocked_sources(g, bnpm.npmrc.NpmRc { allow_git: "all", allow_remote: "all" }).is_empty()
     let none = blocked_sources(g, bnpm.npmrc.NpmRc { allow_git: "none", allow_remote: "all" })
