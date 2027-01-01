@@ -5,6 +5,8 @@ a minor or patch release may contain breaking changes, which are listed under **
 
 ## Unreleased
 
+## 0.4.0 — 2026-12-31
+
 ### Fixed
 
 - The hoisted layout (`--linker hoisted`, `node-linker=hoisted`) installed nothing for workspace
