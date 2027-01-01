@@ -110,6 +110,12 @@ typedef struct Req {
     size_t payload_len;    // metadata: the ETag to revalidate, replaced by the response's ETag
     char etag[256];
     struct Req *next;
+    // hedging stalled requests (#8)
+    char *url;
+    struct Req *twin;      // the other copy of a hedged request, while both run
+    int hedge;             // this is the second copy
+    double last_change;    // ms clock of the last body byte (or of the start)
+    size_t last_len;
 } Req;
 
 typedef struct Done {
@@ -266,6 +272,70 @@ static void engine_park(void) {
     pthread_mutex_unlock(&G.mu);
 }
 
+// Requests in libcurl right now, for spotting stalled ones (#8).
+static Req **act;
+static size_t nact, cap_act;
+static int hedges;
+
+static void act_add(Req *r) {
+    if (nact == cap_act) {
+        size_t c = cap_act ? cap_act * 2 : 256;
+        Req **a = realloc(act, c * sizeof *a);
+        if (!a) return; // without tracking the request simply is never hedged
+        act = a;
+        cap_act = c;
+    }
+    act[nact++] = r;
+}
+
+static void act_del(Req *r) {
+    for (size_t i = 0; i < nact; i++) if (act[i] == r) { act[i] = act[--nact]; return; }
+}
+
+static void free_req(Req *r) {
+    free(r->buf);
+    free(r->payload);
+    free(r->url);
+    free(r);
+}
+
+static CURL *setup_easy(Req *r, const char *u, uint32_t kind, const uint8_t *payload, size_t payload_len);
+
+// A request whose body has not grown for BNPM_HEDGE_MS (default 1500; 0 turns hedging off) gets
+// a second copy on a fresh connection; whichever completes first is delivered and the other is
+// dropped (#8). At most 4 per run, so a slow network as a whole is not loaded further.
+static void hedge_stalled(void) {
+    static double limit = -1;
+    if (limit < 0) { const char *e = getenv("BNPM_HEDGE_MS"); limit = e ? atof(e) : 1500; }
+    if (limit <= 0) return;
+    double now = ms_since(&G.t0);
+    size_t n = nact;
+    for (size_t i = 0; i < n && hedges < 4; i++) {
+        Req *a = act[i];
+        if (a->hedge || a->twin || a->kind == 3 || !a->url) continue;
+        if (a->len != a->last_len) { a->last_len = a->len; a->last_change = now; continue; }
+        if (now - a->last_change < limit) continue;
+        Req *h = calloc(1, sizeof(Req));
+        if (!h) return;
+        h->id = a->id;
+        h->hedge = 1;
+        h->url = strdup(a->url);
+        if (a->payload_len) {
+            h->payload = malloc(a->payload_len);
+            if (h->payload) { memcpy(h->payload, a->payload, a->payload_len); h->payload_len = a->payload_len; }
+        }
+        CURL *e = h->url ? setup_easy(h, h->url, a->kind | 0x100, (const uint8_t *)a->payload, a->payload_len) : NULL;
+        if (!e) { free_req(h); return; }
+        a->twin = h;
+        h->twin = a;
+        h->last_change = now;
+        curl_multi_add_handle(G.multi, e);
+        act_add(h);
+        hedges++;
+        if (G.trace_net) fprintf(stderr, "net: hedge@%.1fms no progress for %.0fms, second request on a new connection: %s\n", now, now - a->last_change, a->url);
+    }
+}
+
 static void *engine(void *arg) {
     (void)arg;
     for (;;) {
@@ -291,14 +361,19 @@ static void *engine(void *arg) {
             G.tar_active++;
         }
         pthread_mutex_unlock(&G.mu);
+        double started = ms_since(&G.t0);
         while (p) {
             Req *n = p->next;
+            p->last_change = started;
             curl_multi_add_handle(G.multi, p->easy);
+            act_add(p);
             p = n;
         }
         while (t) {
             Req *n = t->next;
+            t->last_change = started;
             curl_multi_add_handle(G.multi, t->easy);
+            act_add(t);
             t = n;
         }
         int running = 0;
@@ -327,9 +402,29 @@ static void *engine(void *arg) {
             }
             curl_multi_remove_handle(G.multi, m->easy_handle);
             curl_easy_cleanup(m->easy_handle);
+            act_del(r);
+            Req *tw = r->twin;
+            if (tw) {
+                if (st >= 200 && st < 400) {
+                    // this copy won: the other one is no longer needed
+                    act_del(tw);
+                    curl_multi_remove_handle(G.multi, tw->easy);
+                    curl_easy_cleanup(tw->easy);
+                    free_req(tw);
+                    r->twin = NULL;
+                    if (G.trace_net) fprintf(stderr, "net: %s copy finished first: %s\n", r->hedge ? "second" : "first", r->url ? r->url : "");
+                } else {
+                    // this copy failed while the other still runs: let that one answer
+                    tw->twin = NULL;
+                    free_req(r);
+                    continue;
+                }
+            }
             push_done(r, st);
+            free(r->url);
             free(r);
         }
+        hedge_stalled();
         curl_multi_poll(G.multi, NULL, 0, 200, NULL);
     }
     return NULL;
@@ -680,6 +775,8 @@ static const char *meta_encoding(void) {
     return enc;
 }
 
+static CURL *setup_easy(Req *r, const char *u, uint32_t kind, const uint8_t *payload, size_t payload_len);
+
 static int32_t submit_job(uint64_t id, const uint8_t *url, size_t url_len, uint32_t kind, const uint8_t *payload, size_t payload_len) {
     if (url_len == 0 || url_len > 4096) return -1;
     if (ensure_started() != 0) return -2;
@@ -707,8 +804,35 @@ static int32_t submit_job(uint64_t id, const uint8_t *url, size_t url_len, uint3
         free(r);
         return 0;
     }
+    r->url = strdup(u);
+    CURL *e = setup_easy(r, u, kind, payload, payload_len);
+    if (!e) { free(r->url); free(r->payload); free(r); return -2; }
+    int front = (kind & 0x200) != 0; // large tarball: start it before the queued small ones
+    kind &= 0xff;
+    pthread_mutex_lock(&G.mu);
+    r->next = NULL;
+    if (kind == 1 && front) {
+        r->next = G.tar_head;
+        G.tar_head = r;
+        if (!G.tar_tail) G.tar_tail = r;
+    } else if (kind == 1) {
+        if (G.tar_tail) G.tar_tail->next = r; else G.tar_head = r;
+        G.tar_tail = r;
+    } else {
+        if (G.meta_tail) G.meta_tail->next = r; else G.meta_head = r;
+        G.meta_tail = r;
+    }
+    G.inflight[CLS(kind)]++;
+    pthread_mutex_unlock(&G.mu);
+    curl_multi_wakeup(G.multi);
+    return 0;
+}
+
+// The configured libcurl handle for request r (kind may carry the 0x100 retry and 0x200 large
+// flags), or NULL.
+static CURL *setup_easy(Req *r, const char *u, uint32_t kind, const uint8_t *payload, size_t payload_len) {
     CURL *e = curl_easy_init();
-    if (!e) { free(r->payload); free(r); return -2; }
+    if (!e) return NULL;
     r->easy = e;
     curl_easy_setopt(e, CURLOPT_URL, u);
     curl_easy_setopt(e, CURLOPT_PRIVATE, r);
@@ -727,7 +851,6 @@ static int32_t submit_job(uint64_t id, const uint8_t *url, size_t url_len, uint3
         curl_easy_setopt(e, CURLOPT_FRESH_CONNECT, 1L);
         curl_easy_setopt(e, CURLOPT_FORBID_REUSE, 1L);
     }
-    int front = (kind & 0x200) != 0; // large tarball: start it before the queued small ones
     kind &= 0xff;
     r->kind = kind;
     curl_easy_setopt(e, CURLOPT_PIPEWAIT, h1 ? 0L : 1L);
@@ -770,23 +893,7 @@ static int32_t submit_job(uint64_t id, const uint8_t *url, size_t url_len, uint3
         h = curl_slist_append(h, inm);
     }
     if (h) curl_easy_setopt(e, CURLOPT_HTTPHEADER, h); // slist leaked per request: tiny, bounded by request count
-    pthread_mutex_lock(&G.mu);
-    r->next = NULL;
-    if (kind == 1 && front) {
-        r->next = G.tar_head;
-        G.tar_head = r;
-        if (!G.tar_tail) G.tar_tail = r;
-    } else if (kind == 1) {
-        if (G.tar_tail) G.tar_tail->next = r; else G.tar_head = r;
-        G.tar_tail = r;
-    } else {
-        if (G.meta_tail) G.meta_tail->next = r; else G.meta_head = r;
-        G.meta_tail = r;
-    }
-    G.inflight[CLS(kind)]++;
-    pthread_mutex_unlock(&G.mu);
-    curl_multi_wakeup(G.multi);
-    return 0;
+    return e;
 }
 
 // Waits up to timeout_ms for one completion of class cls. out[0]=id out[1]=status (i64 bits)
