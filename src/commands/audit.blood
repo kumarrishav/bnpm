@@ -7,11 +7,16 @@ priv fn sev_rank(s: str) -> u64 {
 
 priv fn json_q(s: str) -> str {
     let out = "\""
+    // whole runs between the escaped ASCII bytes: a description with non-ASCII text stays intact
+    let start: u64 = 0
     for i in 0..s.len() {
         let c = s.byte(i)
-        if c == '"' || c == '\\' { out.push("\\") }
-        out.push(s[i..i + 1].clone())
+        if c != '"' && c != '\\' { continue }
+        out.push(s[start..i].clone())
+        out.push("\\")
+        start = i
     }
+    out.push(s[start..].clone())
     out.push("\"")
     out
 }

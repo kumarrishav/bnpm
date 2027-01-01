@@ -371,8 +371,9 @@ pub fn add_auth(prefix: str, token: str) needs { std.sys.Stdio, bnpm.sys.Native 
 
 /// Applies the plain-http policy before any request: https always; http only to this machine
 /// and to the hosts in .npmrc `bnpm-allow-http` or `BNPM_ALLOW_HTTP` (comma-separated).
-pub fn apply_http_policy(rc: bnpm.npmrc.NpmRc) needs { std.sys.Fs, std.sys.Env, bnpm.sys.Native } fails { CliError } {
+pub fn apply_http_policy(rc: bnpm.npmrc.NpmRc) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, bnpm.sys.Native } fails { CliError } {
     if !rc.errors.is_empty() { fail CliError { what: std.text.join(rc.errors, "\n  ") } }
+    for w in rc.warnings { std.sys.Stdio.eprintln("warn: $w") }
     let hosts = std.text.join(rc.allow_http, ",")
     let env = std.sys.Env.var("BNPM_ALLOW_HTTP") ?? ""
     if !env.is_empty() { hosts = if hosts.is_empty() { env } else { "$hosts,$env" } }
@@ -606,7 +607,9 @@ priv fn check_package_manager(root: str) needs { std.sys.Fs, std.sys.Env, std.sy
         if name != "bnpm" {
             std.sys.Stdio.eprintln("warn: package.json pins $pm (\"packageManager\"); installing with bnpm $VERSION anyway")
         } else if !ver.is_empty() && !satisfies("^$ver", VERSION) {
-            fail CliError { what: "this project pins bnpm@$ver (\"packageManager\"), but this is bnpm $VERSION: install bnpm $ver" }
+            // a warning, not an error: before 0.4.0 bnpm ignored its own pin, so failing here
+            // would stop projects that installed fine with an older bnpm
+            std.sys.Stdio.eprintln("warn: package.json pins bnpm@$ver (\"packageManager\"); installing with bnpm $VERSION anyway")
         }
     }
     let strict = engine_strict(root)

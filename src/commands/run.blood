@@ -194,9 +194,15 @@ priv fn node_on_path() -> str needs { std.sys.Env, bnpm.sys.Native } {
 
 priv fn shq(s: str) -> str {
     let out = "'"
+    // whole runs between quotes, so non-ASCII arguments and paths stay intact
+    let start: u64 = 0
     for i in 0..s.len() {
-        if s.byte(i) == '\'' { out.push("'\\''") } else { out.push(s[i..i + 1].clone()) }
+        if s.byte(i) != '\'' { continue }
+        out.push(s[start..i].clone())
+        out.push("'\\''")
+        start = i + 1
     }
+    out.push(s[start..].clone())
     out.push("'")
     out
 }

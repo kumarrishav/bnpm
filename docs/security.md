@@ -59,11 +59,11 @@ Tarballs are read by Blood's validating tar reader in its strict mode:
 - `--minimum-release-age <minutes>` (or `minimumReleaseAge` in `pnpm-workspace.yaml`)
   never picks a version younger than the cutoff. That gives the registry time to catch a
   malicious release before your install sees it.
-- Git and tarball-URL dependencies are allowed only as the project's own dependencies (and
-  workspace members' own). A registry package whose dependencies point at git or a URL is
-  refused, because that code bypasses the registry's integrity and malware checks. Set
-  `allow-git` / `allow-remote` in `.npmrc` to `all` to allow them everywhere, or `none` to
-  refuse them entirely, as npm 12 does.
+- Git and tarball-URL dependencies bypass the registry's integrity and malware checks. Set
+  `allow-git=root` / `allow-remote=root` in `.npmrc` to allow them only as the project's own
+  dependencies (and workspace members' own), refusing a registry package whose dependencies
+  point at git or a URL, as npm 12 does; `none` refuses them entirely. The default, `all`,
+  allows them everywhere, as bnpm 0.3 did.
 - `bnpm audit` checks every locked version against the registry's advisory database.
 - `bnpm pack` never includes `.npmrc`, and `bnpm publish` refuses `"private": true`
   packages.

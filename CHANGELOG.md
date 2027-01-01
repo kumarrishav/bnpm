@@ -5,6 +5,20 @@ a minor or patch release may contain breaking changes, which are listed under **
 
 ## Unreleased
 
+### Fixed
+
+- bnpm 0.4.0 crashed writing `bnpm-lock.json` when a package's metadata held non-ASCII text (for
+  example a peer range such as `≥1.0.0`), which stopped installs of larger projects. Lockfile,
+  `package.json`, `.npmrc` and shell text is now copied without splitting multi-byte characters.
+- Upgrading from 0.3 without changing anything no longer breaks a project:
+  - a lockfile written before 0.4.0 for a project with its own `peerDependencies` is accepted by
+    `bnpm ci` and `--frozen-lockfile` again (a plain `bnpm install` adds the peers to it);
+  - `"packageManager": "bnpm@0.3.x"` is a warning, not an error;
+  - a global `strict-ssl=false` and a token without a registry in `.npmrc` are ignored with a
+    warning instead of refused (0.3 ignored them silently);
+  - git and tarball-URL dependencies of dependencies are allowed again by default
+    (`allow-git` / `allow-remote` default to `all`); set them to `root` for npm 12's stricter rule.
+
 ## 0.4.0 — 2026-12-31
 
 ### Fixed

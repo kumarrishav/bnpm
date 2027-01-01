@@ -65,11 +65,12 @@ test "network settings: proxy, noproxy, cafile, ca, per-host strict-ssl" {
     }
 }
 
-test "a global strict-ssl=false and tokens without a registry are refused" {
+test "a global strict-ssl=false and tokens without a registry are ignored with a warning" {
     provide { std.sys.Host } {
         let rc = NpmRc {}
         apply(mut rc, "strict-ssl=false\n_authToken=abc\n")
-        assert rc.errors.len() == 2 && rc.errors[0].contains("//registry.internal/:strict-ssl=false") && rc.errors[1].contains("_authToken")
+        assert rc.errors.is_empty() && rc.warnings.len() == 2 && rc.warnings[0].contains("//registry.internal/:strict-ssl=false") && rc.warnings[1].contains("_authToken")
+        assert rc.insecure_hosts.is_empty()
         assert rc.tokens.is_empty()
     }
 }

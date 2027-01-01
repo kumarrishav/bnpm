@@ -21,3 +21,9 @@ test "binding.gyp without an install script gets npm's implicit node-gyp rebuild
         assert r == [false, true, false, false]
     }
 }
+
+test "shell quoting and JSON quoting keep non-ASCII text" {
+    assert shq("café 'x' ≥") == "'café '\\''x'\\'' ≥'"
+    assert json_q("naïve \"q\" \\ ✓") == "\"naïve \\\"q\\\" \\\\ ✓\""
+    assert jquote("ñ\"") == "\"ñ\\\"\""
+}
