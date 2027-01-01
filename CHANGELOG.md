@@ -5,6 +5,8 @@ a minor or patch release may contain breaking changes, which are listed under **
 
 ## Unreleased
 
+## 0.4.1 — 2027-01-01
+
 ### Fixed
 
 - bnpm 0.4.0 crashed writing `bnpm-lock.json` when a package's metadata held non-ASCII text (for
