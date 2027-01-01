@@ -3,7 +3,7 @@
 /// SHA-512 and a few filesystem syscalls. All policy lives in Blood.
 Package {
     name: "bnpm"
-    version: "0.3.4"
+    version: "0.4.0"
     entry: "bnpm.main"
     deps: [
         Dep { name: "tar", source: .Blood }
