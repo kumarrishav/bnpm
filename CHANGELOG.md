@@ -200,6 +200,11 @@ a minor or patch release may contain breaking changes, which are listed under **
 
 ### Performance
 
+- A stalled download no longer holds up the whole install. A request that receives nothing for
+  1.5 s gets a second copy on a fresh connection; whichever finishes first is used and the other
+  is cancelled (at most 4 per install, so a slow network is not loaded further). With one
+  tarball stalled for 5 s, an install went from about 5.4 s to about 2.0 s. `BNPM_HEDGE_MS`
+  changes the wait, `0` turns it off ([#8](https://github.com/kumarrishav/bnpm/issues/8)).
 - The project's own exactly pinned dependencies resolve sooner. bnpm used to fetch only the
   small version document for them, which the registry serves from its origin (about 130 ms on
   AWS); it now also requests the package document, which its CDN serves (about 45 ms for small

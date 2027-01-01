@@ -4,6 +4,7 @@
 #   tests/e2e.sh ./bnpm
 # Uses a fresh store and temporary projects; nothing outside them is touched.
 set -eu
+here=$(cd "$(dirname "$0")" && pwd)
 bin=$(cd "$(dirname "${1:?usage: tests/e2e.sh path/to/bnpm}")" && pwd)/$(basename "$1")
 work=$(mktemp -d "${TMPDIR:-/tmp}/bnpm-e2e.XXXXXX")
 trap 'rm -rf "$work"' EXIT
@@ -201,6 +202,19 @@ echo '{"name":"metaopt","devDependencies":{"@esbuild/win32-x64":"0.20.0"},"depen
 [ ! -e node_modules/@esbuild/win32-x64 ] || fail "the other platform's package was installed"; has bnpm-lock.json '"@esbuild/win32-x64@0.20.0"'
 echo '{"name":"metaopt","devDependencies":{"@esbuild/win32-x64":"99.0.0"},"dependenciesMeta":{"@esbuild/win32-x64":{"optional":true}}}' > package.json
 if "$bin" install >/dev/null 2>&1; then fail "an unresolvable version should still fail"; fi; ok
+
+step "a stalled download is hedged on a fresh connection instead of waited out"
+if command -v python3 >/dev/null 2>&1; then
+  sp=$(( 20000 + $$ % 20000 )); mkdir -p "$work/stall"; cd "$work/stall"
+  echo '{"name":"stall","dependencies":{"semver":"7.6.0","ms":"2.1.3"}}' > package.json
+  python3 -I "$here/stall-registry.py" "$sp" 5 /semver/-/ >/dev/null 2>&1 & srv=$!; sleep 1
+  rc=0; t0=$(date +%s); BNPM_STORE="$work/stall-store" "$bin" install --registry "http://127.0.0.1:$sp/" >/dev/null 2>&1 || rc=$?; t1=$(date +%s)
+  kill $srv 2>/dev/null || true; wait $srv 2>/dev/null || true
+  [ $rc = 0 ] || fail "install through the stalling registry failed"; req . semver
+  [ $((t1 - t0)) -lt 4 ] || fail "a 5 s stall still delayed the install by $((t1 - t0)) s"; ok
+else
+  echo "skipped (no python3)"
+fi
 
 step "add flags: -E, --save-prefix=, -O, --save-peer; run --if-present; -C"
 mkdir -p "$work/flags"; cd "$work/flags"; echo '{"name":"flags","version":"1.0.0","scripts":{"hi":"echo hi"}}' > package.json
