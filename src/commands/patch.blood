@@ -64,7 +64,8 @@ priv fn cmd_link(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, 
     let pj = read_text("$real/package.json") ?? fail CliError { what: "$real has no package.json" }
     let lp = try { bnpm.lock.read_project(pj)? } catch { bnpm.lock.LockError { what } => fail CliError { what } }
     let name = if lp.name.is_empty() { arg.clone() } else { lp.name.clone() }
-    link_locals(root, [bnpm.meta.Dep { name: name.clone(), spec: "link:$real" }])?
+    let ws_roots: Map<str, Vec<str>> = []
+    link_locals(root, [bnpm.meta.Dep { name: name.clone(), spec: "link:$real" }], mut ws_roots)?
     std.sys.Stdio.write_out("Linked $name -> $real\n") ?? ()
     0
 }
