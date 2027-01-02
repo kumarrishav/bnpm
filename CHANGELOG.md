@@ -5,6 +5,8 @@ a minor or patch release may contain breaking changes, which are listed under **
 
 ## Unreleased
 
+## 0.4.4 — 2027-01-02
+
 ### Fixed
 
 - Installs in a large workspace were slow since 0.4.0: linking each `workspace:`, `file:` or
