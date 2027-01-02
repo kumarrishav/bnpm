@@ -5,6 +5,8 @@ a minor or patch release may contain breaking changes, which are listed under **
 
 ## Unreleased
 
+## 0.4.2 — 2027-01-01
+
 ### Fixed
 
 - A large install could fail with "write into …/tmp/… failed (errno 2)" (vlt's Babylon.js
