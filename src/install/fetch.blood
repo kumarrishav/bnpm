@@ -269,7 +269,18 @@ pub fn run(cfg: Config, wants: Vec<bnpm.meta.Dep>, wants_optional: Vec<bnpm.meta
         fail InstallError { what: msg }
     }
     // one copy per set of peers where importers need different ones (#41)
-    e.g = peer_variants(e.g)
+    // A lockfile that matches is installed exactly as written: when every node came from it
+    // unchanged (importers adopt the exact keys they recorded), the graph already holds the
+    // variants. Running the pass again was not idempotent on real workspaces (a peer a member
+    // does not list took the edge of whichever variant came first), so `ci` could link other
+    // versions than the install that wrote the lockfile, and a reinstall could rewrite it.
+    let as_locked = !e.lock.nodes.is_empty() && e.adopted_as_locked == e.g.nodes.len()
+    if !as_locked {
+        e.g = peer_variants(e.g)
+        // variants start as copies of their package: work out again which are optional (a
+        // variant reached only through an optional peer is, even when its package is not)
+        fix_optional(mut e)
+    }
     // strict-peer-dependencies (#52): unmet peers fail the install instead of warning
     if e.cfg.strict_peers {
         let unmet = peer_warnings(e)

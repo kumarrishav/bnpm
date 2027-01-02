@@ -98,6 +98,12 @@ A release is a merged version-bump pull request; GitHub Actions does the rest.
      `## <version> — <date>` heading, leaving **Unreleased** empty. This section becomes
      the release notes.
    - Before 1.0.0, breaking changes are allowed but go under **Breaking**.
+   - Run the determinism check on real projects, for example vlt's benchmark fixtures
+     (`git clone https://github.com/vltpkg/benchmarks`, then
+     `tests/determinism.py ./bnpm benchmarks/suite/fixtures/{next,large,babylon}`, and again
+     with `--global-store`). A fresh install, `--frozen-lockfile` and a reinstall must give the
+     same `node_modules`, and the reinstall must leave the lockfile unchanged. It needs the
+     network, so CI does not run it.
 2. **Merge it.** `.github/workflows/release.yml` then:
    1. creates a draft release `v<version>` with that changelog section as notes. Drafts are
       invisible: `install.sh` keeps installing the previous release;

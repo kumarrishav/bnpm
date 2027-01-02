@@ -268,7 +268,11 @@ echo '{"name":"b","version":"1.0.0","dependencies":{"react":"17.0.2","use-sync-e
 peer_react() { (cd "apps/$1" && node -p "const p=require.resolve('use-sync-external-store'); require(require.resolve('react/package.json',{paths:[p]})).version"); }
 "$bin" install >/dev/null; [ "$(peer_react a)" = 18.3.1 ] && [ "$(peer_react b)" = 17.0.2 ] || fail "a member got the other member's react"
 has bnpm-lock.json '"lockfileVersion": 1'; has bnpm-lock.json 'use-sync-external-store@1.2.0(react@17.0.2)'
+links() { find node_modules apps/a/node_modules apps/b/node_modules -type l 2>/dev/null | sort | while read -r l; do printf '%s -> %s\n' "$l" "$(readlink "$l")"; done; }
+links > "$work/peerws.fresh"; cp bnpm-lock.json "$work/peerws.lock"
 rm -rf node_modules apps/*/node_modules; "$bin" ci >/dev/null; [ "$(peer_react b)" = 17.0.2 ] || fail "ci lost the peer variant"
+links > "$work/peerws.ci"; cmp -s "$work/peerws.fresh" "$work/peerws.ci" || fail "ci linked differently from the install that wrote the lockfile"
+"$bin" install >/dev/null; cmp -s bnpm-lock.json "$work/peerws.lock" || fail "a reinstall rewrote an up-to-date lockfile"
 cd "$w"; ok
 
 step "hoisted layout: members' dependencies, nested on conflict, members' commands"

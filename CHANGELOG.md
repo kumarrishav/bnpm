@@ -5,6 +5,29 @@ a minor or patch release may contain breaking changes, which are listed under **
 
 ## Unreleased
 
+### Fixed
+
+- The same lockfile could give different `node_modules`. A fresh install, `bnpm ci` and a
+  reinstall now link exactly the same files (checked on all seven projects of vlt's benchmark
+  suite, in both layouts). Three causes:
+  - the hidden fallback folder `node_modules/.bnpm/node_modules` took the first copy of each
+    name in the graph's internal order, which differs between a fresh install and a lockfile
+    install (on a Next.js app, `resolve` 2.0.0-next.7 after install, 1.22.14 after `ci`). The
+    copy nearest the project now wins, whatever the order;
+  - a workspace member's dependency with peer variants was matched to the lockfile by name and
+    range, so it could get another member's variant. Members now get the exact entry the
+    lockfile recorded for them;
+  - peer variants were worked out again from the lockfile, which was not stable on real
+    workspaces (`ci` on Babylon.js linked 176 files differently). A lockfile that matches is now
+    installed exactly as written, which also saves 1-4 ms on every warm install.
+- A reinstall no longer rewrites an up-to-date workspace lockfile. A peer variant reached only
+  through an optional peer is marked optional when first written (it was marked at the next
+  install instead); a lockfile written by 0.4.x gains that mark once.
+- `bnpm ci` and `--frozen-lockfile` rejected a workspace lockfile written by bnpm 0.3 as out of
+  date when a member has peer dependencies it does not list itself: 0.4.0 to 0.4.2 recorded
+  those members' peers twice. Each input is recorded once again, as in 0.3, and neither order
+  nor repetition matters when comparing, so lockfiles from 0.3 and 0.4 are both accepted.
+
 ## 0.4.2 — 2027-01-01
 
 ### Fixed

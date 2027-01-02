@@ -333,9 +333,13 @@ priv fn glob_dirs(root: str, base: str, segs: Vec<str>, i: u64, mut out: Vec<str
 priv fn workspace_specs(p: bnpm.lock.Project, ms: Vec<Member>, include_dev: bool) -> Vec<str> {
     let lines = bnpm.lock.spec_lines(p, include_dev)
     for m in ms {
-        for l in bnpm.lock.spec_lines(m.project, include_dev) { lines.push("ws ${m.path} $l") }
+        // each line once: spec_lines already has the member's peers that it does not list
+        // itself, and 0.4.0 to 0.4.2 wrote those twice
+        let seen: Set<str> = []
+        for l in bnpm.lock.spec_lines(m.project, include_dev) { if seen.insert(l.clone()) { lines.push("ws ${m.path} $l") } }
         for d in m.project.peer_deps {
-            if !m.project.peer_optional.contains(d.name) { lines.push("ws ${m.path} peer ${d.name} ${d.spec}") }
+            let l = "peer ${d.name} ${d.spec}"
+            if !m.project.peer_optional.contains(d.name) && seen.insert(l.clone()) { lines.push("ws ${m.path} $l") }
         }
     }
     lines.sort()
