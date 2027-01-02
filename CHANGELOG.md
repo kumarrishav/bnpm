@@ -5,6 +5,13 @@ a minor or patch release may contain breaking changes, which are listed under **
 
 ## Unreleased
 
+## 0.4.3 — 2027-01-02
+
+### Changed
+
+- Built with Blood 0.0.30 (compiler correctness fixes and faster generated code). The binary is
+  about 5% smaller; a 0.0.27 and a 0.0.30 build resolve and install identically.
+
 ### Fixed
 
 - The same lockfile could give different `node_modules`. A fresh install, `bnpm ci` and a
