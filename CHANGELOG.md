@@ -5,6 +5,13 @@ a minor or patch release may contain breaking changes, which are listed under **
 
 ## Unreleased
 
+## 0.5.0 — 2027-01-02
+
+New commands for switching from npm and pnpm without changing scripts: `prune`, `rebuild`,
+`dedupe`, `version`, `pkg`, `config`, `create`, `unlink`, the registry and account commands,
+and many npm, pnpm and Yarn flags. Four bugs of 0.4.x are fixed, among them a crash of
+`audit` and `publish` on macOS and `ci --prod` refusing a normal lockfile.
+
 ### Added
 
 - `bnpm prune` removes everything in `node_modules` that `bnpm-lock.json` does not list, and
