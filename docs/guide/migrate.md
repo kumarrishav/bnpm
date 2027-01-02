@@ -49,7 +49,7 @@ To go back, delete `node_modules` and `bnpm-lock.json`, then install with your o
 
 - The default layout is the same idea as pnpm's: isolated, with only your direct dependencies at the top.
 - These settings carry over: `packages`, `catalog`, `catalogs`, `nodeLinker: hoisted` and `minimumReleaseAge` from `pnpm-workspace.yaml`, and `overrides`, `onlyBuiltDependencies` and `patchedDependencies` from the `pnpm` field in `package.json`.
-- bnpm does not create separate copies of a package for different peer dependency versions.
+- Like pnpm, bnpm gives workspace members that use different versions of a peer dependency (React 18 in one, React 19 in another) their own copies of the packages that depend on it.
 
 ## Coming from Bun
 
@@ -60,6 +60,6 @@ To go back, delete `node_modules` and `bnpm-lock.json`, then install with your o
 ## What is missing
 
 - Windows support
-- Separate package copies per peer dependency version
+- Commands: `prune`, `rebuild`, `dedupe`, `config`, `login` / `whoami`, `view` / `info`, `search`, and `version <bump>`
 - Provenance when publishing
 - npm's `npm_config_*` variables for `.npmrc` settings in scripts
