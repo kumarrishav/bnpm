@@ -203,6 +203,17 @@ echo '{"name":"metaopt","devDependencies":{"@esbuild/win32-x64":"0.20.0"},"depen
 echo '{"name":"metaopt","devDependencies":{"@esbuild/win32-x64":"99.0.0"},"dependenciesMeta":{"@esbuild/win32-x64":{"optional":true}}}' > package.json
 if "$bin" install >/dev/null 2>&1; then fail "an unresolvable version should still fail"; fi; ok
 
+step "two installs at once share an empty store safely"
+cw="$work/concurrent"; mkdir -p "$cw/a" "$cw/b"
+for d in a b; do echo '{"name":"c-'$d'","dependencies":{"react":"18.3.1","react-dom":"18.3.1","semver":"7.6.0","ms":"2.1.3"}}' > "$cw/$d/package.json"; done
+ra=0; rb=0
+(cd "$cw/a" && BNPM_STORE="$work/shared-store" "$bin" install >"$work/conc-a.out" 2>&1) & pa=$!
+(cd "$cw/b" && BNPM_STORE="$work/shared-store" "$bin" install --global-store >"$work/conc-b.out" 2>&1) & pb=$!
+wait $pa || ra=$?; wait $pb || rb=$?
+[ $ra = 0 ] && [ $rb = 0 ] || fail "a concurrent install failed: $(cat "$work/conc-a.out" "$work/conc-b.out" | grep -v '^warn' | tail -3)"
+for d in a b; do (cd "$cw/$d" && node -e "require('react-dom/package.json'); if (require('semver').valid('1.2.3') !== '1.2.3') process.exit(1)") || fail "project $d is incomplete after a concurrent install"; done
+cd "$work"; ok
+
 step "a stalled download is hedged on a fresh connection instead of waited out"
 if command -v python3 >/dev/null 2>&1; then
   sp=$(( 20000 + $$ % 20000 )); mkdir -p "$work/stall"; cd "$work/stall"

@@ -1444,6 +1444,11 @@ int32_t bn_kind(const uint8_t *path, size_t pn) {
     return 4;
 }
 
+/* The process id, for temporary names no other bnpm process uses at the same time. */
+int32_t bn_pid(void) {
+    return (int32_t)getpid();
+}
+
 int64_t bn_now_ms(void) {
     struct timeval tv;
     gettimeofday(&tv, NULL);

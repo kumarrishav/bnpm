@@ -23,6 +23,11 @@ a minor or patch release may contain breaking changes, which are listed under **
 - A reinstall no longer rewrites an up-to-date workspace lockfile. A peer variant reached only
   through an optional peer is marked optional when first written (it was marked at the next
   install instead); a lockfile written by 0.4.x gains that mark once.
+- Two bnpm processes installing at the same time into one store (two terminals, parallel CI
+  jobs on one machine) failed about 6 times in 10 when both unpacked the same new package:
+  they shared a temporary folder and removed each other's files ("write into …/tmp/… failed").
+  Each process now unpacks into its own folder and the first to finish publishes it (0.3 and
+  0.4 both had this).
 - `bnpm ci` and `--frozen-lockfile` rejected a workspace lockfile written by bnpm 0.3 as out of
   date when a member has peer dependencies it does not list itself: 0.4.0 to 0.4.2 recorded
   those members' peers twice. Each input is recorded once again, as in 0.3, and neither order

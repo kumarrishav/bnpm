@@ -24,6 +24,7 @@ pub shareable extern service Native {
     fn mkdir(path: [u8]) -> i32 = "bn_mkdir";
     fn kind(path: [u8]) -> i32 = "bn_kind";
     fn now_ms() -> i64 = "bn_now_ms";
+    fn pid() -> i32 = "bn_pid";
     fn run(cwd: [u8], cmd: [u8], path_prefix: [u8]) -> i32 = "bn_run";
     fn unlink(path: [u8]) -> i32 = "bn_unlink";
     fn readlink(path: [u8], mut out: [u8]) -> i64 = "bn_readlink";
