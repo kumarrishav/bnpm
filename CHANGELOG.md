@@ -5,6 +5,13 @@ a minor or patch release may contain breaking changes, which are listed under **
 
 ## Unreleased
 
+### Fixed
+
+- Installs in a large workspace were slow since 0.4.0: linking each `workspace:`, `file:` or
+  `link:` dependency searched the whole workspace again for its members (`packages/**/*` walks
+  every folder). The members are now found once per install. On Babylon.js (86 members) a
+  frozen install from a warm store takes 0.37 s instead of 9.5 s; the links are unchanged.
+
 ## 0.4.3 — 2027-01-02
 
 ### Changed

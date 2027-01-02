@@ -399,13 +399,15 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
         }
         try { bnpm.link.link(root, cfg.store, g, global, local_names, unchanged)? } catch { bnpm.link.LinkError { what } => fail CliError { what } }
     }
-    link_locals(root, locals)?
+    // each workspace root's members are found once for all of these links
+    let ws_roots: Map<str, Vec<str>> = []
+    link_locals(root, locals, mut ws_roots)?
     // members' dependencies: links into their node_modules (isolated); the hoisted layout
     // already placed them (#88)
     if !g.importers.is_empty() && !hoisted { let _ = bnpm.link.link_members(root, g, ls.dirs) }
     for ml in member_locals {
         let (path, d) = ml
-        link_locals("$root/$path", [d.clone()])?
+        link_locals("$root/$path", [d.clone()], mut ws_roots)?
     }
     // replaced on every install (Native.write_file only creates new files)
     let layout_ok = write_record("$root/node_modules/.bnpm/.layout", if hoisted { "hoisted" } else if global_store_requested(root, o) { "global" } else { "isolated" })

@@ -4,6 +4,14 @@ namespace bnpm
 
 /// The nearest enclosing workspace root that lists `dir` as a member, with `dir`'s path from it.
 priv fn enclosing_workspace(dir: str) -> Option<(str, str)> needs { std.sys.Fs, bnpm.sys.Native } {
+    let roots: Map<str, Vec<str>> = []
+    enclosing_workspace_in(dir, mut roots)
+}
+
+/// `enclosing_workspace`, with each workspace root's member paths listed once in `roots`: finding
+/// members walks the root's globs (`packages/**/*` is the whole tree), and an install asks for
+/// every local link.
+priv fn enclosing_workspace_in(dir: str, mut roots: Map<str, Vec<str>>) -> Option<(str, str)> needs { std.sys.Fs, bnpm.sys.Native } {
     let cur = dir.clone()
     loop {
         let slash = cur.rfind("/") ?? return Option<(str, str)>.None
@@ -14,8 +22,13 @@ priv fn enclosing_workspace(dir: str) -> Option<(str, str)> needs { std.sys.Fs, 
         let p = try { bnpm.lock.read_project(text)? } catch { bnpm.lock.LockError { .. } => continue }
         if p.workspaces.is_empty() && !has_yaml { continue }
         let rel = dir[cur.len() + 1..].clone()
-        for m in members(cur, p) {
-            if m.path == rel { return Option.Some((cur.clone(), rel.clone())) }
+        if roots.lookup(cur).is_none() {
+            let paths: Vec<str> = []
+            for m in members(cur, p) { paths.push(m.path.clone()) }
+            roots.insert(cur.clone(), paths)
+        }
+        if roots.lookup(cur) is .Some(paths) {
+            for m in paths { if m == rel { return Option.Some((cur.clone(), rel.clone())) } }
         }
         // the nearest workspace root does not list this folder: a project of its own
         return Option<(str, str)>.None
@@ -125,7 +138,10 @@ priv fn local_target(root: str, spec: str) -> str {
 }
 
 /// `link:` / `file:` directory dependencies: a symlink to the folder, as pnpm does for `link:`.
-priv fn link_locals(root: str, locals: Vec<bnpm.meta.Dep>) needs { std.sys.Fs, bnpm.sys.Native } fails { CliError } {
+priv fn link_locals(root: str, locals: Vec<bnpm.meta.Dep>, mut roots: Map<str, Vec<str>>) needs { std.sys.Fs, bnpm.sys.Native } fails { CliError } {
+    if locals.is_empty() { return }
+    // relative inside the workspace (members, folders in the repo), like the root's links
+    let ws_root = enclosing_workspace_in(root, mut roots) ?? (root.clone(), "")
     for d in locals {
         if !bnpm.meta.valid_name(d.name) { fail CliError { what: "invalid package name \"${d.name}\"" } }
         let target = local_target(root, d.spec)
@@ -137,8 +153,6 @@ priv fn link_locals(root: str, locals: Vec<bnpm.meta.Dep>) needs { std.sys.Fs, b
         if bnpm.sys.Native.kind(link) != 0 {
             bnpm.sys.best_effort_remove_tree(link)
         }
-        // relative inside the workspace (members, folders in the repo), like the root's links
-        let ws_root = enclosing_workspace(root) ?? (root.clone(), "")
         if bnpm.sys.Native.symlink(bnpm.link.link_target(ws_root.0, target, link), link) != 0 { fail CliError { what: "cannot link ${d.name}" } }
         link_local_bins(root, d.name, target)?
     }
