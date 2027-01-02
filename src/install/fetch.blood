@@ -268,8 +268,10 @@ pub fn run(cfg: Config, wants: Vec<bnpm.meta.Dep>, wants_optional: Vec<bnpm.meta
         let msg = std.text.join(e.errors, "\n  ")
         fail InstallError { what: msg }
     }
-    // one copy per set of peers where importers need different ones (#41)
-    e.g = peer_variants(e.g)
+    // one copy per set of peers where importers need different ones (#41). With the root as the
+    // only importer every package has one set of peers and keeps its plain key, so the pass
+    // would change nothing: skip it (it cost 1-4 ms on every warm install)
+    if !e.g.importers.is_empty() { e.g = peer_variants(e.g) }
     // strict-peer-dependencies (#52): unmet peers fail the install instead of warning
     if e.cfg.strict_peers {
         let unmet = peer_warnings(e)
