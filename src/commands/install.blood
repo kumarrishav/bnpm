@@ -610,12 +610,31 @@ priv fn links_record(root: str, locals: Vec<bnpm.meta.Dep>, member_locals: Vec<(
 priv fn links_intact(record: str) -> bool needs { bnpm.sys.Native } {
     for line in record.split("\n") {
         let tab = line.find("\t") ?? return false
+        let link = line[0..tab].clone()
         let buf: Vec<u8> = Vec.filled(4096, 0u8)
-        let n = bnpm.sys.Native.readlink(line[0..tab], mut buf)
+        let n = bnpm.sys.Native.readlink(link, mut buf)
         if n <= 0 { return false }
-        if !std.slice.eq(buf[0..n.to_u64()], std.bytes.of_str(line[tab + 1..])) { return false }
+        let got = std.text.from_utf8_slice(buf[0..n.to_u64()]) ?? return false
+        if !same_target(link, got, line[tab + 1..].clone()) { return false }
     }
     true
+}
+
+/// Whether a link's target (as read, relative to the link's folder unless absolute) is the
+/// recorded absolute target. Links are relative since 0.4.0 (#36): comparing the text alone
+/// failed for every workspace member link, so a monorepo relinked on every install.
+priv fn same_target(link: str, target: str, want: str) -> bool {
+    if target == want { return true }
+    if target.starts_with("/") { return std.path.normalize(target) == std.path.normalize(want) }
+    let dir = std.path.parent(link) ?? return false
+    std.path.normalize("$dir/$target") == std.path.normalize(want)
+}
+
+test "a relative member link counts as intact" {
+    assert same_target("/w/apps/b/node_modules/a", "../../a", "/w/apps/a")
+    assert same_target("/w/node_modules/@s/x", "../../packages/x", "/w/packages/x")
+    assert same_target("/w/node_modules/x", "/w/packages/x", "/w/packages/x")
+    assert !same_target("/w/apps/b/node_modules/a", "../../c", "/w/apps/a")
 }
 
 /// Every dependenciesMeta.<name>.optional name of the project and its members.
