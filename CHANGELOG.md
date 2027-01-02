@@ -23,6 +23,11 @@ a minor or patch release may contain breaking changes, which are listed under **
 - A reinstall no longer rewrites an up-to-date workspace lockfile. A peer variant reached only
   through an optional peer is marked optional when first written (it was marked at the next
   install instead); a lockfile written by 0.4.x gains that mark once.
+- A workspace with links between its members reinstalled everything on every `bnpm install`,
+  even with nothing changed (since 0.4.0): on Babylon.js a no-op took 2-7 s instead of about
+  20 ms. The check that the member links are still in place compared the link text with an
+  absolute path, but member links are relative since 0.4.0. It now resolves them first, and a
+  removed or changed link is still noticed and restored.
 - Two bnpm processes installing at the same time into one store (two terminals, parallel CI
   jobs on one machine) failed about 6 times in 10 when both unpacked the same new package:
   they shared a temporary folder and removed each other's files ("write into …/tmp/… failed").

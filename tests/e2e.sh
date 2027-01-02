@@ -261,6 +261,12 @@ step "members' links are relative, so the workspace can move"
 case "$(readlink apps/web/node_modules/ms)" in /*) fail "absolute link in a member" ;; esac
 mv "$w" "$work/ws-moved"; req "$work/ws-moved/apps/web" ms; mv "$work/ws-moved" "$w"; cd "$w"; ok
 
+step "a workspace reinstall with nothing changed is a no-op; a removed member link is restored"
+"$bin" install > "$work/ws-noop.out" 2>&1; has "$work/ws-noop.out" "Already up to date"
+rm apps/web/node_modules/api; "$bin" install > "$work/ws-repair.out" 2>&1
+if grep -q "Already up to date" "$work/ws-repair.out"; then fail "a missing member link was not noticed"; fi
+[ "$(cd apps/web && ./node_modules/.bin/api-cli)" = "api ok" ] && [ -L apps/web/node_modules/api ] || fail "the member link was not restored"; ok
+
 step "--filter add edits only the member"
 "$bin" --filter web add picocolors@1 >/dev/null
 has apps/web/package.json picocolors; lacks package.json picocolors; lacks apps/api/package.json picocolors; ok
