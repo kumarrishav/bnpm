@@ -117,6 +117,24 @@ its release archive), on a clean Ubuntu 24.04 container on arm64. `--version` is
 - **Warm installs with a lockfile**, in the default layout, are slower than Bun: about 115 ms against 100 ms, and 6.4 to 7.0 s against 5.7 to 5.9 s on Babylon.js ([#9](https://github.com/kumarrishav/bnpm/issues/9)). bnpm hard-links every file into the project. `--global-store` avoids that.
 - **Memory:** in the [0.3.1 tests](benchmarks-starter-apps.md), most cold installs peaked at 2 to 3 times Bun's memory, because bnpm unpacks whole packages in memory. `BNPM_LOW_MEMORY=1` lowers that by about 20% and is about 5% slower.
 
+## What made it faster since 0.3.3
+
+Measured on vlt's suite against [run 2](https://github.com/kumarrishav/bnpm/tree/main/bench/vlt/run2) (bnpm 0.3.3): on the six projects other than Babylon.js, bnpm's average went from 202 to 174 ms (14% faster) and `--global-store` from 159 to 143 ms, while Bun measured 221 then 236 ms. Adding a package went from 177 to 67 ms. The changes, with the gain measured when each was made (details in the [changelog](https://github.com/kumarrishav/bnpm/blob/main/CHANGELOG.md)):
+
+- **Stalled downloads are retried** on a second connection after 1.5 s (0.4.0): an install with one stalled download went from 5.4 to 2.0 s ([#8](https://github.com/kumarrishav/bnpm/issues/8)).
+- **Exact versions resolve sooner** (0.4.0): bnpm asks the registry's CDN and its origin at once and uses the first answer. `bnpm add pkg@1.2.3`: 181 → 89 ms.
+- **The registry connection opens early** for `add` and `update`, while the lockfile is still being read (0.4.0).
+- **Linux: TLS looks up one certificate by hash** instead of loading the whole bundle (0.4.0): about 15 ms per `add` and 90 ms per first install.
+- **Cached metadata is used at once** and checked in the background; if anything changed, bnpm resolves again, so the result is the same (0.4.0, [#81](https://github.com/kumarrishav/bnpm/issues/81)).
+- **Linux: files are linked on 16 I/O threads**, and whether the disk can clone files is decided once (0.4.0). From the store with a cold disk cache: Next.js 820-980 → 620 ms, Astro 650 → 290 ms.
+- **macOS: the network library loads only when a command needs it** (0.4.0): `bnpm run` 13.0 → 9.1 ms.
+- **`bnpm outdated`** reuses cached metadata and asks for the small latest-version document (0.4.0): 465 → 194 ms.
+- **Workspace scripts run in parallel**, up to 4 members at once (0.4.0): five 1-second builds take 2 s instead of 5 s.
+- **Less repeated work** (0.4.2-0.4.4): a package needed by two peer variants is downloaded once; a lockfile that matches is installed as written; a no-op workspace reinstall no longer relinks every member (Babylon.js: 2-7 s → 20 ms); workspace members are found once per install instead of once per link (Babylon.js frozen install: 9.5 → 0.37 s).
+- **Built with Blood 0.0.30** (0.4.3): a 4% smaller binary at the same speed.
+
+On Babylon.js the default layout is 1.5 to 2.5 s slower than 0.3.3 in full installs, because bnpm now gives its React 18 and React 19 members their own copies of the packages that depend on React (85 more packages, about 62,000 more files). With `--global-store` its warm installs are faster than 0.3.3's.
+
 ## Why bnpm is fast
 
 - **It is a native program.** npm has to start Node.js before it does any work.
