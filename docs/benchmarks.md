@@ -141,4 +141,4 @@ its release archive), on a clean Ubuntu 24.04 container on arm64. `--version` is
 ## Older results
 
 - [Ten starter apps, bnpm 0.3.1](benchmarks-starter-apps.md)
-- [The first run on vlt's suite, bnpm 0.3.1](https://github.com/kumarrishav/bnpm/tree/main/bench/vlt), which found the workspace bugs fixed in 0.3.2
+- [The first run on vlt's suite, bnpm 0.3.1](https://github.com/kumarrishav/bnpm/tree/v0.4.3/bench/vlt), which found the workspace bugs fixed in 0.3.2
