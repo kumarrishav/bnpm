@@ -4,9 +4,9 @@ Lock {
       name: "tar"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.0.27"
-      commit: "635fdfc3b31d20361847ba01d5da6d3fd8193937"
-      hash: "blake3:185f5ca0d65958ea15a82a1d455f2139731c87d75ad0ab2afc330c512b15ba69"
+      ref: "refs/tags/v0.0.30"
+      commit: "c28f09053cb2fdabfd3bd6ee6aa8222ad3614309"
+      hash: "blake3:04adb2da6df5427b5237a88be34fd554331577b66db24ef7139b0fda0be98854"
       path: "pkg/tar"
     }
   ]
