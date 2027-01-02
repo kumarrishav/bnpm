@@ -5,6 +5,17 @@ a minor or patch release may contain breaking changes, which are listed under **
 
 ## Unreleased
 
+### Fixed
+
+- A large install could fail with "write into …/tmp/… failed (errno 2)" (vlt's Babylon.js
+  benchmark, about one run in three, new in 0.4.0). Two peer variants of one package share a
+  tarball, and both were downloaded and unpacked into the same temporary folder at once. Each
+  tarball is now downloaded and unpacked once.
+- A package that something below it peers on (webpack and its plugins, `@babel/core`) got a
+  needless extra copy keyed by itself, such as `webpack@5.114.5(webpack@5.114.5)`. A package
+  now satisfies its own name, as in pnpm. Lockfiles with such keys still install; they lose the
+  extra copy at the next resolution.
+
 ## 0.4.1 — 2027-01-01
 
 ### Fixed

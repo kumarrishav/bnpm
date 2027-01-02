@@ -232,6 +232,8 @@ priv struct Engine {
     req_libc: Map<u64, LibcCheck> = []
     libc_ok: Map<str, bool> = []
     tar_wanted: Set<str> = []
+    /// store keys already downloading: peer variants of one package share a tarball
+    tar_store_wanted: Set<str> = []
     attempts: Map<str, u64> = []
     next_id: u64 = 1
     work: Vec<Want> = []

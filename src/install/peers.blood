@@ -24,7 +24,9 @@ priv fn needed_peers(g: Graph, bases: Map<str, u64>, base: str, mut memo: Map<st
     for d in n.deps {
         if is_peer_edge(n, d.name) { continue }
         for x in needed_peers(g, bases, base_key(d.spec), mut memo, mut busy) {
-            if !out.contains(x) { out.push(x.clone()) }
+            // a package provides its own name to what it depends on (webpack's plugins peer on
+            // webpack): it is not a peer of the package itself, as in pnpm
+            if x != n.name && !out.contains(x) { out.push(x.clone()) }
         }
     }
     out.sort()
@@ -198,4 +200,15 @@ test "importers with different peers get variants; one set of peers keeps the pl
 test "base_key strips the peer suffix" {
     assert base_key("a@1.0.0(react@17.0.2)(b@1.0.0)") == "a@1.0.0"
     assert base_key("@s/a@1.0.0") == "@s/a@1.0.0"
+}
+
+test "a package is not its own peer when something below it peers on it" {
+    let g = Graph {}
+    let _ = g.add(Node { key: "webpack@5.0.0", name: "webpack", version: "5.0.0", tarball: "", integrity: "", deps: [bnpm.meta.Dep { name: "plugin", spec: "plugin@1.0.0" }] })
+    let _ = g.add(Node { key: "plugin@1.0.0", name: "plugin", version: "1.0.0", tarball: "", integrity: "", peers: [bnpm.meta.Dep { name: "webpack", spec: "*" }], deps: [bnpm.meta.Dep { name: "webpack", spec: "webpack@5.0.0" }] })
+    g.root_deps = [bnpm.meta.Dep { name: "webpack", spec: "webpack@5.0.0" }]
+    g.importers.push(Importer { path: "a", deps: [bnpm.meta.Dep { name: "webpack", spec: "webpack@5.0.0" }] })
+    let v = peer_variants(g)
+    for n in v.nodes { assert !n.key.starts_with("webpack@5.0.0(") }
+    assert v.root_deps[0].spec == "webpack@5.0.0"
 }

@@ -70,6 +70,9 @@ priv fn want_tarball(mut e: Engine, i: u64) needs { std.sys.Fs, bnpm.sys.Native 
         e.stats.reused += 1
         return
     }
+    // peer variants (and aliases) of one tarball share a store entry: download and unpack it
+    // once; two unpacks at the same time would race on the same temp folder
+    if !e.tar_store_wanted.insert(sk.clone()) { return }
     let bins: Vec<str> = []
     for b in e.g.nodes[i].bins { bins.push(b.spec.clone()) }
     let job = Job { node: i, key: key.clone(), store_key: sk, integrity: e.g.nodes[i].integrity.clone(), optional: e.g.nodes[i].optional, attempt: 0, url: e.g.nodes[i].tarball.clone(), bins }
