@@ -16,12 +16,6 @@ a minor or patch release may contain breaking changes, which are listed under **
   now satisfies its own name, as in pnpm. Lockfiles with such keys still install; they lose the
   extra copy at the next resolution.
 
-### Performance
-
-- Warm installs of projects without workspace members are 1-4 ms faster again: the peer-variant
-  pass added in 0.4.0 ran on every install, although with one importer it cannot change anything
-  (the same lockfile and `node_modules`, checked on vlt's six single-project fixtures).
-
 ## 0.4.1 — 2027-01-01
 
 ### Fixed
