@@ -9,7 +9,7 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq >/dev/null
 apt-get install -y -qq curl ca-certificates xz-utils unzip file hyperfine jq libcurl4 libatomic1 >/dev/null
 
-BNPM=${BNPM:-0.3.3}; NODE_MAJOR=${NODE_MAJOR:-26}
+BNPM=${BNPM:-0.4.4}; NODE_MAJOR=${NODE_MAJOR:-26}
 BUN=${BUN:-1.5.0}; DENO=${DENO:-2.9.10}; AUBE=${AUBE:-2.14.0}; PNPM=${PNPM:-12.31.0}
 VLT=${VLT:-1.10.1}; NPM=${NPM:-12.2.3}; YARN1=${YARN1:-1.22.22}; YARN4=${YARN4:-4.19.0}
 case "$(uname -m)" in x86_64) arch=x64 ;; aarch64) arch=arm64 ;; esac

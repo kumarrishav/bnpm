@@ -1,8 +1,8 @@
 <script setup lang="ts">
-// bnpm 0.3.3 on vlt's suite: means over seven projects, from bench/vlt/run2 (see docs/benchmarks.md).
+// bnpm 0.4.4 on vlt's suite: means over seven projects, from bench/vlt/run5 (see docs/benchmarks.md).
 const charts = [
-  { title: 'Average install', note: 'Mean of 7 projects and 13 scenarios', rows: [['bnpm --global-store', 0.315], ['bnpm', 0.494], ['Bun', 0.649], ['pnpm', 1.100], ['npm', 4.971]] },
-  { title: 'First install', note: 'Nothing cached. Mean of 7 projects', rows: [['bnpm --global-store', 2.186], ['bnpm', 2.227], ['Bun', 2.345], ['pnpm', 4.625], ['npm', 25.035]] }
+  { title: 'Average install', note: 'Mean of 7 projects and 13 scenarios', rows: [['bnpm --global-store', 0.345], ['bnpm', 0.596], ['Bun', 0.679], ['pnpm', 1.132], ['npm', 5.448]] },
+  { title: 'First install', note: 'Nothing cached. Mean of 7 projects', rows: [['Bun', 2.477], ['bnpm --global-store', 2.503], ['bnpm', 2.660], ['pnpm', 4.634], ['npm', 28.905]] }
 ] as { title: string; note: string; rows: [string, number][] }[]
 const width = (v: number, rows: [string, number][]) => `${Math.max(0.6, (v / Math.max(...rows.map(r => r[1]))) * 100)}%`
 </script>

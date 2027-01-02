@@ -44,4 +44,4 @@ This works on macOS (Apple Silicon) and Linux (x86-64 and arm64). See [Getting s
 
 <BenchBars />
 
-This is bnpm 0.3.3 on [vlt's benchmark suite](https://github.com/vltpkg/benchmarks), run by bnpm's author. `--global-store` is opt-in. One very large project weighs heavily in both charts: on first installs, Bun is faster on four of the seven projects. The [benchmarks page](/benchmarks) has every project and scenario.
+This is bnpm 0.4.4 on [vlt's benchmark suite](https://github.com/vltpkg/benchmarks), run by bnpm's author. `--global-store` is opt-in. One very large project weighs heavily in both charts: on first installs, Bun is faster on three of the seven projects. The [benchmarks page](/benchmarks) has every project and scenario.
