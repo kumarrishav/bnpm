@@ -13,6 +13,9 @@ priv const HELP: str = """
       bnpm outdated               show direct dependencies with newer versions
       bnpm why <pkg>              show why a package is installed
       bnpm list | ls [--depth N]  list installed dependencies
+      bnpm prune [--prod]         remove what bnpm-lock.json does not list (--prod: devDependencies too)
+      bnpm rebuild [pkg]...       run the approved install scripts of installed packages again
+      bnpm dedupe [--check]       use one version wherever the lockfile already has one that fits
 
       bnpm audit [--json]         check installed versions against the advisory database
       bnpm patch <pkg>            edit a dependency; bnpm patch-commit <dir> saves the patch

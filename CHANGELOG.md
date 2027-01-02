@@ -5,6 +5,31 @@ a minor or patch release may contain breaking changes, which are listed under **
 
 ## Unreleased
 
+### Added
+
+- `bnpm prune` removes everything in `node_modules` that `bnpm-lock.json` does not list, and
+  with `--prod` (`--omit dev`) the devDependencies too, as `npm prune` does. It installs
+  nothing new and never changes the lockfile; with a lockfile that is out of date with
+  package.json it fails and says to run `bnpm install` (#53).
+- `bnpm rebuild [pkg]...` (`rb`) runs the approved install scripts of the installed packages
+  (or only those named) again, for example after switching Node.js versions. Packages
+  without approval stay unbuilt, and the project's own install scripts do not run, as with
+  `npm rebuild` (#53).
+- `bnpm dedupe` resolves again, giving every range the highest version the lockfile already
+  has, so copies no range needs any more are removed; it never picks a version newer than the
+  lockfile's. `--check` reports what would change and exits 1 without writing anything, for
+  CI (#53).
+
+### Fixed
+
+- `bnpm ci --prod` (and `--frozen-lockfile --prod`) refused a lockfile that lists
+  devDependencies, which is every lockfile a normal install writes. `--prod` now installs
+  from the full lockfile and leaves out only what devDependencies alone need.
+- `bnpm install --prod` rewrote `bnpm-lock.json` without the devDependencies, so the next
+  full install resolved them again. The lockfile now always describes devDependencies too,
+  as npm's does; `--prod` only changes what is put in `node_modules`. A lockfile an earlier
+  `install --prod` wrote still works with `ci --prod`, and a plain install completes it.
+
 ## 0.4.4 — 2027-01-02
 
 ### Fixed

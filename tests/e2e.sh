@@ -109,6 +109,38 @@ printf 'packages:\n  - "."\n' > pnpm-workspace.yaml; "$bin" install >/dev/null 2
 printf 'packages:\n  - "."\nallowBuilds:\n  es5-ext: true\n' > pnpm-workspace.yaml; "$bin" install >/dev/null 2>&1
 [ "$(built)" != 0 ] || fail "a hand-edited allowBuilds was not noticed"; ok
 
+step "rebuild runs approved install scripts again, and only for installed packages"
+"$bin" rebuild > "$work/rebuild.out" 2>&1; has "$work/rebuild.out" '1 scripts'
+"$bin" rebuild es5-ext > "$work/rebuild.out" 2>&1; has "$work/rebuild.out" '1 scripts'
+if "$bin" rebuild not-installed > "$work/rebuild.out" 2>&1; then fail "rebuild of a package that is not installed should fail"; fi
+has "$work/rebuild.out" 'not-installed is not installed'
+if "$bin" rebuild --ignore-scripts >/dev/null 2>&1; then fail "rebuild --ignore-scripts should fail"; fi; ok
+
+step "prune removes what the lockfile does not list; --prod keeps the full lockfile"
+mkdir -p "$work/prune"; cd "$work/prune"
+echo '{"name":"prune","version":"1.0.0","dependencies":{"ms":"2.1.3"},"devDependencies":{"left-pad":"1.3.0"}}' > package.json
+"$bin" install >/dev/null 2>&1; cp bnpm-lock.json "$work/prune.lock"; mkdir node_modules/stray
+"$bin" prune >/dev/null; [ ! -e node_modules/stray ] || fail "prune left a folder the lockfile does not list"; req . left-pad
+"$bin" prune --prod >/dev/null; [ ! -e node_modules/left-pad ] || fail "prune --prod kept a devDependency"
+ls node_modules/.bnpm | grep -q left-pad && fail "prune --prod kept the devDependency's package folder"; req . ms
+cmp -s bnpm-lock.json "$work/prune.lock" || fail "prune --prod changed bnpm-lock.json"
+rm -rf node_modules; "$bin" ci --prod >/dev/null; [ ! -e node_modules/left-pad ] || fail "ci --prod installed a devDependency"; req . ms
+rm -rf node_modules; "$bin" install --prod >/dev/null 2>&1; cmp -s bnpm-lock.json "$work/prune.lock" || fail "install --prod rewrote bnpm-lock.json"
+"$bin" install >/dev/null 2>&1; req . left-pad
+echo '{"name":"prune","version":"1.0.0","dependencies":{"ms":"2.1.3","is-odd":"3.0.1"},"devDependencies":{"left-pad":"1.3.0"}}' > package.json
+if "$bin" prune >/dev/null 2>&1; then fail "prune with a lockfile out of date should fail"; fi; ok
+
+step "dedupe gives each range the highest locked version; --check reports without writing"
+mkdir -p "$work/dedupe"; cd "$work/dedupe"
+echo '{"name":"dd","version":"1.0.0","dependencies":{"ms":"2.1.2","debug":"4.1.1"}}' > package.json; "$bin" install >/dev/null 2>&1
+echo '{"name":"dd","version":"1.0.0","dependencies":{"ms":"^2.1.1","debug":"4.1.1"}}' > package.json; "$bin" install >/dev/null 2>&1
+[ "$(grep -c '"ms@2.1' bnpm-lock.json)" -ge 2 ] || fail "the setup should lock two copies of ms"
+cp bnpm-lock.json "$work/dedupe.lock"
+if "$bin" dedupe --check >/dev/null 2>&1; then fail "dedupe --check should fail when it would change the lockfile"; fi
+cmp -s bnpm-lock.json "$work/dedupe.lock" || fail "dedupe --check wrote the lockfile"
+"$bin" dedupe >/dev/null 2>&1; lacks bnpm-lock.json '"ms@2.1.2"'; [ "$(node -p "require('ms/package.json').version")" = 2.1.3 ] || fail "dedupe did not relink ms"
+"$bin" dedupe --check >/dev/null 2>&1 || fail "dedupe --check should pass after dedupe"; ok
+
 step "another package manager's lockfile: versions kept, misses warned, ci points to import"
 mkdir -p "$work/imp"; cd "$work/imp"; echo '{"name":"imp","version":"1.0.0","dependencies":{"ms":"^2.0.0"}}' > package.json
 echo '{"name":"imp","lockfileVersion":3,"packages":{"":{"name":"imp"},"node_modules/ms":{"version":"2.1.2","resolved":"https://registry.npmjs.org/ms/-/ms-2.1.2.tgz"}}}' > package-lock.json

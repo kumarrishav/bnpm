@@ -41,6 +41,15 @@ priv struct Opts {
     global_pkg: bool = false
     /// approve-builds --all: every build the last install skipped
     all: bool = false
+    /// rebuild [pkg...]: run the trusted install scripts of these (or all) installed packages again
+    rebuild: bool = false
+    rebuild_names: Vec<str> = []
+    /// prune, rebuild: install from the lockfile and relink, past the up-to-date shortcut, so
+    /// whatever the lockfile does not list is removed from node_modules
+    relink: bool = false
+    /// dedupe: resolve again preferring the versions already locked (--check: report only)
+    dedupe: bool = false
+    check: bool = false
 
     /// bnpm import: resolve from another package manager's lockfile even if bnpm-lock.json exists
     import_lock: bool = false
@@ -202,6 +211,7 @@ priv fn parse_args(args0: Vec<str>) -> Opts fails { CliError } {
         else if a == "--include-workspace-root" { o.include_root = true }
         else if a == "--if-present" { o.if_present = true }
         else if a == "--all" { o.all = true }
+        else if a == "--check" { o.check = true }
         else if a == "--no-save" { o.no_save = true }
         else if a == "--lockfile-only" || a == "--package-lock-only" { o.lockfile_only = true }
         else if a == "--ignore-workspace" { o.ignore_workspace = true }
@@ -220,7 +230,7 @@ priv fn parse_args(args0: Vec<str>) -> Opts fails { CliError } {
         }
         else if a.starts_with("-") { fail CliError { what: "unknown flag $a" } }
         else if first {
-            o.cmd = if a == "i" { "install" } else if a == "rm" || a == "uninstall" || a == "un" { "remove" } else if a == "up" || a == "upgrade" { "update" } else if a == "ls" { "list" } else if a == "x" || a == "bnpx" { "dlx" } else { a.clone() }
+            o.cmd = if a == "i" { "install" } else if a == "rm" || a == "uninstall" || a == "un" { "remove" } else if a == "up" || a == "upgrade" { "update" } else if a == "ls" { "list" } else if a == "x" || a == "bnpx" { "dlx" } else if a == "rb" { "rebuild" } else if a == "ddp" { "dedupe" } else { a.clone() }
             first = false
         } else {
             o.adds.push(a)
@@ -234,6 +244,7 @@ priv fn parse_args(args0: Vec<str>) -> Opts fails { CliError } {
     // flags only some commands implement: elsewhere they would be silently ignored
     if o.dry_run && o.cmd != "pack" && o.cmd != "publish" { fail CliError { what: "--dry-run is not supported by bnpm ${o.cmd}" } }
     if o.all && o.cmd != "approve-builds" { fail CliError { what: "--all is not supported by bnpm ${o.cmd}" } }
+    if o.check && o.cmd != "dedupe" { fail CliError { what: "--check is not supported by bnpm ${o.cmd}" } }
     if o.json && o.cmd != "audit" { fail CliError { what: "--json is not supported by bnpm ${o.cmd}" } }
     // exec/dlx/run: a leading `--` only separates bnpm's flags from the command, as in npm
     if (o.cmd == "exec" || o.cmd == "dlx" || o.cmd == "x" || o.cmd == "bnpx") && !o.rest.is_empty() && o.rest[0] == "--" { let _ = o.rest.remove(0) ?? "" }

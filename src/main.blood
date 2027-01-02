@@ -2,6 +2,7 @@
 ///   install | i | ci, add, remove | rm, update | up [--latest]   dependency management
 ///   run [pnpm run / bun run], exec [pnpm exec], dlx | x | bnpx   [pnpm dlx / bunx]
 ///   outdated, why, list | ls [--depth N], init                   inspection and setup
+///   prune, rebuild [pkg], dedupe [--check]                      tree maintenance
 ///   store path | prune, cache clean, version, help              maintenance
 namespace bnpm
 
@@ -40,7 +41,8 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Proc
 
 /// Commands that install packages and so need the worker pool.
 priv fn needs_pool(cmd: str) -> bool {
-    cmd == "install" || cmd == "add" || cmd == "remove" || cmd == "update" || cmd == "dlx" || cmd == "import" || cmd == "approve-builds"
+    cmd == "install" || cmd == "add" || cmd == "remove" || cmd == "update" || cmd == "dlx" || cmd == "import" || cmd == "approve-builds" ||
+    cmd == "prune" || cmd == "rebuild" || cmd == "dedupe"
 }
 
 priv fn dispatch_install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, bnpm.sys.Native } fails { CliError } {
@@ -55,6 +57,24 @@ priv fn dispatch_install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std
     if c == "import" {
         if !o.adds.is_empty() { fail CliError { what: "usage: bnpm import (reads package-lock.json, pnpm-lock.yaml, bun.lock or yarn.lock)" } }
         return install(Opts { cmd: "install", import_lock: true, ..o.clone() })?
+    }
+    // prune (npm): remove what the lockfile does not list (with --prod, devDependencies too),
+    // installing nothing new and never changing the lockfile
+    if c == "prune" {
+        if !o.adds.is_empty() { fail CliError { what: "bnpm prune takes no package names: it removes everything the lockfile does not list (--prod: devDependencies too)" } }
+        return install(Opts { cmd: "install", frozen: true, relink: true, ..o.clone() })?
+    }
+    // rebuild (npm): run the trusted install scripts of the installed packages again, for
+    // example after switching Node.js versions; the lockfile and package.json stay as they are
+    if c == "rebuild" {
+        if o.ignore_scripts { fail CliError { what: "bnpm rebuild runs install scripts: it cannot be combined with --ignore-scripts" } }
+        return install(Opts { cmd: "install", frozen: true, relink: true, rebuild: true, rebuild_names: o.adds.clone(), adds: [], ..o.clone() })?
+    }
+    // dedupe (npm, pnpm): resolve again, giving each range the highest version the lockfile
+    // already has, so copies another range no longer needs go away; nothing newer is fetched
+    if c == "dedupe" {
+        if !o.adds.is_empty() { fail CliError { what: "bnpm dedupe takes no package names" } }
+        return install(Opts { cmd: "install", dedupe: true, ..o.clone() })?
     }
     if c == "approve-builds" {
         // newly approved packages build right away, as in pnpm

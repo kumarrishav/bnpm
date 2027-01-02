@@ -27,6 +27,9 @@ Each bnpm command next to its pnpm, Bun and npm equivalent.
 | Put global commands on PATH | `bnpm setup` | `pnpm setup` | — | — |
 | Create package.json | `bnpm init` | `pnpm init` | `bun init` | `npm init` |
 | node_modules / bin path | `bnpm root`, `bnpm bin` | `pnpm root`, `pnpm bin` | `bun pm bin` | `npm root` |
+| Remove packages the lockfile does not list | `bnpm prune [--prod]` | `pnpm prune` | — | `npm prune [--omit dev]` |
+| Run install scripts again | `bnpm rebuild [pkg]...` (`rb`) | `pnpm rebuild` | — | `npm rebuild` |
+| Drop duplicate versions | `bnpm dedupe [--check]` | `pnpm dedupe [--check]` | — | `npm dedupe` |
 | Store / cache maintenance | `bnpm store path\|prune`, `bnpm cache clean` | `pnpm store` | `bun pm cache` | `npm cache` |
 
 ## Install flags
