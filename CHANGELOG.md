@@ -19,6 +19,23 @@ a minor or patch release may contain breaking changes, which are listed under **
   has, so copies no range needs any more are removed; it never picks a version newer than the
   lockfile's. `--check` reports what would change and exits 1 without writing anything, for
   CI (#53).
+- `bnpm version <major|minor|patch|premajor|preminor|prepatch|prerelease|x.y.z>` writes the
+  new version to package.json and, in a git work tree, commits package.json (and
+  bnpm-lock.json) and tags `v<version>`, running `preversion`, `version` and `postversion`, as
+  `npm version` does. Uncommitted changes to tracked files are refused. `--preid`,
+  `-m/--message` (`%s` is the version), `--no-git-tag-version` (also `git-tag-version=false`
+  in .npmrc) and `--allow-same-version` work as in npm (#55).
+- `bnpm pkg get|set|delete` reads and edits package.json fields by path (`scripts.build`),
+  keeping the file's formatting; `pkg set --json` takes JSON values (#55).
+- `bnpm config get|set|delete|list` reads and edits .npmrc: the user's `~/.npmrc` by default,
+  as npm writes, or the project's with `--location project`. Tokens and passwords are shown
+  as `(protected)`, and a file holding one is kept readable by its owner only (#55).
+- `bnpm create <x>` and `bnpm init <x>` run the `create-<x>` package (`@scope/x` runs
+  `@scope/create-x`), as npm, pnpm and Bun do; `bnpm init -y` is accepted (#55).
+- `bnpm unlink <name>` removes a link `bnpm link <name>` made and installs again, so the
+  registry version returns; `bnpm unlink` in a linked package unregisters it (#55).
+- Aliases: `t` / `tst` (run the test script), `explain` (why), `rb` (rebuild), `ddp`
+  (dedupe); `bnpm help <command>` shows one command's help (#55).
 
 ### Fixed
 

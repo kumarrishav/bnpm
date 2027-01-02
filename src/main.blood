@@ -11,7 +11,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Proc
         try {
             let parsed = parse_args(std.os.args())?
             // -g: the global packages, never the project in this folder (#44)
-            if parsed.global_pkg { return provide { std.tasks.PoolTasks } { cmd_global(parsed)? } }
+            if parsed.global_pkg && parsed.cmd != "config" { return provide { std.tasks.PoolTasks } { cmd_global(parsed)? } }
             if parsed.cmd == "setup" { return cmd_setup(parsed)? }
             let o = workspace_route(find_project(parsed))?
             // the project's package manager and runtime pins hold for every install, also one
@@ -21,7 +21,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Proc
                 check_package_manager(root)?
             }
             if o.cmd == "install" && up_to_date(o) { return 0 }
-            if needs_pool(o.cmd) {
+            if needs_pool(o.cmd) || with_initializer(o) {
                 // worker threads start only when there is install work
                 provide { std.tasks.PoolTasks } { dispatch_install(o)? }
             } else if o.recursive {
@@ -39,10 +39,13 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Proc
     }
 }
 
+/// `bnpm init <initializer>`: runs create-<initializer> (see cmd_create).
+priv fn with_initializer(o: Opts) -> bool { o.cmd == "init" && !o.rest.is_empty() && !o.rest[0].starts_with("-") }
+
 /// Commands that install packages and so need the worker pool.
 priv fn needs_pool(cmd: str) -> bool {
     cmd == "install" || cmd == "add" || cmd == "remove" || cmd == "update" || cmd == "dlx" || cmd == "import" || cmd == "approve-builds" ||
-    cmd == "prune" || cmd == "rebuild" || cmd == "dedupe"
+    cmd == "prune" || cmd == "rebuild" || cmd == "dedupe" || cmd == "create" || cmd == "unlink"
 }
 
 priv fn dispatch_install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, bnpm.sys.Native } fails { CliError } {
@@ -76,6 +79,8 @@ priv fn dispatch_install(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std
         if !o.adds.is_empty() { fail CliError { what: "bnpm dedupe takes no package names" } }
         return install(Opts { cmd: "install", dedupe: true, ..o.clone() })?
     }
+    if c == "create" || c == "init" { return cmd_create(o)? }
+    if c == "unlink" { return cmd_unlink(o)? }
     if c == "approve-builds" {
         // newly approved packages build right away, as in pnpm
         if !approve_builds(o)? { return 0 }
@@ -103,19 +108,27 @@ priv fn dispatch(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, 
     if c == "link" { return cmd_link(o)? }
     if c == "patch-commit" { return cmd_patch_commit(o)? }
     if c == "outdated" { return cmd_outdated(o)? }
-    if c == "init" { return cmd_init(o)? }
+    if c == "init" {
+        // npm's `init -y` / `--yes`: bnpm init never asks anything
+        for a in o.rest { if a != "-y" && a != "--yes" { fail CliError { what: "bnpm init: unknown flag $a" } } }
+        return cmd_init(o)?
+    }
     if c == "store" { return cmd_store(o)? }
     if c == "cache" { return cmd_cache(o)? }
     if c == "version" {
-        // npm's `version <bump>` is not implemented yet (#55): never pretend it worked
-        if !o.adds.is_empty() { fail CliError { what: "bnpm version ${o.adds[0]}: bumping the package version is not supported yet (use npm version)" } }
+        if !o.adds.is_empty() { return cmd_version(o)? }
         std.sys.Stdio.write_out("bnpm $VERSION (blood)\n") ?? ()
         return 0
     }
     if c == "help" {
-        std.sys.Stdio.write_out(HELP) ?? ()
+        if o.adds.is_empty() { std.sys.Stdio.write_out(HELP) ?? (); return 0 }
+        let h = command_help(o.adds[0])
+        if h.is_empty() { fail CliError { what: "no help for \"${o.adds[0]}\" (bnpm help lists every command)" } }
+        std.sys.Stdio.write_out(h) ?? ()
         return 0
     }
+    if c == "pkg" { return cmd_pkg(o)? }
+    if c == "config" { return cmd_config(o)? }
     // like pnpm and bun: an unknown command that names a script runs it
     let root = project_root(o)?
     if read_text("$root/package.json") is .Some(_) {

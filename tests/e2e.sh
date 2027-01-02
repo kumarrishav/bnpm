@@ -365,4 +365,47 @@ tar -tzf apps/lib/lib-1.0.0.tgz | grep -q package/built.txt || fail "prepack out
 echo '{"name":"bad","version":"1.0.0","dependencies":{"nope":"workspace:*"}}' > apps/lib/package.json
 if (cd apps/lib && "$bin" pack >/dev/null 2>&1); then fail "an unknown workspace member should fail"; fi; ok
 
+# --- project commands (#55) -------------------------------------------------------------
+step "version bumps, runs its scripts, commits and tags; refuses a dirty tree"
+v="$work/version"; mkdir -p "$v"; cd "$v"
+printf '{\n  "name": "v",\n  "version": "1.2.3",\n  "scripts": {\n    "preversion": "echo pre > pre.txt",\n    "postversion": "echo post > post.txt"\n  }\n}\n' > package.json
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
+git init -q; printf 'pre.txt\npost.txt\n' > .gitignore; git add -A; git commit -qm init
+[ "$("$bin" version patch | tail -1)" = v1.2.4 ] || fail "version patch did not print v1.2.4"
+has package.json '"version": "1.2.4"'; [ -f pre.txt ] && [ -f post.txt ] || fail "pre/postversion did not run"
+[ "$(git tag)" = v1.2.4 ] || fail "no v1.2.4 tag"; [ "$(git log -1 --format=%s)" = 1.2.4 ] || fail "no 1.2.4 commit"
+echo x > dirty.txt; git add dirty.txt
+if "$bin" version minor >/dev/null 2>&1; then fail "version should refuse uncommitted changes"; fi; has package.json '"version": "1.2.4"'
+git reset -q dirty.txt; rm dirty.txt
+"$bin" version prerelease --preid beta --no-git-tag-version >/dev/null; has package.json '"version": "1.2.5-beta.0"'
+[ "$(git tag)" = v1.2.4 ] || fail "--no-git-tag-version made a tag"; ok
+
+step "pkg get, set and delete; config set, get and delete in a user .npmrc"
+"$bin" pkg set scripts.build=tsc publishConfig.access=public >/dev/null; "$bin" pkg set private=true --json >/dev/null
+[ "$("$bin" pkg get scripts.build)" = '"tsc"' ] || fail "pkg get scripts.build"
+has package.json '"access": "public"'; has package.json '"private": true'
+"$bin" pkg delete scripts.preversion; lacks package.json preversion
+h="$work/home"; mkdir -p "$h"
+HOME="$h" "$bin" config set save-exact true; HOME="$h" "$bin" config set //registry.example/:_authToken=secret
+[ "$(HOME="$h" "$bin" config get save-exact)" = true ] || fail "config get save-exact"
+[ "$(HOME="$h" "$bin" config get //registry.example/:_authToken)" = "(protected)" ] || fail "config get printed a token"
+HOME="$h" "$bin" config list | grep -q secret && fail "config list printed a token"
+[ "$(ls -l "$h/.npmrc" | cut -c1-10)" = "-rw-------" ] || fail ".npmrc with a token is readable by others"
+HOME="$h" "$bin" config delete save-exact; lacks "$h/.npmrc" save-exact
+HOME="$h" "$bin" config set fund false --location project; has .npmrc 'fund=false'; ok
+
+step "t runs the test script, help <command>, create runs create-<name>"
+"$bin" pkg set 'scripts.test=echo tested' >/dev/null; [ "$("$bin" t | tail -1)" = tested ] || fail "bnpm t"
+"$bin" help prune | grep -q 'bnpm prune' || fail "help prune"
+if "$bin" help no-such-command >/dev/null 2>&1; then fail "help for an unknown command should fail"; fi
+(cd "$work" && "$bin" create vite@5.5.5 created --template vanilla >/dev/null 2>&1); [ -f "$work/created/package.json" ] || fail "create vite made no project"; ok
+
+step "unlink removes a bnpm link and restores the registry version"
+mkdir -p "$work/ul/lib" "$work/ul/app"; cd "$work/ul/lib"; echo '{"name":"ms","version":"9.9.9"}' > package.json; "$bin" link >/dev/null
+cd "$work/ul/app"; echo '{"name":"app","version":"1.0.0","dependencies":{"ms":"2.1.3"}}' > package.json; "$bin" install >/dev/null
+"$bin" link ms >/dev/null; [ "$(node -p "require('ms/package.json').version")" = 9.9.9 ] || fail "link ms"
+"$bin" unlink ms >/dev/null; [ "$(node -p "require('ms/package.json').version")" = 2.1.3 ] || fail "unlink ms did not restore 2.1.3"
+if "$bin" unlink ms >/dev/null 2>&1; then fail "unlink of a package that is not linked should fail"; fi
+(cd "$work/ul/lib" && "$bin" unlink >/dev/null) || fail "unlink in the linked package"; ok
+
 echo "e2e: $pass checks passed"

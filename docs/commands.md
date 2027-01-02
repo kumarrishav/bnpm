@@ -26,6 +26,11 @@ Each bnpm command next to its pnpm, Bun and npm equivalent.
 | Install a command globally | `bnpm add -g <pkg>` (also `install -g`), `remove -g`, `update -g`, `list -g` | `pnpm add -g` | `bun add -g` | `npm install -g` |
 | Put global commands on PATH | `bnpm setup` | `pnpm setup` | — | — |
 | Create package.json | `bnpm init` | `pnpm init` | `bun init` | `npm init` |
+| Start a project from a template | `bnpm create <x>` / `bnpm init <x>` | `pnpm create` | `bun create` | `npm init <x>` |
+| Bump the version, commit and tag | `bnpm version <major\|minor\|patch\|...>` | `pnpm version` | `bun pm version` | `npm version` |
+| Read or edit package.json fields | `bnpm pkg get\|set\|delete` | `pnpm pkg` | `bun pm pkg` | `npm pkg` |
+| Read or edit .npmrc | `bnpm config get\|set\|delete\|list` | `pnpm config` | — | `npm config` |
+| Remove a link made by `link` | `bnpm unlink [<name>]` | `pnpm unlink` | `bun unlink` | `npm unlink` |
 | node_modules / bin path | `bnpm root`, `bnpm bin` | `pnpm root`, `pnpm bin` | `bun pm bin` | `npm root` |
 | Remove packages the lockfile does not list | `bnpm prune [--prod]` | `pnpm prune` | — | `npm prune [--omit dev]` |
 | Run install scripts again | `bnpm rebuild [pkg]...` (`rb`) | `pnpm rebuild` | — | `npm rebuild` |

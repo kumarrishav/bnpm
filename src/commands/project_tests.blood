@@ -1,0 +1,73 @@
+namespace bnpm
+
+priv fn tb(cur: str, bump: str, preid: str) -> str {
+    try { bumped_version(cur, bump, preid)? } catch { CliError { what } => "error: $what" }
+}
+
+priv fn tset(text: str, f: str, raw: str) -> str {
+    try { jset_path(text, jroot(text) ?? 0, "\n", field_path(f)?, raw)? } catch { CliError { what } => "error: $what" }
+}
+
+test "version bumps follow npm's rules" {
+    assert tb("1.2.3", "patch", "") == "1.2.4"
+    assert tb("1.2.3", "minor", "") == "1.3.0"
+    assert tb("1.2.3", "major", "") == "2.0.0"
+    // a prerelease is released by the bump that reaches it
+    assert tb("1.2.4-rc.1", "patch", "") == "1.2.4"
+    assert tb("1.3.0-rc.1", "minor", "") == "1.3.0"
+    assert tb("2.0.0-rc.1", "major", "") == "2.0.0"
+    assert tb("1.2.3-rc.1", "minor", "") == "1.3.0"
+    assert tb("1.2.3", "premajor", "") == "2.0.0-0"
+    assert tb("1.2.3", "preminor", "beta") == "1.3.0-beta.0"
+    assert tb("1.2.3", "prepatch", "alpha") == "1.2.4-alpha.0"
+    assert tb("1.2.3", "prerelease", "") == "1.2.4-0"
+    assert tb("1.2.4-0", "prerelease", "") == "1.2.4-1"
+    assert tb("1.2.4-alpha.1", "prerelease", "alpha") == "1.2.4-alpha.2"
+    assert tb("1.2.4-alpha.1", "prerelease", "beta") == "1.2.4-beta.0"
+    assert tb("1.2.4-alpha", "prerelease", "") == "1.2.4-alpha.0"
+    assert tb("1.2.3", "4.5.6", "") == "4.5.6"
+    assert tb("1.2.3", "v4.5.6-beta.1", "") == "4.5.6-beta.1"
+    assert tb("1.2.3", "huge", "").starts_with("error:")
+    assert tb("not-a-version", "patch", "").starts_with("error:")
+}
+
+test "pkg set, get and delete keep the file's formatting" {
+    let t = "{\n  \"name\": \"a\",\n  \"scripts\": {\n    \"test\": \"x\"\n  }\n}\n"
+    let r = jroot(t) ?? 0
+    assert tset(t, "scripts.build", jquote("tsc")) == "{\n  \"name\": \"a\",\n  \"scripts\": {\n    \"test\": \"x\",\n    \"build\": \"tsc\"\n  }\n}\n"
+    assert tset(t, "name", jquote("b")) == "{\n  \"name\": \"b\",\n  \"scripts\": {\n    \"test\": \"x\"\n  }\n}\n"
+    // a missing parent object is created, indented one level deeper
+    assert tset(t, "publishConfig.access", jquote("public")) == "{\n  \"name\": \"a\",\n  \"scripts\": {\n    \"test\": \"x\"\n  },\n  \"publishConfig\": {\n    \"access\": \"public\"\n  }\n}\n"
+    assert tset(t, "name.first", jquote("x")).starts_with("error:")
+    assert tset("{\"name\":\"a\"}", "private", "true") == "{\"name\":\"a\",\"private\":true}"
+    assert jget(t, r, ["scripts", "test"]) == Option.Some("\"x\"")
+    assert jget(t, r, ["scripts", "nope"]).is_none()
+    assert jdelete_path(t, r, ["scripts", "test"]) == "{\n  \"name\": \"a\",\n  \"scripts\": {}\n}\n"
+    assert jdelete_path(t, r, ["name"]) == "{\n  \"scripts\": {\n    \"test\": \"x\"\n  }\n}\n"
+    assert jdelete_path(t, r, ["nope"]) == t
+}
+
+test "config edits replace, append and remove one key, keeping the rest of .npmrc" {
+    let t = "; comment\nregistry=https://a.example/\nsave-exact=true\n"
+    assert npmrc_edit(t, "save-exact", Option.Some("false")) == "; comment\nregistry=https://a.example/\nsave-exact=false\n"
+    assert npmrc_edit(t, "fund", Option.Some("false")) == "; comment\nregistry=https://a.example/\nsave-exact=true\nfund=false\n"
+    assert npmrc_edit(t, "registry", Option<str>.None) == "; comment\nsave-exact=true\n"
+    assert npmrc_edit("", "a", Option.Some("1")) == "a=1\n"
+    assert npmrc_pairs(t) == [("registry", "https://a.example/"), ("save-exact", "true")]
+    assert secret_key("//registry.npmjs.org/:_authToken") && secret_key("_auth") && !secret_key("registry")
+}
+
+test "create and init map an initializer to its package as npm does" {
+    assert initializer_package("vite") == "create-vite"
+    assert initializer_package("vite@5") == "create-vite@5"
+    assert initializer_package("@scope") == "@scope/create"
+    assert initializer_package("@scope/app") == "@scope/create-app"
+    assert initializer_package("@scope/app@2.0.0") == "@scope/create-app@2.0.0"
+}
+
+test "help <command> shows only that command's lines" {
+    assert command_help("prune").contains("bnpm prune")
+    assert !command_help("prune").contains("bnpm rebuild")
+    assert command_help("rm").contains("bnpm remove | rm")
+    assert command_help("nope").is_empty()
+}

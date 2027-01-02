@@ -60,6 +60,6 @@ To go back, delete `node_modules` and `bnpm-lock.json`, then install with your o
 ## What is missing
 
 - Windows support
-- Commands: `config`, `login` / `whoami`, `view` / `info`, `search`, and `version <bump>`
+- Commands: `login` / `whoami`, `view` / `info` and `search`
 - Provenance when publishing
 - npm's `npm_config_*` variables for `.npmrc` settings in scripts

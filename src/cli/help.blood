@@ -20,6 +20,7 @@ priv const HELP: str = """
       bnpm audit [--json]         check installed versions against the advisory database
       bnpm patch <pkg>            edit a dependency; bnpm patch-commit <dir> saves the patch
       bnpm link [<dir>|<name>]    link a local package (no argument: register this one)
+      bnpm unlink [<name>]        remove that link and reinstall (no argument: unregister this one)
       bnpm approve-builds <pkg>.. allow dependencies' install scripts (!pkg denies; --all for
                                   every build the last install skipped)
 
@@ -40,6 +41,12 @@ priv const HELP: str = """
 
     Project and store
       bnpm init                   create a package.json
+      bnpm create <x> [args]      run create-<x> to start a project (also: bnpm init <x>)
+      bnpm version <bump>         set a new version (major, minor, patch, pre..., x.y.z), commit
+                                  and tag it in git (--no-git-tag-version, --preid, -m)
+      bnpm pkg get|set|delete     read or edit package.json fields (set a.b=value, --json)
+      bnpm config get|set|delete|list  read or edit .npmrc (--location user|project)
+      bnpm help <command>         help for one command
       bnpm root | bin             print node_modules / node_modules/.bin
       bnpm store path | prune     show the store, or clean temporary leftovers
       bnpm cache clean            drop cached registry metadata
