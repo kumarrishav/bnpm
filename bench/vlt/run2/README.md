@@ -2,7 +2,7 @@
 
 The second run of vlt's suite ([vltpkg/benchmarks](https://github.com/vltpkg/benchmarks) at
 [23314b3](https://github.com/vltpkg/benchmarks/tree/23314b3c28e5b9509a59b5b3542dfb77279dd60f),
-still its latest commit), done the same way as [run 1](../README.md):
+still its latest commit), done the same way as [run 1](https://github.com/kumarrishav/bnpm/tree/v0.4.3/bench/vlt):
 - the same 7 fixtures;
 - the 13 scenarios of the site's average;
 - vlt's hyperfine settings, cleanup between runs and package counting;

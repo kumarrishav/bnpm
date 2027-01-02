@@ -96,36 +96,37 @@ layouts, minimum release age, trusted scripts) is in [docs/configuration.md](doc
 
 ## Benchmarks
 
-bnpm 0.3.3 on [vlt's benchmark suite](https://github.com/vltpkg/benchmarks): seven projects and
+bnpm 0.4.4 on [vlt's benchmark suite](https://github.com/vltpkg/benchmarks): seven projects and
 13 install scenarios, run by bnpm's author on AWS EC2 m7i-flex.large (2 vCPU, Ubuntu 24.04).
 Average time, lower is faster:
 
 | # | Tool | Average | Against npm |
 |---|---|---|---|
-| 1 | bnpm `--global-store` | 315 ms | 15.8× faster |
-| 2 | bnpm | 494 ms | 10.1× faster |
-| 3 | Bun | 649 ms | 7.7× faster |
-| 4 | Deno | 810 ms | 6.1× faster |
-| 5 | Aube | 910 ms | 5.5× faster |
-| 6 | pnpm | 1.10 s | 4.5× faster |
-| 7 | upm | 1.25 s | 4.0× faster |
-| 8 | vlt | 1.29 s | 3.9× faster |
-| 9 | Yarn 6 (rc) | 2.48 s | 2.0× faster |
-| 10 | npm | 4.97 s | baseline |
-| 11 | Yarn 4 | 5.76 s | 1.2× slower |
-| 12 | Yarn 1 | 11.1 s | 2.2× slower |
+| 1 | bnpm `--global-store` | 345 ms | 15.8× faster |
+| 2 | bnpm | 596 ms | 9.1× faster |
+| 3 | Bun | 679 ms | 8.0× faster |
+| 4 | Deno | 821 ms | 6.6× faster |
+| 5 | Aube | 932 ms | 5.8× faster |
+| 6 | pnpm | 1.13 s | 4.8× faster |
+| 7 | upm | 1.28 s | 4.3× faster |
+| 8 | vlt | 1.37 s | 4.0× faster |
+| 9 | Yarn 6 (rc) | 2.65 s | 2.1× faster |
+| 10 | npm | 5.45 s | baseline |
+| 11 | Yarn 4 | 6.04 s | 1.1× slower |
+| 12 | Yarn 1 | 11.6 s | 2.1× slower |
 
 - `--global-store` is opt-in, because some bundlers don't work with it.
-- One very large project, Babylon.js, weighs heavily. Without it, the averages are 159 ms with
-  `--global-store`, 202 ms by default and 221 ms for Bun.
-- Bun is still faster at adding packages, and at first installs on four of the seven projects.
+- One very large project, Babylon.js, weighs heavily. Without it, the averages are 143 ms with
+  `--global-store`, 174 ms by default and 236 ms for Bun.
+- Bun is still faster at adding and removing packages, and at first installs on three of the
+  seven projects.
 
-The tool itself is small: bnpm is a 1.6 MB binary that starts in under a millisecond, against
+The tool itself is small: bnpm is a 1.9 MB binary that starts in about a millisecond, against
 143 MB for Bun, 58 MB for pnpm 12 and 12.5 MB for npm plus Node.js (228 MB). See
 [size of each tool](docs/benchmarks.md#size-of-each-tool).
 
 [docs/benchmarks.md](docs/benchmarks.md) has every project and scenario, and
-[bench/vlt/run2](bench/vlt/run2) has the raw results. The older 0.3.1 results on ten starter apps are in
+[bench/vlt/run5](bench/vlt/run5) has the raw results and a comparison with the previous run (bnpm 0.3.3). The older 0.3.1 results on ten starter apps are in
 [docs/benchmarks-starter-apps.md](docs/benchmarks-starter-apps.md), and their harness is in [`bench/`](bench).
 
 ## How it works

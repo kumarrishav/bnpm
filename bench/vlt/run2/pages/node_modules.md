@@ -312,8 +312,8 @@ Each tool is configured to behave as much like its peers as possible, but standa
 
 - Raw results: bench/vlt/run2/results/<fixture>/<scenario>/benchmarks.json and package-count.json
 - Suite: https://github.com/vltpkg/benchmarks at 23314b3c28e5b9509a59b5b3542dfb77279dd60f
-- Patch adding bnpm to the suite: bench/vlt/add-bnpm.pl
-- Machine setup and run scripts: bench/vlt/aws/
+- Patch adding bnpm to the suite: bench/vlt/run2/add-bnpm.pl
+- Machine setup and run scripts: bench/vlt/run2/aws/
 - Methodology: https://github.com/vltpkg/benchmarks/blob/main/docs/METHODOLOGY.md
 - Site format reproduced from: https://benchmarks.vlt.io/package-managers/average.md
 
