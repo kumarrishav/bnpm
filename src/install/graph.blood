@@ -234,6 +234,8 @@ priv struct Engine {
     tar_wanted: Set<str> = []
     /// store keys already downloading: peer variants of one package share a tarball
     tar_store_wanted: Set<str> = []
+    /// nodes copied from the lockfile unchanged (peer edges complete)
+    adopted_as_locked: u64 = 0
     attempts: Map<str, u64> = []
     next_id: u64 = 1
     work: Vec<Want> = []

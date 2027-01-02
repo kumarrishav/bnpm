@@ -29,6 +29,7 @@ priv fn adopt_locked(mut e: Engine, key: str) -> bool needs { std.sys.Fs, bnpm.s
     n.skip = n.optional && !fits_here(n.os, n.cpu, n.libc)
     let skipped = n.skip
     let deps = n.deps.clone()
+    if n.peers_done { e.adopted_as_locked += 1 }
     let i = e.g.add(move n)
     if skipped { return true }
     want_tarball(mut e, i)
@@ -38,6 +39,30 @@ priv fn adopt_locked(mut e: Engine, key: str) -> bool needs { std.sys.Fs, bnpm.s
         }
     }
     true
+}
+
+/// The exact key the lockfile recorded for this project's (or workspace member's) own
+/// dependency, when it is still the same package at a version the range accepts. Matching by
+/// name and range alone picks the first locked copy, which for a package with peer variants
+/// may be another importer's variant.
+priv fn importer_locked(e: Engine, w: Want) -> Option<str> {
+    if e.lock.nodes.is_empty() || !bnpm.semver.looks_like_range(w.spec) { return .None }
+    let deps: Vec<bnpm.meta.Dep> = if w.parent.is_empty() { e.lock.root_deps.clone() } else if w.parent.starts_with(IMPORTER) {
+        let path = w.parent[IMPORTER.len()..].clone()
+        let found: Vec<bnpm.meta.Dep> = []
+        for im in e.lock.importers { if im.path == path { found = im.deps.clone() } }
+        found
+    } else { return .None }
+    let key = ""
+    for d in deps { if d.name == w.alias { key = d.spec.clone() } }
+    if key.is_empty() { return .None }
+    let .Some(li) = e.lock.find(key) else { return .None }
+    let n = e.lock.nodes[li]
+    if n.name != w.name { return .None }
+    let r = try { bnpm.semver.Range.parse(w.spec)? } catch { bnpm.semver.BadSemver { .. } => return .None }
+    let v = try { bnpm.semver.Version.parse(n.version)? } catch { bnpm.semver.BadSemver { .. } => return .None }
+    if !r.test(v) { return .None }
+    .Some(key)
 }
 
 priv fn locked_choice(e: Engine, name: str, spec: str) -> Option<str> {
@@ -140,7 +165,12 @@ priv fn process_want(mut e: Engine, w0: Want) needs { std.sys.Fs, bnpm.sys.Nativ
         return
     }
     let unlocked = (w.parent.is_empty() || w.parent.starts_with(IMPORTER)) && (e.cfg.unlocked.contains("*") || e.cfg.unlocked.contains(w.alias))
-    if unlocked { } else if locked_choice(e, w.name, w.spec) is .Some(key) {
+    if unlocked { } else if importer_locked(e, w) is .Some(key) {
+        if adopt_locked(mut e, key) {
+            attach(mut e, w.parent, w.alias, key)
+            return
+        }
+    } else if locked_choice(e, w.name, w.spec) is .Some(key) {
         if adopt_locked(mut e, key) {
             attach(mut e, w.parent, w.alias, key)
             return

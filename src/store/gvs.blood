@@ -132,7 +132,7 @@ priv fn build_entry(store: str, g: bnpm.install.Graph, hashes: Vec<str>, i: u64,
     if bnpm.sys.Native.kind(final_dir) == 1 { return (0, "") }
     let integ = try { bnpm.store.Integrity.parse(n.integrity)? } catch { bnpm.store.StoreError { what } => return (0, "${n.key}: $what") }
     let pkg = bnpm.store.pkg_dir(store, integ.key())
-    let tmp = "$store/gvs/.tmp-${bnpm.install.key_dir(n.key)}-${hashes[i]}"
+    let tmp = "$store/gvs/.tmp-${bnpm.install.key_dir(n.key)}-${hashes[i]}.${bnpm.sys.Native.pid()}"
     if bnpm.sys.Native.kind(tmp) != 0 {
         // left over from an interrupted install
         bnpm.sys.best_effort_remove_tree(tmp)

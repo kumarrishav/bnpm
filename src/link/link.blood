@@ -260,14 +260,9 @@ priv fn link_global(root: str, store: str, g: bnpm.install.Graph, local_names: V
         }
     }
     for i in 0..g.nodes.len() { st.dirs.push(ldir[i].clone()) }
-    // hidden hoist (first resolved copy of each name; the root's when direct)
+    // hidden hoist: one copy per name, the one nearest the root (see hoist_order)
     let hoisted: Set<str> = []
-    let order: Vec<u64> = []
-    for d in g.root_deps {
-        if g.find(d.spec) is .Some(i) { order.push(i) }
-    }
-    for i in 0..g.nodes.len() { order.push(i) }
-    for i in order {
+    for i in hoist_order(g) {
         if g.nodes[i].skip { continue }
         if !hoisted.insert(g.nodes[i].name.clone()) { continue }
         ensure_scope_dir("$vdir/node_modules", g.nodes[i].name, mut made)
@@ -350,14 +345,9 @@ pub fn link(root: str, store: str, g: bnpm.install.Graph, global: bool, local_na
         st.cloned += cloned
         st.symlinks += links
     }
-    // 3. hidden hoist: one version per name (the first resolved, which is the root's when direct)
+    // 3. hidden hoist: one copy per name, the one nearest the root (see hoist_order)
     let hoisted: Set<str> = []
-    let order: Vec<u64> = []
-    for d in g.root_deps {
-        if g.find(d.spec) is .Some(i) { order.push(i) }
-    }
-    for i in 0..g.nodes.len() { order.push(i) }
-    for i in order {
+    for i in hoist_order(g) {
         let n = g.nodes[i]
         if n.skip || hoisted.contains(n.name) { continue }
         let _ = hoisted.insert(n.name.clone())
@@ -676,4 +666,62 @@ test "hoist patterns: globs, scopes and exclusions" {
     assert !hoist_matches(["*eslint*"], "prettier")
     assert hoist_matches(["*"], "anything") && !hoist_matches(["*", "!react*"], "react-dom")
     assert hoist_matches(["@types/*"], "@types/node") && !hoist_matches(["@types/*"], "types")
+}
+
+/// The order in which copies compete for the hidden hoist (`node_modules/.bnpm/node_modules`):
+/// by distance from the root (its own dependencies first, then workspace members', then
+/// breadth-first below them), ties broken by key. It depends only on the graph's contents, so
+/// a fresh install and a reinstall from the lockfile hoist the same versions (they used to
+/// follow the graph's internal node order, which differs between the two).
+pub fn hoist_order(g: bnpm.install.Graph) -> Vec<u64> {
+    let depth: Vec<u64> = Vec.filled(g.nodes.len(), 0xFFFF_FFFF)
+    let level: Vec<u64> = []
+    for d in g.root_deps { if g.find(d.spec) is .Some(i) { if depth[i] > 0 { depth[i] = 0; level.push(i) } } }
+    let members: Vec<u64> = []
+    for im in g.importers { for d in im.deps { if g.find(d.spec) is .Some(i) { if depth[i] > 1 { depth[i] = 1; members.push(i) } } } }
+    // the root's dependencies are level 0 and members' level 1; below them, one level per edge
+    let d: u64 = 0
+    while !level.is_empty() || !members.is_empty() {
+        let next: Vec<u64> = []
+        if d == 0 {
+            for i in members { next.push(i) }
+            members = []
+        }
+        for i in level {
+            for e in g.nodes[i].deps {
+                let .Some(j) = g.find(e.spec) else { continue }
+                if depth[j] > d + 1 { depth[j] = d + 1; next.push(j) }
+            }
+        }
+        level = next
+        d += 1
+    }
+    let order: Vec<(u64, str, u64)> = []
+    for i in 0..g.nodes.len() { order.push((depth[i], g.nodes[i].key.clone(), i)) }
+    order.sort()
+    let out: Vec<u64> = []
+    for (_, _, i) in order { out.push(i) }
+    out
+}
+
+test "hidden hoist: nearest copy wins, the same whatever the node order" {
+    let a = bnpm.install.Graph {}
+    let _ = a.add(bnpm.install.Node { key: "resolve@2.0.0", name: "resolve", version: "2.0.0", tarball: "", integrity: "" })
+    let _ = a.add(bnpm.install.Node { key: "tool@1.0.0", name: "tool", version: "1.0.0", tarball: "", integrity: "", deps: [bnpm.meta.Dep { name: "resolve", spec: "resolve@1.0.0" }] })
+    let _ = a.add(bnpm.install.Node { key: "deep@1.0.0", name: "deep", version: "1.0.0", tarball: "", integrity: "", deps: [bnpm.meta.Dep { name: "resolve", spec: "resolve@2.0.0" }] })
+    let _ = a.add(bnpm.install.Node { key: "mid@1.0.0", name: "mid", version: "1.0.0", tarball: "", integrity: "", deps: [bnpm.meta.Dep { name: "deep", spec: "deep@1.0.0" }] })
+    let _ = a.add(bnpm.install.Node { key: "resolve@1.0.0", name: "resolve", version: "1.0.0", tarball: "", integrity: "" })
+    a.root_deps = [bnpm.meta.Dep { name: "mid", spec: "mid@1.0.0" }, bnpm.meta.Dep { name: "tool", spec: "tool@1.0.0" }]
+    // the same graph with its nodes in the opposite order
+    let b = bnpm.install.Graph {}
+    let n = a.nodes.len()
+    for k in 0..n { let _ = b.add(a.nodes[n - 1 - k].clone()) }
+    b.root_deps = a.root_deps.clone()
+    // resolve@1.0.0 is one level below the root (via tool), resolve@2.0.0 two (via mid, deep)
+    assert first_hoisted(a, "resolve") == "resolve@1.0.0" && first_hoisted(b, "resolve") == "resolve@1.0.0"
+}
+
+priv fn first_hoisted(g: bnpm.install.Graph, name: str) -> str {
+    for i in hoist_order(g) { if g.nodes[i].name == name { return g.nodes[i].key.clone() } }
+    ""
 }
