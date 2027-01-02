@@ -16,6 +16,8 @@ priv fn run_scripts(root: str, g: bnpm.install.Graph, dirs: Vec<str>, p: bnpm.lo
             continue
         }
         let dir = dirs[ni].clone()
+        // rebuild: run it again, whatever an earlier install built
+        if o.rebuild && (o.rebuild_names.is_empty() || o.rebuild_names.contains(n.name)) { bnpm.sys.best_effort_remove("$dir/.bnpm-built") }
         // a shared global-store entry runs its scripts once
         if bnpm.sys.Native.kind("$dir/.bnpm-built") == 2 { continue }
         let text = read_text("$dir/package.json") ?? ""
@@ -46,7 +48,10 @@ priv fn run_scripts(root: str, g: bnpm.install.Graph, dirs: Vec<str>, p: bnpm.lo
         }
         let _ = bnpm.sys.Native.write_file("$dir/.bnpm-built", "", 420)
     }
+    // the project's own install scripts run after installs; rebuild, like npm's, runs only the
+    // dependencies' scripts
     for stage in ["preinstall", "install", "postinstall", "prepare"] {
+        if o.rebuild { continue }
         for s in p.scripts {
             if s.name == stage {
                 let rc = bnpm.sys.Native.run(root, script_cmd(root, stage, "install", s.spec), path_root)

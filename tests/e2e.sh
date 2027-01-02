@@ -109,6 +109,49 @@ printf 'packages:\n  - "."\n' > pnpm-workspace.yaml; "$bin" install >/dev/null 2
 printf 'packages:\n  - "."\nallowBuilds:\n  es5-ext: true\n' > pnpm-workspace.yaml; "$bin" install >/dev/null 2>&1
 [ "$(built)" != 0 ] || fail "a hand-edited allowBuilds was not noticed"; ok
 
+step "rebuild runs approved install scripts again, and only for installed packages"
+"$bin" rebuild > "$work/rebuild.out" 2>&1; has "$work/rebuild.out" '1 scripts'
+"$bin" rebuild es5-ext > "$work/rebuild.out" 2>&1; has "$work/rebuild.out" '1 scripts'
+if "$bin" rebuild not-installed > "$work/rebuild.out" 2>&1; then fail "rebuild of a package that is not installed should fail"; fi
+has "$work/rebuild.out" 'not-installed is not installed'
+if "$bin" rebuild --ignore-scripts >/dev/null 2>&1; then fail "rebuild --ignore-scripts should fail"; fi; ok
+
+step "prune removes what the lockfile does not list; --prod keeps the full lockfile"
+mkdir -p "$work/prune"; cd "$work/prune"
+echo '{"name":"prune","version":"1.0.0","dependencies":{"ms":"2.1.3"},"devDependencies":{"left-pad":"1.3.0"}}' > package.json
+"$bin" install >/dev/null 2>&1; cp bnpm-lock.json "$work/prune.lock"; mkdir node_modules/stray
+"$bin" prune >/dev/null; [ ! -e node_modules/stray ] || fail "prune left a folder the lockfile does not list"; req . left-pad
+"$bin" prune --prod >/dev/null; [ ! -e node_modules/left-pad ] || fail "prune --prod kept a devDependency"
+ls node_modules/.bnpm | grep -q left-pad && fail "prune --prod kept the devDependency's package folder"; req . ms
+cmp -s bnpm-lock.json "$work/prune.lock" || fail "prune --prod changed bnpm-lock.json"
+rm -rf node_modules; "$bin" ci --prod >/dev/null; [ ! -e node_modules/left-pad ] || fail "ci --prod installed a devDependency"; req . ms
+rm -rf node_modules; "$bin" install --prod >/dev/null 2>&1; cmp -s bnpm-lock.json "$work/prune.lock" || fail "install --prod rewrote bnpm-lock.json"
+"$bin" install >/dev/null 2>&1; req . left-pad
+echo '{"name":"prune","version":"1.0.0","dependencies":{"ms":"2.1.3","is-odd":"3.0.1"},"devDependencies":{"left-pad":"1.3.0"}}' > package.json
+if "$bin" prune >/dev/null 2>&1; then fail "prune with a lockfile out of date should fail"; fi; ok
+
+step "npm and pnpm flags: --force reinstalls, --include=dev wins over --omit, --shamefully-hoist, output flags"
+cd "$work/prune"; echo '{"name":"prune","version":"1.0.0","dependencies":{"ms":"2.1.3"},"devDependencies":{"left-pad":"1.3.0"}}' > package.json
+"$bin" install >/dev/null 2>&1; touch node_modules/.bnpm/ms@2.1.3/node_modules/ms/marker
+"$bin" install --force >/dev/null 2>&1; [ ! -e node_modules/.bnpm/ms@2.1.3/node_modules/ms/marker ] || fail "--force did not reinstall"; req . ms
+"$bin" install --omit=dev --include=dev >/dev/null 2>&1; req . left-pad
+echo '{"name":"prune","version":"1.0.0","dependencies":{"is-odd":"3.0.1"}}' > package.json
+"$bin" install --shamefully-hoist >/dev/null 2>&1; [ -e node_modules/is-number ] || fail "--shamefully-hoist did not hoist is-number"
+"$bin" install >/dev/null 2>&1; [ ! -e node_modules/is-number ] || fail "a plain install kept the shamefully hoisted is-number"
+"$bin" install --no-fund --no-audit --no-progress --no-color --foreground-scripts -q >/dev/null 2>&1 || fail "output-only flags should be accepted"
+if "$bin" install --dry-run >/dev/null 2>&1; then fail "install --dry-run is not supported and should fail"; fi; ok
+
+step "dedupe gives each range the highest locked version; --check reports without writing"
+mkdir -p "$work/dedupe"; cd "$work/dedupe"
+echo '{"name":"dd","version":"1.0.0","dependencies":{"ms":"2.1.2","debug":"4.1.1"}}' > package.json; "$bin" install >/dev/null 2>&1
+echo '{"name":"dd","version":"1.0.0","dependencies":{"ms":"^2.1.1","debug":"4.1.1"}}' > package.json; "$bin" install >/dev/null 2>&1
+[ "$(grep -c '"ms@2.1' bnpm-lock.json)" -ge 2 ] || fail "the setup should lock two copies of ms"
+cp bnpm-lock.json "$work/dedupe.lock"
+if "$bin" dedupe --check >/dev/null 2>&1; then fail "dedupe --check should fail when it would change the lockfile"; fi
+cmp -s bnpm-lock.json "$work/dedupe.lock" || fail "dedupe --check wrote the lockfile"
+"$bin" dedupe >/dev/null 2>&1; lacks bnpm-lock.json '"ms@2.1.2"'; [ "$(node -p "require('ms/package.json').version")" = 2.1.3 ] || fail "dedupe did not relink ms"
+"$bin" dedupe --check >/dev/null 2>&1 || fail "dedupe --check should pass after dedupe"; ok
+
 step "another package manager's lockfile: versions kept, misses warned, ci points to import"
 mkdir -p "$work/imp"; cd "$work/imp"; echo '{"name":"imp","version":"1.0.0","dependencies":{"ms":"^2.0.0"}}' > package.json
 echo '{"name":"imp","lockfileVersion":3,"packages":{"":{"name":"imp"},"node_modules/ms":{"version":"2.1.2","resolved":"https://registry.npmjs.org/ms/-/ms-2.1.2.tgz"}}}' > package-lock.json
@@ -242,6 +285,7 @@ echo '{"name":"rc","version":"1.0.0","pnpm":{"packageExtensions":{"debug@4":{"de
 printf 'save-exact=true\npackage-lock=false\n' > .npmrc
 "$bin" add debug@^4.3.0 >/dev/null; has package.json '"debug":"4.'; lacks package.json '"debug":"^'
 [ ! -e bnpm-lock.json ] || fail "package-lock=false still wrote a lockfile"
+"$bin" install >/dev/null 2>&1; [ ! -e bnpm-lock.json ] || fail "package-lock=false wrote node_modules' copy of the lockfile"
 ls node_modules/.bnpm | grep -q '^left-pad@1.3.0$' || fail "packageExtensions did not add left-pad"; ok
 
 # --- a workspace ------------------------------------------------------------------------
@@ -332,5 +376,57 @@ has "$work/packed.json" '"web":"^1.0.0"'; has "$work/packed.json" '"ms":"2.1.3"'
 tar -tzf apps/lib/lib-1.0.0.tgz | grep -q package/built.txt || fail "prepack output not packed"
 echo '{"name":"bad","version":"1.0.0","dependencies":{"nope":"workspace:*"}}' > apps/lib/package.json
 if (cd apps/lib && "$bin" pack >/dev/null 2>&1); then fail "an unknown workspace member should fail"; fi; ok
+
+# --- project commands (#55) -------------------------------------------------------------
+step "version bumps, runs its scripts, commits and tags; refuses a dirty tree"
+v="$work/version"; mkdir -p "$v"; cd "$v"
+printf '{\n  "name": "v",\n  "version": "1.2.3",\n  "scripts": {\n    "preversion": "echo pre > pre.txt",\n    "postversion": "echo post > post.txt"\n  }\n}\n' > package.json
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
+git init -q; printf 'pre.txt\npost.txt\n' > .gitignore; git add -A; git commit -qm init
+[ "$("$bin" version patch | tail -1)" = v1.2.4 ] || fail "version patch did not print v1.2.4"
+has package.json '"version": "1.2.4"'; [ -f pre.txt ] && [ -f post.txt ] || fail "pre/postversion did not run"
+[ "$(git tag)" = v1.2.4 ] || fail "no v1.2.4 tag"; [ "$(git log -1 --format=%s)" = 1.2.4 ] || fail "no 1.2.4 commit"
+echo x > dirty.txt; git add dirty.txt
+if "$bin" version minor >/dev/null 2>&1; then fail "version should refuse uncommitted changes"; fi; has package.json '"version": "1.2.4"'
+git reset -q dirty.txt; rm dirty.txt
+"$bin" version prerelease --preid beta --no-git-tag-version >/dev/null; has package.json '"version": "1.2.5-beta.0"'
+[ "$(git tag)" = v1.2.4 ] || fail "--no-git-tag-version made a tag"; ok
+
+step "pkg get, set and delete; config set, get and delete in a user .npmrc"
+"$bin" pkg set scripts.build=tsc publishConfig.access=public >/dev/null; "$bin" pkg set private=true --json >/dev/null
+[ "$("$bin" pkg get scripts.build)" = '"tsc"' ] || fail "pkg get scripts.build"
+has package.json '"access": "public"'; has package.json '"private": true'
+"$bin" pkg delete scripts.preversion; lacks package.json preversion
+h="$work/home"; mkdir -p "$h"
+HOME="$h" "$bin" config set save-exact true; HOME="$h" "$bin" config set //registry.example/:_authToken=secret
+[ "$(HOME="$h" "$bin" config get save-exact)" = true ] || fail "config get save-exact"
+[ "$(HOME="$h" "$bin" config get //registry.example/:_authToken)" = "(protected)" ] || fail "config get printed a token"
+HOME="$h" "$bin" config list | grep -q secret && fail "config list printed a token"
+[ "$(ls -l "$h/.npmrc" | cut -c1-10)" = "-rw-------" ] || fail ".npmrc with a token is readable by others"
+HOME="$h" "$bin" config delete save-exact; lacks "$h/.npmrc" save-exact
+HOME="$h" "$bin" config set fund false --location project; has .npmrc 'fund=false'; ok
+
+step "t runs the test script, help <command>, create runs create-<name>"
+"$bin" pkg set 'scripts.test=echo tested' >/dev/null; [ "$("$bin" t | tail -1)" = tested ] || fail "bnpm t"
+"$bin" help prune | grep -q 'bnpm prune' || fail "help prune"
+if "$bin" help no-such-command >/dev/null 2>&1; then fail "help for an unknown command should fail"; fi
+(cd "$work" && "$bin" create vite@5.5.5 created --template vanilla >/dev/null 2>&1); [ -f "$work/created/package.json" ] || fail "create vite made no project"; ok
+
+step "unlink removes a bnpm link and restores the registry version"
+mkdir -p "$work/ul/lib" "$work/ul/app"; cd "$work/ul/lib"; echo '{"name":"ms","version":"9.9.9"}' > package.json; "$bin" link >/dev/null
+cd "$work/ul/app"; echo '{"name":"app","version":"1.0.0","dependencies":{"ms":"2.1.3"}}' > package.json; "$bin" install >/dev/null
+"$bin" link ms >/dev/null; [ "$(node -p "require('ms/package.json').version")" = 9.9.9 ] || fail "link ms"
+"$bin" unlink ms >/dev/null; [ "$(node -p "require('ms/package.json').version")" = 2.1.3 ] || fail "unlink ms did not restore 2.1.3"
+if "$bin" unlink ms >/dev/null 2>&1; then fail "unlink of a package that is not linked should fail"; fi
+(cd "$work/ul/lib" && "$bin" unlink >/dev/null) || fail "unlink in the linked package"; ok
+
+step "view, info, search, whoami and audit against the registry"
+cd "$work/single"
+[ "$("$bin" view ms@2.1.3 version)" = 2.1.3 ] || fail "view ms@2.1.3 version"
+[ "$("$bin" info ms@^2.1.0 dist.tarball)" = https://registry.npmjs.org/ms/-/ms-2.1.3.tgz ] || fail "info dist.tarball"
+"$bin" view ms versions | grep -q '"2.1.3"' || fail "view versions"
+"$bin" search left-pad | grep -q left-pad || fail "search"
+if HOME="$work/nologin" "$bin" whoami >/dev/null 2>&1; then fail "whoami without a login should fail"; fi
+rc=0; "$bin" audit >/dev/null 2>&1 || rc=$?; [ $rc -le 1 ] || fail "audit crashed (exit $rc)"; ok
 
 echo "e2e: $pass checks passed"

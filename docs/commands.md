@@ -18,6 +18,13 @@ Each bnpm command next to its pnpm, Bun and npm equivalent.
 | Every / selected workspace member | `bnpm -r <cmd>`, `bnpm --filter <sel> <cmd>` | `pnpm -r`, `--filter` | `bun --filter` | `npm -ws` |
 | Security audit | `bnpm audit [--json] [--audit-level L]` | `pnpm audit` | `bun audit` | `npm audit` |
 | Build the package tarball | `bnpm pack [--dry-run]` | `pnpm pack` | `bun pm pack` | `npm pack` |
+| Show a package's details | `bnpm view <pkg>[@v] [field]` (`info`, `show`) | `pnpm view` | `bun pm view` | `npm view` |
+| Search the registry | `bnpm search <words>` | `pnpm search` | — | `npm search` |
+| Log in, out, who am I | `bnpm login` (`--auth-type legacy`), `bnpm logout`, `bnpm whoami` | `pnpm login` | — | `npm login` |
+| Move a dist-tag | `bnpm dist-tag ls\|add\|rm` | `pnpm dist-tag` | — | `npm dist-tag` |
+| Deprecate versions | `bnpm deprecate <pkg>[@range] "<msg>"` | `pnpm deprecate` | — | `npm deprecate` |
+| Package owners | `bnpm owner ls\|add\|rm` | `pnpm owner` | — | `npm owner` |
+| Unpublish | `bnpm unpublish <pkg>@<v>` (`<pkg> --force`) | `pnpm unpublish` | — | `npm unpublish` |
 | Publish (experimental) | `bnpm publish [--tag t] [--access a] [--dry-run]` | `pnpm publish` | `bun publish` | `npm publish` |
 | Allow / deny dependency builds | `bnpm approve-builds <pkg>... [!pkg] [--all]` | `pnpm approve-builds` | `bun pm trust` | `npm approve-scripts` |
 | Patch a dependency | `bnpm patch <pkg>` then `bnpm patch-commit <dir>` | `pnpm patch` | `bun patch` | (patch-package) |
@@ -26,7 +33,15 @@ Each bnpm command next to its pnpm, Bun and npm equivalent.
 | Install a command globally | `bnpm add -g <pkg>` (also `install -g`), `remove -g`, `update -g`, `list -g` | `pnpm add -g` | `bun add -g` | `npm install -g` |
 | Put global commands on PATH | `bnpm setup` | `pnpm setup` | — | — |
 | Create package.json | `bnpm init` | `pnpm init` | `bun init` | `npm init` |
+| Start a project from a template | `bnpm create <x>` / `bnpm init <x>` | `pnpm create` | `bun create` | `npm init <x>` |
+| Bump the version, commit and tag | `bnpm version <major\|minor\|patch\|...>` | `pnpm version` | `bun pm version` | `npm version` |
+| Read or edit package.json fields | `bnpm pkg get\|set\|delete` | `pnpm pkg` | `bun pm pkg` | `npm pkg` |
+| Read or edit .npmrc | `bnpm config get\|set\|delete\|list` | `pnpm config` | — | `npm config` |
+| Remove a link made by `link` | `bnpm unlink [<name>]` | `pnpm unlink` | `bun unlink` | `npm unlink` |
 | node_modules / bin path | `bnpm root`, `bnpm bin` | `pnpm root`, `pnpm bin` | `bun pm bin` | `npm root` |
+| Remove packages the lockfile does not list | `bnpm prune [--prod]` | `pnpm prune` | — | `npm prune [--omit dev]` |
+| Run install scripts again | `bnpm rebuild [pkg]...` (`rb`) | `pnpm rebuild` | — | `npm rebuild` |
+| Drop duplicate versions | `bnpm dedupe [--check]` | `pnpm dedupe [--check]` | — | `npm dedupe` |
 | Store / cache maintenance | `bnpm store path\|prune`, `bnpm cache clean` | `pnpm store` | `bun pm cache` | `npm cache` |
 
 ## Install flags
@@ -51,6 +66,12 @@ Each bnpm command next to its pnpm, Bun and npm equivalent.
 | `--no-frozen-lockfile`, `--prefer-frozen-lockfile` | Accepted for pnpm scripts; bnpm already updates the lockfile only when `package.json` changed |
 | `--lockfile-only` | Resolve and write `bnpm-lock.json` without touching `node_modules` (npm: `--package-lock-only`). Packages are still downloaded into the store, so a later install needs no network |
 | `--ignore-workspace` | Install the current folder as a project of its own, with its own lockfile, even inside a workspace |
+| `--force`, `-f` | Remove `node_modules` and install it again from the lockfile (approved builds run again) |
+| `--legacy-peer-deps`, `--strict-peer-deps`, `--shamefully-hoist`, `--no-package-lock` | The `.npmrc` setting of the same name, for this command |
+| `--include dev\|optional\|peer` | Undo an `--omit` (npm), also `--production=false` |
+| `--engine-strict`, `--ignore-engines` | Fail on, or skip, an `engines.node` that the `node` on PATH does not satisfy |
+| `--prefer-online` | Check every cached package document with the registry before using it |
+| `--resolution-only`, `--pure-lockfile` | pnpm's `--lockfile-only`; Yarn's "read the lockfile, never write it" |
 | `--network-concurrency <n>` | Use at most `n` connections to the registry (default 64) |
 
 Every flag that takes a value also accepts `--flag=value`.

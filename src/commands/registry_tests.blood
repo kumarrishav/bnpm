@@ -1,0 +1,34 @@
+namespace bnpm
+
+priv fn tpick(doc: str, spec: str) -> str {
+    try { pick_version(doc, "p", spec)? } catch { CliError { what } => "error: $what" }
+}
+
+test "view picks a tag, an exact version or the highest a range accepts" {
+    let doc = "{\"name\":\"p\",\"dist-tags\":{\"latest\":\"1.2.0\",\"next\":\"2.0.0-rc.1\"},\"versions\":{\"1.0.0\":{},\"1.2.0\":{\"dist\":{\"tarball\":\"https://r/p-1.2.0.tgz\"},\"license\":\"MIT\"},\"1.10.0\":{},\"2.0.0-rc.1\":{}}}"
+    assert tpick(doc, "latest") == "1.2.0"
+    assert tpick(doc, "next") == "2.0.0-rc.1"
+    assert tpick(doc, "1.0.0") == "1.0.0"
+    assert tpick(doc, "^1.0.0") == "1.10.0"
+    assert tpick(doc, "~1.2") == "1.2.0"
+    assert tpick(doc, "^3").starts_with("error:")
+    assert tpick(doc, "nope").starts_with("error:")
+    let r = jroot(doc) ?? 0
+    let vdoc = jget(doc, r, ["versions", "1.2.0"]) ?? "{}"
+    assert json_text(view_field(doc, vdoc, "dist.tarball")) == "https://r/p-1.2.0.tgz"
+    assert json_text(view_field(doc, vdoc, "license")) == "MIT"
+    assert view_field(doc, vdoc, "versions") == "[\"1.0.0\", \"1.2.0\", \"1.10.0\", \"2.0.0-rc.1\"]"
+    assert json_text(view_field(doc, vdoc, "dist-tags.latest")) == "1.2.0"
+    assert view_field(doc, vdoc, "missing") == ""
+}
+
+test "registry URL helpers" {
+    assert url_enc("left pad") == "left%20pad"
+    assert url_enc("@scope/a+b") == "%40scope%2Fa%2Bb"
+    assert esc_name("@scope/pkg") == "@scope%2fpkg"
+    assert npmrc_prefix("https://registry.npmjs.org") == "//registry.npmjs.org/"
+    assert npmrc_prefix("http://127.0.0.1:4873/") == "//127.0.0.1:4873/"
+    assert json_text("\"a\\\"b\"") == "a\"b"
+    assert json_text("{\"a\":1}") == "{\"a\":1}"
+    assert short_msg("{\"error\":\"bad\"}") == "bad"
+}

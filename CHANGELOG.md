@@ -5,6 +5,75 @@ a minor or patch release may contain breaking changes, which are listed under **
 
 ## Unreleased
 
+### Added
+
+- `bnpm prune` removes everything in `node_modules` that `bnpm-lock.json` does not list, and
+  with `--prod` (`--omit dev`) the devDependencies too, as `npm prune` does. It installs
+  nothing new and never changes the lockfile; with a lockfile that is out of date with
+  package.json it fails and says to run `bnpm install` (#53).
+- `bnpm rebuild [pkg]...` (`rb`) runs the approved install scripts of the installed packages
+  (or only those named) again, for example after switching Node.js versions. Packages
+  without approval stay unbuilt, and the project's own install scripts do not run, as with
+  `npm rebuild` (#53).
+- `bnpm dedupe` resolves again, giving every range the highest version the lockfile already
+  has, so copies no range needs any more are removed; it never picks a version newer than the
+  lockfile's. `--check` reports what would change and exits 1 without writing anything, for
+  CI (#53).
+- `bnpm version <major|minor|patch|premajor|preminor|prepatch|prerelease|x.y.z>` writes the
+  new version to package.json and, in a git work tree, commits package.json (and
+  bnpm-lock.json) and tags `v<version>`, running `preversion`, `version` and `postversion`, as
+  `npm version` does. Uncommitted changes to tracked files are refused. `--preid`,
+  `-m/--message` (`%s` is the version), `--no-git-tag-version` (also `git-tag-version=false`
+  in .npmrc) and `--allow-same-version` work as in npm (#55).
+- `bnpm pkg get|set|delete` reads and edits package.json fields by path (`scripts.build`),
+  keeping the file's formatting; `pkg set --json` takes JSON values (#55).
+- `bnpm config get|set|delete|list` reads and edits .npmrc: the user's `~/.npmrc` by default,
+  as npm writes, or the project's with `--location project`. Tokens and passwords are shown
+  as `(protected)`, and a file holding one is kept readable by its owner only (#55).
+- `bnpm create <x>` and `bnpm init <x>` run the `create-<x>` package (`@scope/x` runs
+  `@scope/create-x`), as npm, pnpm and Bun do; `bnpm init -y` is accepted (#55).
+- `bnpm unlink <name>` removes a link `bnpm link <name>` made and installs again, so the
+  registry version returns; `bnpm unlink` in a linked package unregisters it (#55).
+- Aliases: `t` / `tst` (run the test script), `explain` (why), `rb` (rebuild), `ddp`
+  (dedupe); `bnpm help <command>` shows one command's help (#55).
+- More npm, pnpm and Yarn flags (#51):
+  - `--force` (`-f`) reinstalls: `node_modules` is removed and built again from the lockfile,
+    and approved install scripts run again;
+  - `--legacy-peer-deps`, `--strict-peer-deps`, `--shamefully-hoist` and `--no-package-lock`
+    (Yarn: `--no-lockfile`) work like the .npmrc settings of the same name, for one command;
+  - `--include dev|optional|peer` (wins over `--omit`), `--production=false`,
+    `--frozen-lockfile=false`, `--engine-strict`, `--ignore-engines`, `--prefer-online`
+    (check every cached package document with the registry), `--resolution-only` (pnpm's
+    `--lockfile-only`), `--pure-lockfile` (Yarn: read the lockfile, never write it),
+    `-q`/`--quiet`, and `run --silent <script>`;
+  - accepted with nothing to change: `--no-fund`, `--no-audit`, `--no-progress`, `--color`,
+    `--no-color`, `--foreground-scripts`, `--yes`, `--non-interactive`, `--save`, `-S`,
+    `--install-links` (bnpm already installs `file:` folders that way).
+- Registry and account commands (#54): `bnpm view <pkg>[@version|@range|@tag] [field...]`
+  (also `info`, `show`; `--json`), `search`, `whoami`, `login` (npm's web login, or
+  `--auth-type legacy` with a user name and password; the token goes to `~/.npmrc`, readable
+  by its owner only), `logout` (revokes the token and removes it), `dist-tag ls|add|rm`,
+  `deprecate <pkg>[@range] "<message>"` (`""` lifts it), `owner ls|add|rm` and
+  `unpublish <pkg>@<version>` (the whole package only with `--force`). Writes take `--otp`.
+  `tests/registry.sh` checks them against a local Verdaccio; npm's web login and
+  `owner add/rm` follow the npm client's requests but are not tested, as Verdaccio has
+  neither.
+
+### Fixed
+
+- `bnpm ci --prod` (and `--frozen-lockfile --prod`) refused a lockfile that lists
+  devDependencies, which is every lockfile a normal install writes. `--prod` now installs
+  from the full lockfile and leaves out only what devDependencies alone need.
+- `bnpm install --prod` rewrote `bnpm-lock.json` without the devDependencies, so the next
+  full install resolved them again. The lockfile now always describes devDependencies too,
+  as npm's does; `--prod` only changes what is put in `node_modules`. A lockfile an earlier
+  `install --prod` wrote still works with `ci --prod`, and a plain install completes it.
+- macOS: `bnpm audit` and `bnpm publish` crashed (segmentation fault) since 0.4.0, which
+  loads libcurl only when the network is needed: their requests did not load it. Every request
+  now loads it first.
+- With `lockfile=false` / `package-lock=false` in .npmrc, an install with `node_modules`
+  already in place still wrote `bnpm-lock.json` (from the copy `node_modules` keeps).
+
 ## 0.4.4 — 2027-01-02
 
 ### Fixed

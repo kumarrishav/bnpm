@@ -60,7 +60,7 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
     let t0 = now()
     let root = try { std.sys.Fs.resolve(o0.dir)? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot resolve ${o0.dir}" } }
     // .npmrc defaults (save-exact, save-prefix, ignore-scripts) under the command line's flags
-    let o = with_npmrc_defaults(o0, load_npmrc(root, o0.registry))
+    let o = with_npmrc_defaults(o0, load_npmrc_for(root, o0))
     let pj_path = "$root/package.json"
     let pj_text = read_text(pj_path) ?? fail CliError { what: "no package.json in $root (run `bnpm init`)" }
     let original_pj = pj_text.clone()
@@ -89,7 +89,7 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
     // build approvals from package.json and pnpm-workspace.yaml, as one policy
     project.trusted = build_rules(root, project)
     // peers not auto-installed (#52): the project's own peers are neither installed nor inputs
-    let peers = peer_policy(root, o, load_npmrc(root, o.registry))
+    let peers = peer_policy(root, o, load_npmrc_for(root, o))
     if !peers.auto { project = without_own_peers(project) }
     // `update --latest`: resolve the named (or all) direct deps at their latest version and
     // write `^<version>` back afterwards.
@@ -103,12 +103,15 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
         }
         if o.targets.is_empty() { for b in bumped { project = with_spec(project, b, "latest") } }
     }
-    let include_dev = !o.prod
+    // The lockfile always describes devDependencies too, as npm's does: --prod only leaves the
+    // packages that only they need out of node_modules (see without_dev). It used to resolve
+    // without them and rewrite bnpm-lock.json, and `ci --prod` refused the full lockfile.
+    let include_dev = true
     let ms = (if o.ignore_workspace { [] } else { members(root, project) })
     if !peers.auto { for k in 0..ms.len() { ms[k].project = without_own_peers(ms[k].project) } }
     let member_paths: Vec<str> = []
     for m in ms { member_paths.push(m.path.clone()) }
-    check_engines(root, member_paths)?
+    check_engines(root, member_paths, o)?
     if !o.quiet {
         let ignored = ignored_settings(root)
         if !ignored.is_empty() { std.sys.Stdio.eprintln("warn: $ignored") }
@@ -133,7 +136,7 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
     let specs = with_peer_settings(workspace_specs(project, ms, include_dev), peers)
     let lock_path = "$root/bnpm-lock.json"
     // lockfile=false / package-lock=false: no bnpm-lock.json is read or written
-    let use_lockfile = load_npmrc(root, o.registry).lockfile
+    let use_lockfile = load_npmrc_for(root, o).lockfile
     let lock_text = if use_lockfile { read_text(lock_path) ?? "" } else { "" }
     // Another package manager's lockfile (#42): with no bnpm-lock.json (or for `bnpm import`),
     // resolve to the versions it recorded, so switching to bnpm upgrades nothing. Not for ci
@@ -151,8 +154,24 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
             fail CliError { what: "bnpm import: no package-lock.json, pnpm-lock.yaml, bun.lock or yarn.lock in $root" }
         }
     }
+    // dedupe: resolve again with the lockfile's versions as the preferred ones (the way an
+    // imported lockfile is used), so every range gets the highest version already locked and
+    // copies no range needs any more drop out; no version newer than the lockfile's is picked
+    let dedupe_before: u64 = 0
+    if o.dedupe {
+        if lock_text.is_empty() { fail CliError { what: "bnpm dedupe works on bnpm-lock.json, and there is none: run bnpm install first" } }
+        let lg = try { bnpm.lock.read(lock_text)?.graph } catch { bnpm.lock.LockError { what } => fail CliError { what } }
+        let vs: Vec<bnpm.meta.Dep> = []
+        for n in lg.nodes {
+            if !n.skip { dedupe_before += 1 }
+            if !n.version.is_empty() { vs.push(bnpm.meta.Dep { name: n.name.clone(), spec: n.version.clone() }) }
+        }
+        imported = vs
+        imported_from = "bnpm-lock.json"
+    }
     // what is on disk (lock_text may come from the resolution memo instead)
     let disk_lock = lock_text.clone()
+    if o.dedupe { lock_text = "" }
     // The hidden lockfile, as npm keeps node_modules/.package-lock.json: node_modules/.bnpm/.state
     // is the lockfile of the install that built node_modules. With bnpm-lock.json gone but
     // node_modules still there, one that matches package.json stands in for it (and is written
@@ -170,7 +189,7 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
     // Resolution memo: with no lockfile, reuse the resolution of these exact inputs when it is
     // as fresh as cached metadata may be (5 minutes) - the same answer a resolution would give.
     // (the key reads every member again, so it is only computed when there is no lockfile)
-    let memo_path = if lock_text.is_empty() { "${store_root()}/memo/${memo_key(root, specs, project, include_dev, o.registry)}" } else { "" }
+    let memo_path = if lock_text.is_empty() { "${store_root()}/memo/${memo_key(root, specs, project, include_dev, o)}" } else { "" }
     let from_memo = false
     // (A minimum release age changes which versions are allowed, so it never uses the memo.)
     if lock_text.is_empty() && !o.update && !o.frozen && imported.is_empty() && min_release_age_ms(root, o) == 0 && (std.sys.Env.var("BNPM_RESOLUTION_MEMO") ?? "1") != "0" {
@@ -195,14 +214,20 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
     // a lockfile written before 0.4.0 has no `peer` lines for the project's own peers: --frozen-lockfile
     // and ci accept it as it is (it installs what 0.3 installed); a plain install refreshes it
     let legacy = o.frozen && !has_peer_line(lock_specs) && same_specs(lock_specs, without_peer_lines(specs))
-    let fresh = !lock_text.is_empty() && (same_specs(lock_specs, specs) || legacy) && !o.update && !has_folder
+    // a lockfile an earlier `install --prod` wrote without devDependencies: `ci --prod` still
+    // installs it as it is
+    let prod_lock = o.prod && o.frozen && !lock_specs.is_empty() && !same_specs(lock_specs, specs) &&
+        same_specs(lock_specs, with_peer_settings(workspace_specs(project, ms, false), peers))
+    let fresh = !lock_text.is_empty() && (same_specs(lock_specs, specs) || legacy || prod_lock) && !o.update && !has_folder
     if o.frozen && !fresh {
         // switching from another package manager: say how to create bnpm-lock.json from its lockfile
         let other = if disk_lock.is_empty() { bnpm.lock.import_versions(root).0 } else { "" }
         if !other.is_empty() { fail CliError { what: "bnpm-lock.json is missing (--frozen-lockfile). Run `bnpm import` once to create it from $other, and commit it" } }
+        // prune and rebuild work from the lockfile and never resolve
+        if o.relink { fail CliError { what: "bnpm ${if o.rebuild { "rebuild" } else { "prune" }} installs exactly what bnpm-lock.json lists, and it is missing or out of date with package.json: run bnpm install first" } }
         fail CliError { what: "bnpm-lock.json is missing or out of date with package.json (--frozen-lockfile)" }
     }
-    let rc = load_npmrc(root, o.registry)
+    let rc = load_npmrc_for(root, o)
     // Known before resolving: will this project get the project-local layout? (Next.js,
     // patches, --no-global-store.) Then workers copy packages into it as they unpack.
     let want_global = global_store_requested(root, o) && project.patches.is_empty()
@@ -224,7 +249,7 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
         imported_from: imported_from.clone(),
         pin_race: (std.sys.Env.var("BNPM_PIN_RACE") ?? "1") != "0",
         // install only: add and update look for current versions, so they revalidate first
-        swr: o.cmd == "install" && !o.update && (std.sys.Env.var("BNPM_STALE_WHILE_REVALIDATE") ?? "1") != "0",
+        swr: o.cmd == "install" && !o.update && !o.prefer_online && (std.sys.Env.var("BNPM_STALE_WHILE_REVALIDATE") ?? "1") != "0",
         pin_family: (std.sys.Env.var("BNPM_PIN_FAMILY") ?? "1") != "0",
         min_age_ms: min_release_age_ms(root, o),
         optional_meta: meta_optional_names(project, ms),
@@ -237,6 +262,7 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
         registry: default_registry,
         store: store_root(),
         prefer_offline: o.prefer_offline,
+        prefer_online: o.prefer_online,
         include_dev,
         include_optional: !o.no_optional,
         verbose: o.verbose,
@@ -261,12 +287,14 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
     // add and update almost always ask the registry something: open the connection (DNS, TCP,
     // TLS) now, while the lockfile is read and the graph rebuilt, instead of at the first request
     if o.cmd == "add" || o.update { let _ = bnpm.sys.Native.net_preconnect("${cfg.registry}/") }
-    let req = requests(root, project, ms, include_dev)
+    let req = requests(root, project, ms, !prod_lock)
     let wants = req.wants
     let opt_wants = req.opt_wants
-    let locals = req.locals
     let member_wants = req.member_wants
-    let member_locals = req.member_locals
+    // --prod: devDependencies that are local folders are not linked either
+    let req_linked = if o.prod { requests(root, project, ms, false) } else { req.clone() }
+    let locals = req_linked.locals
+    let member_locals = req_linked.member_locals
     // the package.json each packed folder is installed with: workspace: specs of its
     // dependencies point at the (injected) members, catalog: specs at their versions
     let folders: Vec<str> = []
@@ -285,10 +313,15 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
     // changed build approvals: newly approved packages must build (see run_scripts)
     let builds_ok = o.ignore_scripts || (read_text("$root/node_modules/.bnpm/.builds") ?? "") == bnpm.lock.build_policy_text(project.trusted)
     // changed public-hoist patterns relink (#52)
-    let hoist_now = if requested_linker(root, o) == "hoisted" { "" } else { std.text.join(hoist_patterns(root, load_npmrc(root, o.registry)), "\n") }
+    let hoist_now = if requested_linker(root, o) == "hoisted" { "" } else { std.text.join(hoist_patterns(root, load_npmrc_for(root, o)), "\n") }
     let hoist_ok = (read_text("$root/node_modules/.bnpm/.hoist") ?? "") == hoist_now
-    if fresh && !from_memo && same_layout && (read_text(state_path) ?? "") == lock_text && links_ok && builds_ok && hoist_ok {
-        if from_hidden {
+    // what the last install left out of node_modules (--prod: "dev")
+    let omit_path = "$root/node_modules/.bnpm/.omit"
+    let omit_now = if o.prod { "dev" } else { "" }
+    let omit_ok = (read_text(omit_path) ?? "") == omit_now
+    if fresh && !from_memo && !o.relink && !o.force && same_layout && omit_ok && (read_text(state_path) ?? "") == lock_text && links_ok && builds_ok && hoist_ok {
+        // (lockfile=false / package-lock=false: never written, also not from node_modules' copy)
+        if from_hidden && use_lockfile {
             let _ = try { std.sys.Fs.write_atomic(lock_path, lock_text)? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot write bnpm-lock.json" } }
         }
         if !o.quiet { std.sys.Stdio.write_out("Already up to date (${now() - t0}ms)\n") ?? () }
@@ -343,15 +376,30 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
         specs = with_peer_settings(workspace_specs(p2, ms2, include_dev), peers)
     }
     let new_lock = bnpm.lock.write(g, specs)
+    if o.dedupe {
+        let after: u64 = 0
+        for n in g.nodes { if !n.skip { after += 1 } }
+        let gone = if dedupe_before > after { dedupe_before - after } else { 0 }
+        if new_lock == disk_lock {
+            if !o.quiet { std.sys.Stdio.write_out("Nothing to dedupe: bnpm-lock.json already uses one version wherever it can (${now() - t0}ms)\n") ?? () }
+            if o.check { return 0 }
+        } else if o.check {
+            // --check (pnpm): report, change nothing, fail so CI notices
+            std.sys.Stdio.write_out("bnpm dedupe would change bnpm-lock.json: $dedupe_before packages now, $after after ($gone fewer)\n") ?? ()
+            return 1
+        } else if !o.quiet {
+            std.sys.Stdio.write_out("Deduplicated: $dedupe_before packages before, $after after ($gone fewer)\n") ?? ()
+        }
+    }
     // an import's versions come from that project's old lockfile, not from a resolution of these
     // inputs: another project with the same package.json must not reuse them
     if !from_memo && !fresh && bumped.is_empty() && imported.is_empty() && min_release_age_ms(root, o) == 0 {
         bnpm.sys.best_effort_mkdirs("${store_root()}/memo")
-        let mp = if memo_path.is_empty() { "${store_root()}/memo/${memo_key(root, specs, project, include_dev, o.registry)}" } else { memo_path.clone() }
+        let mp = if memo_path.is_empty() { "${store_root()}/memo/${memo_key(root, specs, project, include_dev, o)}" } else { memo_path.clone() }
         bnpm.sys.best_effort_write(mp, "${now()}\n$new_lock")
     }
     // --frozen-lockfile / ci never rewrite the lockfile (it already matched package.json)
-    if new_lock != disk_lock && !o.frozen && use_lockfile && !o.no_save {
+    if new_lock != disk_lock && !o.frozen && use_lockfile && !o.no_save && !o.lock_readonly {
         let _ = try { std.sys.Fs.write_atomic(lock_path, new_lock)? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot write bnpm-lock.json" } }
     }
     if pj_text != original_pj && !o.frozen && !o.no_save {
@@ -369,6 +417,9 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
         if !o.quiet { std.sys.Stdio.write_out("Wrote bnpm-lock.json (${g.nodes.len()} packages; node_modules unchanged) in ${now() - t0}ms\n") ?? () }
         return 0
     }
+    // the lockfile (written above) keeps every package; --prod links and builds only what
+    // production needs
+    if o.prod { g = without_dev(g, project, ms) }
     // Packages that run trusted lifecycle scripts mutate their own directory, so a project
     // with any of them stays project-local instead of writing into shared store entries.
     let runs_scripts = false
@@ -381,6 +432,11 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
     let global = want_global && !runs_scripts
     let local_names: Vec<str> = []
     let hoisted = hoisted_layout(root, o, cfg.npmrc)
+    // --force: a clean node_modules, every package copied and linked again (and approved
+    // builds run again), from the same lockfile
+    if o.force {
+        try { std.sys.Fs.remove_tree("$root/node_modules")? } catch { std.sys.IoError { .. } => if bnpm.sys.Native.kind("$root/node_modules") != 0 { fail CliError { what: "cannot remove node_modules for --force" } } }
+    }
     // leaving a hoisted layout: its real package folders would block the isolated links
     if !hoisted && (read_text("$root/node_modules/.bnpm/.layout") ?? "") == "hoisted" {
         try { std.sys.Fs.remove_tree("$root/node_modules")? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot remove node_modules to leave the hoisted layout: delete it and install again" } }
@@ -390,7 +446,9 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
     } else {
         // what the previous install built, by package signature (from node_modules' own lockfile)
         let unchanged: Set<str> = []
-        if same_layout {
+        // after a --prod install the dev packages are in the old lockfile but not on disk;
+        // --force relinks everything
+        if same_layout && omit_ok && !o.force {
             if read_text(state_path) is .Some(prev) {
                 if (try { Option.Some(bnpm.lock.read(prev)?.graph) } catch { bnpm.lock.LockError { .. } => Option<bnpm.install.Graph>.None }) is .Some(pg) {
                     for i in 0..pg.nodes.len() { if !pg.nodes[i].skip { let _ = unchanged.insert(bnpm.link.signature(pg, i)) } }
@@ -416,9 +474,17 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
     let hoist = if hoisted { [] } else { hoist_patterns(root, cfg.npmrc) }
     let _ = bnpm.link.public_hoist(root, g, ls.dirs, hoist)
     let _ = write_record("$root/node_modules/.bnpm/.hoist", std.text.join(hoist, "\n"))
+    records_ok = write_record(omit_path, omit_now) && records_ok
     apply_patches(root, cfg.store, g, ls.dirs, project)?
     let t_linked = now()
+    // rebuild <pkg>: each name must be installed
+    for name in o.rebuild_names {
+        let found = false
+        for n in g.nodes { if n.name == name && !n.skip { found = true } }
+        if !found { fail CliError { what: "bnpm rebuild: $name is not installed" } }
+    }
     let scripts = run_scripts(root, g, ls.dirs, project, o)?
+    if o.rebuild && !o.quiet && scripts == 0 { std.sys.Stdio.write_out("Nothing to rebuild: no ${if o.rebuild_names.is_empty() { "installed package" } else { std.text.join(o.rebuild_names, ", ") }} has an approved install script\n") ?? () }
     // the policy these builds ran under (see up_to_date); --ignore-scripts ran none of them
     if !o.ignore_scripts { let _ = write_record("$root/node_modules/.bnpm/.builds", bnpm.lock.build_policy_text(project.trusted)) }
     // .state lets the next install skip all work, so it is written only when the layout and
@@ -439,6 +505,40 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
 
 
 
+
+/// --prod: `g` with every package that only devDependencies reach marked skip, so it is neither
+/// linked nor built (the lockfile, written from the full graph, keeps them). Production roots
+/// are the project's and each member's dependencies, optionalDependencies and peers they install.
+priv fn without_dev(g: bnpm.install.Graph, project: bnpm.lock.Project, ms: Vec<Member>) -> bnpm.install.Graph {
+    let queue: Vec<u64> = []
+    let names: Set<str> = []
+    for d in project.deps { let _ = names.insert(d.name.clone()) }
+    for d in project.optional_deps { let _ = names.insert(d.name.clone()) }
+    for d in project.peer_deps { let _ = names.insert(d.name.clone()) }
+    for d in g.root_deps { if names.contains(d.name) { if g.find(d.spec) is .Some(i) { queue.push(i) } } }
+    for im in g.importers {
+        let mnames: Set<str> = []
+        for m in ms {
+            if m.path != im.path { continue }
+            for d in m.project.deps { let _ = mnames.insert(d.name.clone()) }
+            for d in m.project.optional_deps { let _ = mnames.insert(d.name.clone()) }
+            for d in m.project.peer_deps { let _ = mnames.insert(d.name.clone()) }
+        }
+        for d in im.deps { if mnames.contains(d.name) { if g.find(d.spec) is .Some(i) { queue.push(i) } } }
+    }
+    let reach: Vec<bool> = Vec.filled(g.nodes.len(), false)
+    let k: u64 = 0
+    while k < queue.len() {
+        let i = queue[k]
+        k += 1
+        if reach[i] { continue }
+        reach[i] = true
+        for d in g.nodes[i].deps { if g.find(d.spec) is .Some(j) { if !reach[j] { queue.push(j) } } }
+    }
+    let out = g.clone()
+    for i in 0..out.nodes.len() { if !reach[i] { out.nodes[i].skip = true } }
+    out
+}
 
 /// Writes one of node_modules/.bnpm's records (.layout, .links, .state), warning when it
 /// cannot. Returns whether it was written.
@@ -569,25 +669,29 @@ priv fn requests(root: str, project: bnpm.lock.Project, ms: Vec<Member>, include
 /// matches the lockfile, which matches package.json.
 priv fn up_to_date(o: Opts) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, bnpm.sys.Native } {
     let t0 = now()
+    // --force relinks everything
+    if o.force { return false }
     let root = try { std.sys.Fs.resolve(o.dir)? } catch { std.sys.IoError { .. } => return false }
     let state = read_text("$root/node_modules/.bnpm/.state") ?? return false
     let lock_text = read_text("$root/bnpm-lock.json") ?? return false
     if state != lock_text { return false }
     let pj_text = read_text("$root/package.json") ?? return false
     let project = try { bnpm.lock.read_project(pj_text)? } catch { bnpm.lock.LockError { .. } => return false }
-    let peers = peer_policy(root, o, load_npmrc(root, o.registry))
+    let peers = peer_policy(root, o, load_npmrc_for(root, o))
     if !peers.auto { project = without_own_peers(project) }
     let lock_specs = try { bnpm.lock.read_specs(lock_text)? } catch { bnpm.lock.LockError { .. } => return false }
     let ms = (if o.ignore_workspace { [] } else { members(root, project) })
     if !peers.auto { for k in 0..ms.len() { ms[k].project = without_own_peers(ms[k].project) } }
-    if !same_specs(lock_specs, with_peer_settings(workspace_specs(project, ms, !o.prod), peers)) { return false }
+    if !same_specs(lock_specs, with_peer_settings(workspace_specs(project, ms, true), peers)) { return false }
+    // --prod, or a full install after a --prod one: what is linked differs
+    if (read_text("$root/node_modules/.bnpm/.omit") ?? "") != (if o.prod { "dev" } else { "" }) { return false }
     // a different node_modules layout was asked for than the one on disk
     let layout = read_text("$root/node_modules/.bnpm/.layout") ?? "isolated"
     if layout != requested_layout(root, o) { return false }
     // the build approvals changed since the last install: newly approved packages must build
     let policy = bnpm.lock.build_policy_text(build_rules(root, project))
     if policy != (read_text("$root/node_modules/.bnpm/.builds") ?? "") { return false }
-    let hoist_now = if requested_linker(root, o) == "hoisted" { "" } else { std.text.join(hoist_patterns(root, load_npmrc(root, o.registry)), "\n") }
+    let hoist_now = if requested_linker(root, o) == "hoisted" { "" } else { std.text.join(hoist_patterns(root, load_npmrc_for(root, o)), "\n") }
     if hoist_now != (read_text("$root/node_modules/.bnpm/.hoist") ?? "") { return false }
     if !ms.is_empty() { return false }
     for d in project.deps { if is_local(d.spec) || d.spec.starts_with("workspace:") { return false } }
@@ -690,4 +794,25 @@ test "lockfile inputs match whatever their order" {
     let c: Vec<str> = ["dev left-pad 1.3.0", "prod ms 2.1.3"]
     let d: Vec<str> = ["dev left-pad 1.3.0", "prod ms 2.1.3", "ws apps/a peer react *", "ws apps/a peer react *"]
     assert same_specs(a, b) && !same_specs(a, c) && same_specs(a, d) && same_specs(d, a)
+}
+
+test "--prod leaves out what only devDependencies reach, in the root and in members" {
+    let g = bnpm.install.Graph {}
+    let _ = g.add(bnpm.install.Node { key: "app-dep@1.0.0", name: "app-dep", version: "1.0.0", tarball: "", integrity: "", deps: [bnpm.meta.Dep { name: "shared", spec: "shared@1.0.0" }] })
+    let _ = g.add(bnpm.install.Node { key: "shared@1.0.0", name: "shared", version: "1.0.0", tarball: "", integrity: "" })
+    let _ = g.add(bnpm.install.Node { key: "tool@1.0.0", name: "tool", version: "1.0.0", tarball: "", integrity: "", deps: [bnpm.meta.Dep { name: "shared", spec: "shared@1.0.0" }, bnpm.meta.Dep { name: "tool-only", spec: "tool-only@1.0.0" }] })
+    let _ = g.add(bnpm.install.Node { key: "tool-only@1.0.0", name: "tool-only", version: "1.0.0", tarball: "", integrity: "" })
+    let _ = g.add(bnpm.install.Node { key: "member-dep@1.0.0", name: "member-dep", version: "1.0.0", tarball: "", integrity: "" })
+    let _ = g.add(bnpm.install.Node { key: "member-tool@1.0.0", name: "member-tool", version: "1.0.0", tarball: "", integrity: "" })
+    g.root_deps = [bnpm.meta.Dep { name: "app-dep", spec: "app-dep@1.0.0" }, bnpm.meta.Dep { name: "tool", spec: "tool@1.0.0" }]
+    g.importers = [bnpm.install.Importer { path: "packages/a", deps: [bnpm.meta.Dep { name: "member-dep", spec: "member-dep@1.0.0" }, bnpm.meta.Dep { name: "member-tool", spec: "member-tool@1.0.0" }] }]
+    let p = bnpm.lock.Project { deps: [bnpm.meta.Dep { name: "app-dep", spec: "^1.0.0" }], dev_deps: [bnpm.meta.Dep { name: "tool", spec: "^1.0.0" }] }
+    let m = Member { path: "packages/a", project: bnpm.lock.Project { deps: [bnpm.meta.Dep { name: "member-dep", spec: "^1.0.0" }], dev_deps: [bnpm.meta.Dep { name: "member-tool", spec: "^1.0.0" }] } }
+    let out = without_dev(g, p, [m])
+    let skipped: Vec<str> = []
+    for n in out.nodes { if n.skip { skipped.push(n.name.clone()) } }
+    // shared stays: a production dependency needs it too
+    assert skipped == ["tool", "tool-only", "member-tool"]
+    // the input graph (what the lockfile is written from) is left as it was
+    for n in g.nodes { assert !n.skip }
 }

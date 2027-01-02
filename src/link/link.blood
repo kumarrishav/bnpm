@@ -318,8 +318,10 @@ pub fn link(root: str, store: str, g: bnpm.install.Graph, global: bool, local_na
     let vdir = "$nm/.bnpm"
     let made: Set<str> = []
     let _ = try { std.sys.Fs.make_dir_all("$vdir/node_modules")? } catch { std.sys.IoError { .. } => fail LinkError { what: "cannot create $vdir" } }
+    // a skipped package (another platform's optional binary, or a dev-only package under
+    // --prod) has no folder here: one an earlier install left is removed below
     let live: Set<str> = []
-    for n in g.nodes { let _ = live.insert(bnpm.install.key_dir(n.key)) }
+    for n in g.nodes { if !n.skip { let _ = live.insert(bnpm.install.key_dir(n.key)) } }
     // 1+2. per package, in parallel: clone the store dir, then link its dependencies beside it
     // (packages whose signature is unchanged since node_modules was built, and whose
     // directory is still there, need nothing: an add or remove touches only what changed)

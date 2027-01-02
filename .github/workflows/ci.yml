@@ -32,6 +32,7 @@ jobs:
       - run: blood test
       - run: blood build bnpm.main -o bnpm
       - run: tests/e2e.sh ./bnpm
+      - run: tests/registry.sh ./bnpm
   sanitize:
     # the C layer under AddressSanitizer and UndefinedBehaviorSanitizer
     runs-on: ubuntu-24.04

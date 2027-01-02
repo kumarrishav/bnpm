@@ -1,0 +1,439 @@
+/// Project commands (#55): version, pkg, config, create / init <initializer>, unlink, help <cmd>.
+namespace bnpm
+
+// ------------------------------------------------------------------ version
+
+/// The version `bump` leads to from `cur`, as `npm version` computes it: major, minor, patch,
+/// premajor, preminor, prepatch, prerelease (with `preid`), or an explicit version.
+priv fn bumped_version(cur: str, bump: str, preid: str) -> str fails { CliError } {
+    let kinds: Vec<str> = ["major", "minor", "patch", "premajor", "preminor", "prepatch", "prerelease"]
+    if !kinds.contains(bump) {
+        let v = try { bnpm.semver.Version.parse(if bump.trim().starts_with("v") { bump.trim()[1..].clone() } else { bump.trim().clone() })? } catch { bnpm.semver.BadSemver { .. } => fail CliError { what: "bnpm version: \"$bump\" is not a version or one of ${std.text.join(kinds, ", ")}" } }
+        return v.to_str()
+    }
+    let v = try { bnpm.semver.Version.parse(cur)? } catch { bnpm.semver.BadSemver { .. } => fail CliError { what: "bnpm version: package.json's version \"$cur\" is not a valid version" } }
+    let pre0 = if preid.is_empty() { "0" } else { "$preid.0" }
+    let out = v.clone()
+    if bump == "major" {
+        // 2.0.0-rc.1 -> 2.0.0; 1.2.3 -> 2.0.0
+        if !(v.pre != "" && v.minor == 0 && v.patch == 0) { out.major += 1 }
+        out.minor = 0
+        out.patch = 0
+        out.pre = ""
+    } else if bump == "minor" {
+        if !(v.pre != "" && v.patch == 0) { out.minor += 1 }
+        out.patch = 0
+        out.pre = ""
+    } else if bump == "patch" {
+        if v.pre == "" { out.patch += 1 }
+        out.pre = ""
+    } else if bump == "premajor" {
+        out.major += 1
+        out.minor = 0
+        out.patch = 0
+        out.pre = pre0
+    } else if bump == "preminor" {
+        out.minor += 1
+        out.patch = 0
+        out.pre = pre0
+    } else if bump == "prepatch" {
+        out.patch += 1
+        out.pre = pre0
+    } else {
+        // prerelease: a release gets the next patch's first prerelease; a prerelease counts up
+        // (a different --preid starts that id at 0)
+        if v.pre == "" {
+            out.patch += 1
+            out.pre = pre0
+        } else if !preid.is_empty() && v.pre != preid && !v.pre.starts_with("$preid.") {
+            out.pre = pre0
+        } else {
+            let parts: Vec<str> = []
+            for p in v.pre.split(".") { parts.push(p.clone()) }
+            let bumped = false
+            let k = parts.len()
+            while k > 0 && !bumped {
+                k -= 1
+                if all_digits(parts[k]) {
+                    parts[k] = "${(std.num.parse_u64(parts[k]) ?? 0) + 1}"
+                    bumped = true
+                }
+            }
+            if !bumped { parts.push("0") }
+            out.pre = std.text.join(parts, ".")
+        }
+    }
+    out.to_str()
+}
+
+priv fn all_digits(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0..s.len() { if s.byte(i) < '0' || s.byte(i) > '9' { return false } }
+    true
+}
+
+/// Runs the project's `name` script, if it has one (npm's version lifecycle).
+priv fn run_own_script(root: str, p: bnpm.lock.Project, name: str) needs { std.sys.Fs, std.sys.Env, bnpm.sys.Native } fails { CliError } {
+    for s in p.scripts {
+        if s.name != name { continue }
+        let rc = bnpm.sys.Native.run(root, script_cmd(root, name, "version", s.spec), "$root/node_modules/.bin")
+        if rc != 0 { fail CliError { what: "$name script exited $rc" } }
+    }
+}
+
+priv fn git(root: str, args: str) -> i32 needs { bnpm.sys.Native } {
+    bnpm.sys.Native.run(root, "git $args", "")
+}
+
+/// `bnpm version <bump>`: writes the new version to package.json, then, in a git work tree
+/// (unless --no-git-tag-version or .npmrc git-tag-version=false), commits package.json (and
+/// bnpm-lock.json) and tags `v<version>`, running preversion, version and postversion around
+/// it, as `npm version` does. A work tree with uncommitted changes to tracked files is refused.
+priv fn cmd_version(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, bnpm.sys.Native } fails { CliError } {
+    if o.adds.len() != 1 { fail CliError { what: "usage: bnpm version <major|minor|patch|premajor|preminor|prepatch|prerelease|x.y.z> [--preid id] [--no-git-tag-version] [-m message]" } }
+    if o.recursive { fail CliError { what: "bnpm version does not support -r / --filter yet: run it in each member" } }
+    let root = project_root(o)?
+    let pj_path = "$root/package.json"
+    let text = read_text(pj_path) ?? fail CliError { what: "no package.json in $root" }
+    let p = load_project(root)?
+    let next = bumped_version(p.version, o.adds[0], o.preid)?
+    if next == p.version && !o.allow_same { fail CliError { what: "bnpm version: the version is already $next (--allow-same-version to write it anyway)" } }
+    let tag_git = !o.no_git_tag && config_value(root, "git-tag-version") != "false" && git(root, "rev-parse --is-inside-work-tree >/dev/null 2>&1") == 0
+    if tag_git && git(root, "rev-parse --verify HEAD >/dev/null 2>&1") == 0 && git(root, "diff --quiet HEAD -- >/dev/null 2>&1") != 0 {
+        fail CliError { what: "bnpm version: the git working tree has uncommitted changes; commit or stash them first (or use --no-git-tag-version)" }
+    }
+    run_own_script(root, p, "preversion")?
+    // re-read: preversion may have changed package.json
+    let now_text = read_text(pj_path) ?? text
+    let .Some(r) = jroot(now_text) else { fail CliError { what: "package.json is not a JSON object" } }
+    let edited = jset(now_text, r, "\n", "version", jquote(next))
+    let _ = try { std.sys.Fs.write_atomic(pj_path, edited)? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot write package.json" } }
+    std.sys.Stdio.write_out("v$next\n") ?? ()
+    run_own_script(root, p, "version")?
+    if tag_git {
+        let msg = (if o.message.is_empty() { "%s" } else { o.message.clone() }).replace("%s", next)
+        let files = "package.json"
+        if bnpm.sys.Native.kind("$root/bnpm-lock.json") == 2 { files.push(" bnpm-lock.json") }
+        if git(root, "add $files") != 0 { fail CliError { what: "git add $files failed" } }
+        if git(root, "commit -q -m ${shq(msg)}") != 0 { fail CliError { what: "git commit failed" } }
+        if git(root, "tag -m ${shq(msg)} ${shq("v$next")}") != 0 { fail CliError { what: "git tag v$next failed (does it exist already?)" } }
+    }
+    run_own_script(root, p, "postversion")?
+    0
+}
+
+// ------------------------------------------------------------------ pkg
+
+/// Sets `key` to `raw` JSON in the object whose `{` is at `open`, replacing the value it has or
+/// appending a member indented like its siblings (`outer`: the enclosing object's member
+/// separator, used when this one is empty).
+priv fn jset(t: str, open: u64, outer: str, key: str, raw: str) -> str {
+    let ms = jmembers(t, open)
+    for m in ms { if m.key == key { return "${t[0..m.value]}$raw${t[m.end..]}" } }
+    let sep = member_sep(t, open, outer)
+    let entry = "${jquote(key)}${colon_of(t, open, ": ")}$raw"
+    if ms.is_empty() {
+        let close = if sep.contains("\n") { outer.clone() } else { "" }
+        return "${t[0..open + 1]}$sep$entry$close${t[jclose(t, open)..]}"
+    }
+    let last = ms[ms.len() - 1].end
+    "${t[0..last]},$sep$entry${t[last..]}"
+}
+
+/// A `pkg` field path: `scripts.test` -> ["scripts", "test"].
+priv fn field_path(f: str) -> Vec<str> fails { CliError } {
+    if f.is_empty() || f.contains("[") || f.starts_with(".") || f.ends_with(".") || f.contains("..") { fail CliError { what: "bnpm pkg: \"$f\" is not a field path (use dots: scripts.test)" } }
+    let out: Vec<str> = []
+    for s in f.split(".") { out.push(s.clone()) }
+    out
+}
+
+/// The raw JSON at `path` under the object at `open`, if present.
+priv fn jget(t: str, open: u64, path: Vec<str>) -> Option<str> {
+    for m in jmembers(t, open) {
+        if m.key != path[0] { continue }
+        if path.len() == 1 { return .Some(t[m.value..m.end].clone()) }
+        if t.byte(m.value) != '{' { return .None }
+        return jget(t, m.value, path[1..].to_vec())
+    }
+    .None
+}
+
+priv fn jset_path(t: str, open: u64, outer: str, path: Vec<str>, raw: str) -> str fails { CliError } {
+    if path.len() == 1 { return jset(t, open, outer, path[0], raw) }
+    let sep = member_sep(t, open, outer)
+    for m in jmembers(t, open) {
+        if m.key != path[0] { continue }
+        if t.byte(m.value) != '{' { fail CliError { what: "bnpm pkg: ${path[0]} is not an object" } }
+        return jset_path(t, m.value, sep, path[1..].to_vec(), raw)?
+    }
+    let t2 = jset(t, open, outer, path[0], "{}")
+    for m in jmembers(t2, open) {
+        if m.key == path[0] { return jset_path(t2, m.value, sep, path[1..].to_vec(), raw)? }
+    }
+    t2
+}
+
+/// `t` without the member at `path` (unchanged when it is not there).
+priv fn jdelete_path(t: str, open: u64, path: Vec<str>) -> str {
+    let ms = jmembers(t, open)
+    let k: u64 = 0
+    while k < ms.len() && ms[k].key != path[0] { k += 1 }
+    if k == ms.len() { return t.clone() }
+    if path.len() > 1 {
+        if t.byte(ms[k].value) != '{' { return t.clone() }
+        return jdelete_path(t, ms[k].value, path[1..].to_vec())
+    }
+    if ms.len() == 1 { return "${t[0..open + 1]}${t[jclose(t, open)..]}" }
+    if k + 1 < ms.len() { return "${t[0..ms[k].start]}${t[ms[k + 1].start..]}" }
+    "${t[0..ms[k - 1].end]}${t[ms[k].end..]}"
+}
+
+/// `bnpm pkg get [field...]`, `pkg set field=value...` (`--json`: the value is JSON), `pkg delete
+/// field...`, as `npm pkg`. Edits keep the file's formatting.
+priv fn cmd_pkg(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Stdio, bnpm.sys.Native } fails { CliError } {
+    if o.adds.is_empty() { fail CliError { what: "usage: bnpm pkg get [field...] | set <field>=<value>... [--json] | delete <field>..." } }
+    let root = project_root(o)?
+    let pj_path = "$root/package.json"
+    let text = read_text(pj_path) ?? fail CliError { what: "no package.json in $root" }
+    let .Some(r) = jroot(text) else { fail CliError { what: "package.json is not a JSON object" } }
+    let sub = o.adds[0].clone()
+    let args = o.adds[1..].to_vec()
+    if sub == "get" {
+        if args.is_empty() { std.sys.Stdio.write_out("${text.trim()}\n") ?? (); return 0 }
+        if args.len() == 1 {
+            std.sys.Stdio.write_out("${jget(text, r, field_path(args[0])?) ?? "{}"}\n") ?? ()
+            return 0
+        }
+        let out = "{"
+        for i in 0..args.len() {
+            if i > 0 { out.push(",") }
+            out.push("\n  ${jquote(args[i])}: ${jget(text, r, field_path(args[i])?) ?? "null"}")
+        }
+        std.sys.Stdio.write_out("$out\n}\n") ?? ()
+        return 0
+    }
+    let edited = text.clone()
+    if sub == "set" {
+        if args.is_empty() { fail CliError { what: "usage: bnpm pkg set <field>=<value>..." } }
+        for a in args {
+            let eq = a.find("=") ?? fail CliError { what: "bnpm pkg set: \"$a\" needs the form field=value" }
+            let raw = if o.json { a[eq + 1..].trim().clone() } else { jquote(a[eq + 1..].clone()) }
+            if o.json && (raw.is_empty() || jskip(raw, 0) != raw.len()) { fail CliError { what: "bnpm pkg set --json: ${a[eq + 1..]} is not one JSON value" } }
+            let .Some(r2) = jroot(edited) else { fail CliError { what: "package.json is not a JSON object" } }
+            edited = jset_path(edited, r2, "\n", field_path(a[0..eq].clone())?, raw)?
+        }
+    } else if sub == "delete" {
+        if args.is_empty() { fail CliError { what: "usage: bnpm pkg delete <field>..." } }
+        for a in args {
+            let .Some(r2) = jroot(edited) else { fail CliError { what: "package.json is not a JSON object" } }
+            edited = jdelete_path(edited, r2, field_path(a)?)
+        }
+    } else {
+        fail CliError { what: "bnpm pkg: unknown subcommand $sub (get, set or delete)" }
+    }
+    if edited != text {
+        let _ = try { std.sys.Fs.write_atomic(pj_path, edited)? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot write package.json" } }
+    }
+    0
+}
+
+// ------------------------------------------------------------------ config
+
+/// Values .npmrc files hold that must not be printed.
+priv fn secret_key(k: str) -> bool {
+    k.ends_with("_authToken") || k.ends_with("_auth") || k.ends_with("_password") || k.ends_with(":certfile") || k.ends_with(":keyfile") || k == "_authToken" || k == "_auth" || k == "_password"
+}
+
+/// (key, value) pairs of an .npmrc, in file order (comments and sections left out).
+priv fn npmrc_pairs(text: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for line in text.split("\n") {
+        let t = line.trim()
+        if t.is_empty() || t.starts_with(";") || t.starts_with("#") || t.starts_with("[") { continue }
+        let eq = t.find("=") ?? continue
+        out.push((t[0..eq].trim().clone(), t[eq + 1..].trim().clone()))
+    }
+    out
+}
+
+priv fn with_slash(u: str) -> str { if u.ends_with("/") { u.clone() } else { "$u/" } }
+
+priv fn user_npmrc() -> str needs { std.sys.Env } { "${std.sys.Env.var("HOME") ?? "."}/.npmrc" }
+
+/// The project folder config commands use: the project, or this folder outside one.
+priv fn config_root(o: Opts) -> str needs { std.sys.Fs } {
+    try { project_root(o)? } catch { CliError { .. } => try { std.sys.Fs.resolve(o.dir)? } catch { std.sys.IoError { .. } => o.dir.clone() } }
+}
+
+/// A setting as written in the project's .npmrc, else the user's ("" when neither sets it).
+priv fn config_value(root: str, key: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    for f in ["$root/.npmrc", user_npmrc()] {
+        for kv in npmrc_pairs(read_text(f) ?? "") { if kv.0 == key { return kv.1.clone() } }
+    }
+    ""
+}
+
+/// `text` with `key` set to `value` (replacing its line, else appended), or removed when
+/// `value` is None.
+priv fn npmrc_edit(text: str, key: str, value: Option<str>) -> str {
+    let out: Vec<str> = []
+    let done = false
+    for line in text.split("\n") {
+        let t = line.trim()
+        let eq = t.find("=") ?? t.len()
+        if !t.starts_with(";") && !t.starts_with("#") && eq < t.len() && t[0..eq].trim() == key {
+            if value is .Some(v) { if !done { out.push("$key=$v") } }
+            done = true
+            continue
+        }
+        out.push(line.clone())
+    }
+    while !out.is_empty() && out[out.len() - 1].is_empty() { let _ = out.pop() ?? "" }
+    if !done { if value is .Some(v) { out.push("$key=$v") } }
+    if out.is_empty() { "" } else { "${std.text.join(out, "\n")}\n" }
+}
+
+/// `bnpm config get <key>`, `config set <key> <value>` (or key=value), `config delete <key>`,
+/// `config list`. Writes go to ~/.npmrc, as npm's do, or with --location project to the
+/// project's .npmrc. Tokens and passwords are shown as (protected).
+priv fn cmd_config(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, bnpm.sys.Native } fails { CliError } {
+    if o.adds.is_empty() { fail CliError { what: "usage: bnpm config get <key> | set <key> <value> | delete <key> | list  [--location user|project]" } }
+    let root = config_root(o)
+    let sub = o.adds[0].clone()
+    let args = o.adds[1..].to_vec()
+    let loc = if o.location.is_empty() || o.location == "user" || o.location == "global" { "user" } else if o.location == "project" { "project" } else { fail CliError { what: "--location ${o.location}: use user or project" } }
+    let file = if loc == "project" { "$root/.npmrc" } else { user_npmrc() }
+    if sub == "get" {
+        if args.len() != 1 { fail CliError { what: "usage: bnpm config get <key>" } }
+        let k = args[0].clone()
+        let v = config_value(root, k)
+        let shown = if v.is_empty() {
+            if k == "registry" { with_slash(effective_registry(load_npmrc(root, ""))) } else { "undefined" }
+        } else if secret_key(k) { "(protected)" } else { v }
+        std.sys.Stdio.write_out("$shown\n") ?? ()
+        return 0
+    }
+    if sub == "list" || sub == "ls" {
+        let out = ""
+        for (label, f) in [("project", "$root/.npmrc"), ("user", user_npmrc())] {
+            let pairs = npmrc_pairs(read_text(f) ?? "")
+            if pairs.is_empty() { continue }
+            out.push("; $label config $f\n")
+            for kv in pairs { out.push("${kv.0} = ${if secret_key(kv.0) { "(protected)" } else { kv.1.clone() }}\n") }
+            out.push("\n")
+        }
+        out.push("; registry: ${with_slash(effective_registry(load_npmrc(root, "")))}\n")
+        std.sys.Stdio.write_out(out) ?? ()
+        return 0
+    }
+    let text = read_text(file) ?? ""
+    let edited = text.clone()
+    if sub == "set" {
+        // key value, or key=value (several at once)
+        let pairs: Vec<(str, str)> = []
+        if args.len() == 2 && !args[0].contains("=") { pairs.push((args[0].clone(), args[1].clone())) }
+        else {
+            if args.is_empty() { fail CliError { what: "usage: bnpm config set <key> <value>" } }
+            for a in args {
+                let eq = a.find("=") ?? fail CliError { what: "bnpm config set: \"$a\" needs a value (key value, or key=value)" }
+                pairs.push((a[0..eq].clone(), a[eq + 1..].clone()))
+            }
+        }
+        for kv in pairs {
+            if kv.0.is_empty() || kv.0.contains("\n") || kv.1.contains("\n") || kv.0.contains("=") { fail CliError { what: "bnpm config set: invalid key or value" } }
+            edited = npmrc_edit(edited, kv.0.trim(), .Some(kv.1.trim()))
+        }
+    } else if sub == "delete" || sub == "rm" {
+        if args.is_empty() { fail CliError { what: "usage: bnpm config delete <key>..." } }
+        for k in args { edited = npmrc_edit(edited, k, Option<str>.None) }
+    } else {
+        fail CliError { what: "bnpm config: unknown subcommand $sub (get, set, delete or list)" }
+    }
+    if edited == text { return 0 }
+    if bnpm.sys.Native.kind(file) == 0 {
+        // a new file may soon hold a token: readable by its owner only
+        if bnpm.sys.Native.write_file(file, edited, 384) != 0 { fail CliError { what: "cannot write $file" } }
+    } else {
+        let _ = try { std.sys.Fs.write_atomic(file, edited)? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot write $file" } }
+    }
+    // a file with a token or password in it stays readable by its owner only (the atomic
+    // rewrite above creates a new file with the default mode)
+    for kv in npmrc_pairs(edited) { if secret_key(kv.0) { let _ = bnpm.sys.Native.chmod(file, 384) } }
+    0
+}
+
+// ------------------------------------------------------------------ create / init <initializer>
+
+/// The package `npm init <initializer>` runs: foo -> create-foo, @scope -> @scope/create,
+/// @scope/foo -> @scope/create-foo (a version stays attached).
+priv fn initializer_package(arg: str) -> str {
+    let (name, range) = split_add(arg)
+    let ver = if range == "latest" && !arg.ends_with("@latest") { "" } else { "@$range" }
+    if name.starts_with("@") {
+        let slash = name.find("/") ?? return "$name/create$ver"
+        return "${name[0..slash + 1]}create-${name[slash + 1..]}$ver"
+    }
+    "create-$name$ver"
+}
+
+/// `bnpm create <x> [args]` and `bnpm init <x> [args]`: run the `create-<x>` package, as npm,
+/// pnpm and Bun do.
+priv fn cmd_create(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, bnpm.sys.Native } fails { CliError } {
+    if o.rest.is_empty() || o.rest[0].starts_with("-") { fail CliError { what: "usage: bnpm create <initializer> [args...] (runs create-<initializer>)" } }
+    let rest: Vec<str> = [initializer_package(o.rest[0])]
+    for i in 1..o.rest.len() { rest.push(o.rest[i].clone()) }
+    cmd_dlx(Opts { cmd: "dlx", rest, ..o.clone() })?
+}
+
+// ------------------------------------------------------------------ unlink
+
+/// `bnpm unlink`: unregister this package from `bnpm link`. `bnpm unlink <name>...`: remove the
+/// link `bnpm link <name>` made in this project and install again, so a dependency package.json
+/// lists comes back from the registry (as `pnpm unlink` does; package.json is not changed).
+priv fn cmd_unlink(o: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, bnpm.sys.Native } fails { CliError } {
+    let root = project_root(o)?
+    if o.adds.is_empty() {
+        let p = load_project(root)?
+        let reg = "${store_root()}/links/${p.name.replace("/", "+")}"
+        if p.name.is_empty() || bnpm.sys.Native.kind(reg) == 0 { fail CliError { what: "this package is not registered with bnpm link" } }
+        let _ = bnpm.sys.Native.unlink(reg)
+        std.sys.Stdio.write_out("Unregistered ${p.name}\n") ?? ()
+        return 0
+    }
+    for name in o.adds {
+        if !bnpm.meta.valid_name(name) { fail CliError { what: "invalid package name \"$name\"" } }
+        let path = "$root/node_modules/$name"
+        // installed packages are symlinks too (into node_modules/.bnpm or the global store); a
+        // `bnpm link` points anywhere else
+        let buf: Vec<u8> = Vec.filled(4096, 0u8)
+        let k = bnpm.sys.Native.readlink(path, mut buf)
+        let target = if k > 0 { std.text.from_utf8_slice(buf[0..k.to_u64()]) ?? "" } else { "" }
+        if bnpm.sys.Native.kind(path) != 3 || target.is_empty() || target.contains(".bnpm/") || target.starts_with(store_root()) {
+            fail CliError { what: "$name is not linked in this project (bnpm link <name> makes such a link)" }
+        }
+        let _ = bnpm.sys.Native.unlink(path)
+    }
+    install(Opts { cmd: "install", adds: [], relink: true, ..o.clone() })?
+}
+
+// ------------------------------------------------------------------ help <command>
+
+/// `bnpm help <command>`: the lines of the help text about that command.
+priv fn command_help(cmd: str) -> str {
+    let out = ""
+    let inside = false
+    for line in HELP.split("\n") {
+        let t = line.trim().clone()
+        if t.starts_with("bnpm ") {
+            let words: Vec<str> = []
+            let after = t[5..].clone()
+            for w in after.split(" ") { if !w.is_empty() { words.push(w.clone()) } }
+            inside = !words.is_empty() && (words[0] == cmd || words[0].split("|").contains(cmd) || (words.len() > 2 && words[1] == "|" && words[2] == cmd))
+        } else if t.is_empty() || !line.starts_with("                  ") {
+            inside = false
+        }
+        if inside { out.push("$line\n") }
+    }
+    out
+}
