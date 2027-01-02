@@ -130,6 +130,17 @@ rm -rf node_modules; "$bin" install --prod >/dev/null 2>&1; cmp -s bnpm-lock.jso
 echo '{"name":"prune","version":"1.0.0","dependencies":{"ms":"2.1.3","is-odd":"3.0.1"},"devDependencies":{"left-pad":"1.3.0"}}' > package.json
 if "$bin" prune >/dev/null 2>&1; then fail "prune with a lockfile out of date should fail"; fi; ok
 
+step "npm and pnpm flags: --force reinstalls, --include=dev wins over --omit, --shamefully-hoist, output flags"
+cd "$work/prune"; echo '{"name":"prune","version":"1.0.0","dependencies":{"ms":"2.1.3"},"devDependencies":{"left-pad":"1.3.0"}}' > package.json
+"$bin" install >/dev/null 2>&1; touch node_modules/.bnpm/ms@2.1.3/node_modules/ms/marker
+"$bin" install --force >/dev/null 2>&1; [ ! -e node_modules/.bnpm/ms@2.1.3/node_modules/ms/marker ] || fail "--force did not reinstall"; req . ms
+"$bin" install --omit=dev --include=dev >/dev/null 2>&1; req . left-pad
+echo '{"name":"prune","version":"1.0.0","dependencies":{"is-odd":"3.0.1"}}' > package.json
+"$bin" install --shamefully-hoist >/dev/null 2>&1; [ -e node_modules/is-number ] || fail "--shamefully-hoist did not hoist is-number"
+"$bin" install >/dev/null 2>&1; [ ! -e node_modules/is-number ] || fail "a plain install kept the shamefully hoisted is-number"
+"$bin" install --no-fund --no-audit --no-progress --no-color --foreground-scripts -q >/dev/null 2>&1 || fail "output-only flags should be accepted"
+if "$bin" install --dry-run >/dev/null 2>&1; then fail "install --dry-run is not supported and should fail"; fi; ok
+
 step "dedupe gives each range the highest locked version; --check reports without writing"
 mkdir -p "$work/dedupe"; cd "$work/dedupe"
 echo '{"name":"dd","version":"1.0.0","dependencies":{"ms":"2.1.2","debug":"4.1.1"}}' > package.json; "$bin" install >/dev/null 2>&1
@@ -274,6 +285,7 @@ echo '{"name":"rc","version":"1.0.0","pnpm":{"packageExtensions":{"debug@4":{"de
 printf 'save-exact=true\npackage-lock=false\n' > .npmrc
 "$bin" add debug@^4.3.0 >/dev/null; has package.json '"debug":"4.'; lacks package.json '"debug":"^'
 [ ! -e bnpm-lock.json ] || fail "package-lock=false still wrote a lockfile"
+"$bin" install >/dev/null 2>&1; [ ! -e bnpm-lock.json ] || fail "package-lock=false wrote node_modules' copy of the lockfile"
 ls node_modules/.bnpm | grep -q '^left-pad@1.3.0$' || fail "packageExtensions did not add left-pad"; ok
 
 # --- a workspace ------------------------------------------------------------------------

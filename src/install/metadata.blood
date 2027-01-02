@@ -47,7 +47,7 @@ priv fn meta_work(j: MetaJob, cfg: Config, now_ms: i64) -> MetaResult needs { st
         p.pinned = true
         p.tags = []
     }
-    if !cfg.prefer_offline && now_ms - ts > 300_000 {
+    if cfg.prefer_online || (!cfg.prefer_offline && now_ms - ts > 300_000) {
         return MetaResult { name: j.name.clone(), pack: .Some(p), from_cache: true, err: "", stale: true }
     }
     MetaResult { name: j.name.clone(), pack: .Some(p), from_cache: true, err: "" }

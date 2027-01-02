@@ -57,6 +57,18 @@ priv struct Opts {
     allow_same: bool = false
     /// config: --location user|project
     location: str = ""
+    /// .npmrc settings given as flags (--legacy-peer-deps, --shamefully-hoist, ...): applied
+    /// after the .npmrc files, as npm lets the command line override them
+    settings: Vec<str> = []
+    /// --force: relink every package instead of only what changed
+    force: bool = false
+    /// --engine-strict / --ignore-engines: fail on, or skip, engines.node mismatches
+    engine_strict: bool = false
+    ignore_engines: bool = false
+    /// --pure-lockfile (Yarn): read bnpm-lock.json but never write it
+    lock_readonly: bool = false
+    /// --prefer-online: check every cached package document with the registry before using it
+    prefer_online: bool = false
 
     /// bnpm import: resolve from another package manager's lockfile even if bnpm-lock.json exists
     import_lock: bool = false
@@ -107,7 +119,8 @@ priv fn takes_value(f: str) -> bool {
     f == "--depth" || f == "--minimum-release-age" || f == "--linker" || f == "--tag" || f == "--access" ||
     f == "--audit-level" || f == "--filter" || f == "--save-prefix" || f == "--registry" || f == "--omit" ||
     f == "--workspace" || f == "--dir" || f == "--prefix" || f == "--loglevel" || f == "--reporter" ||
-    f == "--workspace-concurrency" || f == "--network-concurrency" || f == "--preid" || f == "--message" || f == "--location"
+    f == "--workspace-concurrency" || f == "--network-concurrency" || f == "--preid" || f == "--message" || f == "--location" ||
+    f == "--include"
 }
 
 priv fn parse_args(args0: Vec<str>) -> Opts fails { CliError } {
@@ -121,6 +134,8 @@ priv fn parse_args(args0: Vec<str>) -> Opts fails { CliError } {
         if !first && passthrough(o.cmd) {
             // npm reads --if-present itself, wherever it appears before `--`
             if o.cmd == "run" && a == "--if-present" && !o.rest.contains("--") { o.if_present = true; continue }
+            // npm reads its own output flags before the script name: `npm run --silent build`
+            if o.cmd == "run" && o.rest.is_empty() && (a == "--silent" || a == "-s") { o.quiet = true; continue }
             o.rest.push(a)
             continue
         }
@@ -224,6 +239,34 @@ priv fn parse_args(args0: Vec<str>) -> Opts fails { CliError } {
         else if a == "--no-git-tag-version" { o.no_git_tag = true }
         else if a == "--allow-same-version" { o.allow_same = true }
         else if a == "--location" { o.location = args[i].clone(); i += 1 }
+        // npm and pnpm settings that are also flags
+        else if a == "--legacy-peer-deps" { o.settings.push("legacy-peer-deps=true") }
+        else if a == "--strict-peer-deps" || a == "--strict-peer-dependencies" { o.settings.push("strict-peer-dependencies=true") }
+        else if a == "--shamefully-hoist" { o.settings.push("shamefully-hoist=true") }
+        else if a == "--no-package-lock" || a == "--no-lockfile" { o.settings.push("lockfile=false") }
+        else if a == "--engine-strict" { o.engine_strict = true }
+        else if a == "--ignore-engines" { o.ignore_engines = true }
+        else if a == "--pure-lockfile" { o.lock_readonly = true }
+        else if a == "--resolution-only" { o.lockfile_only = true }
+        else if a == "--prefer-online" { o.prefer_online = true }
+        else if a == "-f" || a == "--force" { o.force = true }
+        else if a == "--include" {
+            let what = args[i].clone()
+            i += 1
+            if what == "dev" { o.prod = false } else if what == "optional" { o.no_optional = false } else if what == "peer" { o.omit_peer = false } else if what != "prod" { fail CliError { what: "--include $what is not supported (dev, optional, peer or prod)" } }
+        }
+        else if a == "--production=false" { o.prod = false }
+        else if a == "--production=true" { o.prod = true }
+        else if a == "--frozen-lockfile=false" { o.frozen = false }
+        else if a == "--frozen-lockfile=true" { o.frozen = true }
+        else if a == "-q" || a == "--quiet" { o.quiet = true }
+        // npm output and prompt settings with nothing to change in bnpm (it shows no funding
+        // notices, progress bars or colours, runs scripts in the foreground, asks nothing, and
+        // audits only when asked); -S/--save is what add does anyway; --install-links is how
+        // bnpm installs file: folders already
+        else if a == "--no-fund" || a == "--fund=false" || a == "--no-audit" || a == "--audit=false" || a == "--no-progress" || a == "--progress=false" ||
+            a == "--color" || a == "--no-color" || a == "--color=false" || a == "--color=always" || a == "--color=true" || a == "--foreground-scripts" || a == "--yes" || a == "-y" ||
+            a == "--non-interactive" || a == "--save" || a == "-S" || a == "--install-links" { }
         else if a == "--no-save" { o.no_save = true }
         else if a == "--lockfile-only" || a == "--package-lock-only" { o.lockfile_only = true }
         else if a == "--ignore-workspace" { o.ignore_workspace = true }

@@ -59,6 +59,12 @@ Each bnpm command next to its pnpm, Bun and npm equivalent.
 | `--no-frozen-lockfile`, `--prefer-frozen-lockfile` | Accepted for pnpm scripts; bnpm already updates the lockfile only when `package.json` changed |
 | `--lockfile-only` | Resolve and write `bnpm-lock.json` without touching `node_modules` (npm: `--package-lock-only`). Packages are still downloaded into the store, so a later install needs no network |
 | `--ignore-workspace` | Install the current folder as a project of its own, with its own lockfile, even inside a workspace |
+| `--force`, `-f` | Remove `node_modules` and install it again from the lockfile (approved builds run again) |
+| `--legacy-peer-deps`, `--strict-peer-deps`, `--shamefully-hoist`, `--no-package-lock` | The `.npmrc` setting of the same name, for this command |
+| `--include dev\|optional\|peer` | Undo an `--omit` (npm), also `--production=false` |
+| `--engine-strict`, `--ignore-engines` | Fail on, or skip, an `engines.node` that the `node` on PATH does not satisfy |
+| `--prefer-online` | Check every cached package document with the registry before using it |
+| `--resolution-only`, `--pure-lockfile` | pnpm's `--lockfile-only`; Yarn's "read the lockfile, never write it" |
 | `--network-concurrency <n>` | Use at most `n` connections to the registry (default 64) |
 
 Every flag that takes a value also accepts `--flag=value`.

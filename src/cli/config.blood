@@ -25,10 +25,10 @@ priv fn effective_registry(rc: bnpm.npmrc.NpmRc) -> str needs { std.sys.Env } {
     std.sys.Env.var("BNPM_REGISTRY") ?? (if rc.registry.is_empty() { "https://registry.npmjs.org" } else { rc.registry[0..rc.registry.len() - 1].clone() })
 }
 
-priv fn memo_key(root: str, specs: Vec<str>, p: bnpm.lock.Project, include_dev: bool, registry: str) -> str needs { std.sys.Fs, std.sys.Env, bnpm.sys.Native } {
+priv fn memo_key(root: str, specs: Vec<str>, p: bnpm.lock.Project, include_dev: bool, o: Opts) -> str needs { std.sys.Fs, std.sys.Env, bnpm.sys.Native } {
     let text = std.text.join(specs, "\n")
     // every registry the resolution can come from: a different .npmrc must not reuse it
-    let rc = load_npmrc(root, registry)
+    let rc = load_npmrc_for(root, o)
     text.push("\ndev=${include_dev}\nregistry=${effective_registry(rc)}")
     for sc in rc.scopes { text.push("\nscope ${sc.name} ${sc.spec}") }
     text.push("\nplatform=${bnpm.install.host_os()}/${bnpm.install.host_cpu()}/${bnpm.install.host_libc()}\nbnpm=$VERSION")
@@ -340,6 +340,14 @@ priv fn min_release_age_ms(root: str, o: Opts) -> i64 needs { std.sys.Fs, std.sy
 }
 
 /// ~/.npmrc, then the project's .npmrc on top, then `--registry` (`registry`, when not "").
+/// load_npmrc for a command: .npmrc files, then the settings its flags give (--legacy-peer-deps,
+/// --shamefully-hoist, --no-package-lock, ...), which win as on npm's command line.
+priv fn load_npmrc_for(root: str, o: Opts) -> bnpm.npmrc.NpmRc needs { std.sys.Fs, std.sys.Env } {
+    let rc = load_npmrc(root, o.registry)
+    if !o.settings.is_empty() { bnpm.npmrc.apply(mut rc, std.text.join(o.settings, "\n")) }
+    rc
+}
+
 priv fn load_npmrc(root: str, registry: str) -> bnpm.npmrc.NpmRc needs { std.sys.Fs, std.sys.Env } {
     let rc = bnpm.npmrc.NpmRc {}
     if std.sys.Env.var("HOME") is .Some(home) {
@@ -526,7 +534,7 @@ priv fn node_version() -> str needs { std.sys.Env, std.sys.Process, bnpm.sys.Nat
 /// `engines.node` of the project and its members against the `node` on PATH, as npm and pnpm
 /// check them: a warning, or an error with `engine-strict=true`. Node is only started when a
 /// range is declared.
-priv fn check_engines(root: str, members: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, bnpm.sys.Native } fails { CliError } {
+priv fn check_engines(root: str, members: Vec<str>, o: Opts) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, bnpm.sys.Native } fails { CliError } {
     let wants: Vec<(str, str)> = []
     let own = try { engines_node(read_text("$root/package.json") ?? "{}")? } catch { std.json.Bad { .. } => fail CliError { what: "package.json is not valid JSON" } }
     if !own.is_empty() { wants.push(("package.json", own)) }
@@ -534,10 +542,10 @@ priv fn check_engines(root: str, members: Vec<str>) needs { std.sys.Fs, std.sys.
         let r = try { engines_node(read_text("$root/$m/package.json") ?? "{}")? } catch { std.json.Bad { .. } => fail CliError { what: "$m/package.json is not valid JSON" } }
         if !r.is_empty() { wants.push(("$m/package.json", r)) }
     }
-    if wants.is_empty() { return }
+    if wants.is_empty() || o.ignore_engines { return }
     let have = node_version()
     if have.is_empty() { return }
-    let strict = engine_strict(root)
+    let strict = engine_strict(root) || o.engine_strict
     for w in wants {
         let ok = try { bnpm.semver.Range.parse(w.1)?.test(bnpm.semver.Version.parse(have)?) } catch { bnpm.semver.BadSemver { .. } => true }
         if ok { continue }

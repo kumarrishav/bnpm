@@ -36,6 +36,19 @@ a minor or patch release may contain breaking changes, which are listed under **
   registry version returns; `bnpm unlink` in a linked package unregisters it (#55).
 - Aliases: `t` / `tst` (run the test script), `explain` (why), `rb` (rebuild), `ddp`
   (dedupe); `bnpm help <command>` shows one command's help (#55).
+- More npm, pnpm and Yarn flags (#51):
+  - `--force` (`-f`) reinstalls: `node_modules` is removed and built again from the lockfile,
+    and approved install scripts run again;
+  - `--legacy-peer-deps`, `--strict-peer-deps`, `--shamefully-hoist` and `--no-package-lock`
+    (Yarn: `--no-lockfile`) work like the .npmrc settings of the same name, for one command;
+  - `--include dev|optional|peer` (wins over `--omit`), `--production=false`,
+    `--frozen-lockfile=false`, `--engine-strict`, `--ignore-engines`, `--prefer-online`
+    (check every cached package document with the registry), `--resolution-only` (pnpm's
+    `--lockfile-only`), `--pure-lockfile` (Yarn: read the lockfile, never write it),
+    `-q`/`--quiet`, and `run --silent <script>`;
+  - accepted with nothing to change: `--no-fund`, `--no-audit`, `--no-progress`, `--color`,
+    `--no-color`, `--foreground-scripts`, `--yes`, `--non-interactive`, `--save`, `-S`,
+    `--install-links` (bnpm already installs `file:` folders that way).
 
 ### Fixed
 
@@ -46,6 +59,8 @@ a minor or patch release may contain breaking changes, which are listed under **
   full install resolved them again. The lockfile now always describes devDependencies too,
   as npm's does; `--prod` only changes what is put in `node_modules`. A lockfile an earlier
   `install --prod` wrote still works with `ci --prod`, and a plain install completes it.
+- With `lockfile=false` / `package-lock=false` in .npmrc, an install with `node_modules`
+  already in place still wrote `bnpm-lock.json` (from the copy `node_modules` keeps).
 
 ## 0.4.4 — 2027-01-02
 

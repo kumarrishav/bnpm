@@ -60,7 +60,7 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
     let t0 = now()
     let root = try { std.sys.Fs.resolve(o0.dir)? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot resolve ${o0.dir}" } }
     // .npmrc defaults (save-exact, save-prefix, ignore-scripts) under the command line's flags
-    let o = with_npmrc_defaults(o0, load_npmrc(root, o0.registry))
+    let o = with_npmrc_defaults(o0, load_npmrc_for(root, o0))
     let pj_path = "$root/package.json"
     let pj_text = read_text(pj_path) ?? fail CliError { what: "no package.json in $root (run `bnpm init`)" }
     let original_pj = pj_text.clone()
@@ -89,7 +89,7 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
     // build approvals from package.json and pnpm-workspace.yaml, as one policy
     project.trusted = build_rules(root, project)
     // peers not auto-installed (#52): the project's own peers are neither installed nor inputs
-    let peers = peer_policy(root, o, load_npmrc(root, o.registry))
+    let peers = peer_policy(root, o, load_npmrc_for(root, o))
     if !peers.auto { project = without_own_peers(project) }
     // `update --latest`: resolve the named (or all) direct deps at their latest version and
     // write `^<version>` back afterwards.
@@ -111,7 +111,7 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
     if !peers.auto { for k in 0..ms.len() { ms[k].project = without_own_peers(ms[k].project) } }
     let member_paths: Vec<str> = []
     for m in ms { member_paths.push(m.path.clone()) }
-    check_engines(root, member_paths)?
+    check_engines(root, member_paths, o)?
     if !o.quiet {
         let ignored = ignored_settings(root)
         if !ignored.is_empty() { std.sys.Stdio.eprintln("warn: $ignored") }
@@ -136,7 +136,7 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
     let specs = with_peer_settings(workspace_specs(project, ms, include_dev), peers)
     let lock_path = "$root/bnpm-lock.json"
     // lockfile=false / package-lock=false: no bnpm-lock.json is read or written
-    let use_lockfile = load_npmrc(root, o.registry).lockfile
+    let use_lockfile = load_npmrc_for(root, o).lockfile
     let lock_text = if use_lockfile { read_text(lock_path) ?? "" } else { "" }
     // Another package manager's lockfile (#42): with no bnpm-lock.json (or for `bnpm import`),
     // resolve to the versions it recorded, so switching to bnpm upgrades nothing. Not for ci
@@ -189,7 +189,7 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
     // Resolution memo: with no lockfile, reuse the resolution of these exact inputs when it is
     // as fresh as cached metadata may be (5 minutes) - the same answer a resolution would give.
     // (the key reads every member again, so it is only computed when there is no lockfile)
-    let memo_path = if lock_text.is_empty() { "${store_root()}/memo/${memo_key(root, specs, project, include_dev, o.registry)}" } else { "" }
+    let memo_path = if lock_text.is_empty() { "${store_root()}/memo/${memo_key(root, specs, project, include_dev, o)}" } else { "" }
     let from_memo = false
     // (A minimum release age changes which versions are allowed, so it never uses the memo.)
     if lock_text.is_empty() && !o.update && !o.frozen && imported.is_empty() && min_release_age_ms(root, o) == 0 && (std.sys.Env.var("BNPM_RESOLUTION_MEMO") ?? "1") != "0" {
@@ -227,7 +227,7 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
         if o.relink { fail CliError { what: "bnpm ${if o.rebuild { "rebuild" } else { "prune" }} installs exactly what bnpm-lock.json lists, and it is missing or out of date with package.json: run bnpm install first" } }
         fail CliError { what: "bnpm-lock.json is missing or out of date with package.json (--frozen-lockfile)" }
     }
-    let rc = load_npmrc(root, o.registry)
+    let rc = load_npmrc_for(root, o)
     // Known before resolving: will this project get the project-local layout? (Next.js,
     // patches, --no-global-store.) Then workers copy packages into it as they unpack.
     let want_global = global_store_requested(root, o) && project.patches.is_empty()
@@ -249,7 +249,7 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
         imported_from: imported_from.clone(),
         pin_race: (std.sys.Env.var("BNPM_PIN_RACE") ?? "1") != "0",
         // install only: add and update look for current versions, so they revalidate first
-        swr: o.cmd == "install" && !o.update && (std.sys.Env.var("BNPM_STALE_WHILE_REVALIDATE") ?? "1") != "0",
+        swr: o.cmd == "install" && !o.update && !o.prefer_online && (std.sys.Env.var("BNPM_STALE_WHILE_REVALIDATE") ?? "1") != "0",
         pin_family: (std.sys.Env.var("BNPM_PIN_FAMILY") ?? "1") != "0",
         min_age_ms: min_release_age_ms(root, o),
         optional_meta: meta_optional_names(project, ms),
@@ -262,6 +262,7 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
         registry: default_registry,
         store: store_root(),
         prefer_offline: o.prefer_offline,
+        prefer_online: o.prefer_online,
         include_dev,
         include_optional: !o.no_optional,
         verbose: o.verbose,
@@ -312,14 +313,15 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
     // changed build approvals: newly approved packages must build (see run_scripts)
     let builds_ok = o.ignore_scripts || (read_text("$root/node_modules/.bnpm/.builds") ?? "") == bnpm.lock.build_policy_text(project.trusted)
     // changed public-hoist patterns relink (#52)
-    let hoist_now = if requested_linker(root, o) == "hoisted" { "" } else { std.text.join(hoist_patterns(root, load_npmrc(root, o.registry)), "\n") }
+    let hoist_now = if requested_linker(root, o) == "hoisted" { "" } else { std.text.join(hoist_patterns(root, load_npmrc_for(root, o)), "\n") }
     let hoist_ok = (read_text("$root/node_modules/.bnpm/.hoist") ?? "") == hoist_now
     // what the last install left out of node_modules (--prod: "dev")
     let omit_path = "$root/node_modules/.bnpm/.omit"
     let omit_now = if o.prod { "dev" } else { "" }
     let omit_ok = (read_text(omit_path) ?? "") == omit_now
-    if fresh && !from_memo && !o.relink && same_layout && omit_ok && (read_text(state_path) ?? "") == lock_text && links_ok && builds_ok && hoist_ok {
-        if from_hidden {
+    if fresh && !from_memo && !o.relink && !o.force && same_layout && omit_ok && (read_text(state_path) ?? "") == lock_text && links_ok && builds_ok && hoist_ok {
+        // (lockfile=false / package-lock=false: never written, also not from node_modules' copy)
+        if from_hidden && use_lockfile {
             let _ = try { std.sys.Fs.write_atomic(lock_path, lock_text)? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot write bnpm-lock.json" } }
         }
         if !o.quiet { std.sys.Stdio.write_out("Already up to date (${now() - t0}ms)\n") ?? () }
@@ -393,11 +395,11 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
     // inputs: another project with the same package.json must not reuse them
     if !from_memo && !fresh && bumped.is_empty() && imported.is_empty() && min_release_age_ms(root, o) == 0 {
         bnpm.sys.best_effort_mkdirs("${store_root()}/memo")
-        let mp = if memo_path.is_empty() { "${store_root()}/memo/${memo_key(root, specs, project, include_dev, o.registry)}" } else { memo_path.clone() }
+        let mp = if memo_path.is_empty() { "${store_root()}/memo/${memo_key(root, specs, project, include_dev, o)}" } else { memo_path.clone() }
         bnpm.sys.best_effort_write(mp, "${now()}\n$new_lock")
     }
     // --frozen-lockfile / ci never rewrite the lockfile (it already matched package.json)
-    if new_lock != disk_lock && !o.frozen && use_lockfile && !o.no_save {
+    if new_lock != disk_lock && !o.frozen && use_lockfile && !o.no_save && !o.lock_readonly {
         let _ = try { std.sys.Fs.write_atomic(lock_path, new_lock)? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot write bnpm-lock.json" } }
     }
     if pj_text != original_pj && !o.frozen && !o.no_save {
@@ -430,6 +432,11 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
     let global = want_global && !runs_scripts
     let local_names: Vec<str> = []
     let hoisted = hoisted_layout(root, o, cfg.npmrc)
+    // --force: a clean node_modules, every package copied and linked again (and approved
+    // builds run again), from the same lockfile
+    if o.force {
+        try { std.sys.Fs.remove_tree("$root/node_modules")? } catch { std.sys.IoError { .. } => if bnpm.sys.Native.kind("$root/node_modules") != 0 { fail CliError { what: "cannot remove node_modules for --force" } } }
+    }
     // leaving a hoisted layout: its real package folders would block the isolated links
     if !hoisted && (read_text("$root/node_modules/.bnpm/.layout") ?? "") == "hoisted" {
         try { std.sys.Fs.remove_tree("$root/node_modules")? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot remove node_modules to leave the hoisted layout: delete it and install again" } }
@@ -439,8 +446,9 @@ priv fn install(o0: Opts) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env
     } else {
         // what the previous install built, by package signature (from node_modules' own lockfile)
         let unchanged: Set<str> = []
-        // after a --prod install the dev packages are in the old lockfile but not on disk
-        if same_layout && omit_ok {
+        // after a --prod install the dev packages are in the old lockfile but not on disk;
+        // --force relinks everything
+        if same_layout && omit_ok && !o.force {
             if read_text(state_path) is .Some(prev) {
                 if (try { Option.Some(bnpm.lock.read(prev)?.graph) } catch { bnpm.lock.LockError { .. } => Option<bnpm.install.Graph>.None }) is .Some(pg) {
                     for i in 0..pg.nodes.len() { if !pg.nodes[i].skip { let _ = unchanged.insert(bnpm.link.signature(pg, i)) } }
@@ -661,13 +669,15 @@ priv fn requests(root: str, project: bnpm.lock.Project, ms: Vec<Member>, include
 /// matches the lockfile, which matches package.json.
 priv fn up_to_date(o: Opts) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, bnpm.sys.Native } {
     let t0 = now()
+    // --force relinks everything
+    if o.force { return false }
     let root = try { std.sys.Fs.resolve(o.dir)? } catch { std.sys.IoError { .. } => return false }
     let state = read_text("$root/node_modules/.bnpm/.state") ?? return false
     let lock_text = read_text("$root/bnpm-lock.json") ?? return false
     if state != lock_text { return false }
     let pj_text = read_text("$root/package.json") ?? return false
     let project = try { bnpm.lock.read_project(pj_text)? } catch { bnpm.lock.LockError { .. } => return false }
-    let peers = peer_policy(root, o, load_npmrc(root, o.registry))
+    let peers = peer_policy(root, o, load_npmrc_for(root, o))
     if !peers.auto { project = without_own_peers(project) }
     let lock_specs = try { bnpm.lock.read_specs(lock_text)? } catch { bnpm.lock.LockError { .. } => return false }
     let ms = (if o.ignore_workspace { [] } else { members(root, project) })
@@ -681,7 +691,7 @@ priv fn up_to_date(o: Opts) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Std
     // the build approvals changed since the last install: newly approved packages must build
     let policy = bnpm.lock.build_policy_text(build_rules(root, project))
     if policy != (read_text("$root/node_modules/.bnpm/.builds") ?? "") { return false }
-    let hoist_now = if requested_linker(root, o) == "hoisted" { "" } else { std.text.join(hoist_patterns(root, load_npmrc(root, o.registry)), "\n") }
+    let hoist_now = if requested_linker(root, o) == "hoisted" { "" } else { std.text.join(hoist_patterns(root, load_npmrc_for(root, o)), "\n") }
     if hoist_now != (read_text("$root/node_modules/.bnpm/.hoist") ?? "") { return false }
     if !ms.is_empty() { return false }
     for d in project.deps { if is_local(d.spec) || d.spec.starts_with("workspace:") { return false } }

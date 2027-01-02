@@ -44,6 +44,8 @@ pub struct Config {
     pub registry: str
     pub store: str
     pub prefer_offline: bool = false
+    /// --prefer-online: every cached package document is checked with the registry first
+    pub prefer_online: bool = false
     pub include_dev: bool = true
     pub include_optional: bool = true
     pub verbose: bool = false
