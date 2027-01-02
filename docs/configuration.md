@@ -15,7 +15,7 @@ bnpm reads the same files as npm and pnpm, so existing projects need no changes.
 | `pnpm.packageExtensions` | Dependencies a package forgot to declare: `{"react-redux@7": {"peerDependencies": {"react-dom": "*"}}}`. The key is a name or `name@range`; `dependencies`, `optionalDependencies` and `peerDependencies` can be added, and the package's own entries win. |
 | `workspaces` (array or `{ packages, catalog, catalogs }`) | Workspace members and Bun-style catalogs. |
 | `engines.node` | Checked against the `node` on `PATH` for the project and each workspace member: a warning, or an error with `engine-strict=true` in `.npmrc`. |
-| `packageManager` | `"bnpm@0.4.4"`: a warning when this bnpm is not a compatible version (`^0.4.4`; before 1.0 a different minor version is not), and bnpm installs anyway. Another package manager (`"pnpm@10.…"`): a warning, and bnpm installs anyway. |
+| `packageManager` | `"bnpm@0.5.0"`: a warning when this bnpm is not a compatible version (`^0.5.0`; before 1.0 a different minor version is not), and bnpm installs anyway. Another package manager (`"pnpm@10.…"`): a warning, and bnpm installs anyway. |
 | `devEngines` | npm's `devEngines.packageManager` and `devEngines.runtime` (`node`), an object or a list. A version that does not match is a warning, or an error with `engine-strict=true` or `"onFail": "error"`; `"onFail": "ignore"` skips the check. Naming only other package managers is a warning. |
 | `publishConfig.registry` | Where `bnpm publish` goes. |
 
