@@ -21,7 +21,7 @@ jobs:
           node-version: 24
       - name: Install bnpm
         run: |
-          curl -fsSL https://raw.githubusercontent.com/kumarrishav/bnpm/main/install.sh | BNPM_VERSION=v0.4.1 sh
+          curl -fsSL https://raw.githubusercontent.com/kumarrishav/bnpm/main/install.sh | BNPM_VERSION=v0.4.2 sh
           echo "$HOME/.bnpm/bin" >> "$GITHUB_PATH"
       - uses: actions/cache@v4
         with:
