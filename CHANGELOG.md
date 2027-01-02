@@ -49,6 +49,15 @@ a minor or patch release may contain breaking changes, which are listed under **
   - accepted with nothing to change: `--no-fund`, `--no-audit`, `--no-progress`, `--color`,
     `--no-color`, `--foreground-scripts`, `--yes`, `--non-interactive`, `--save`, `-S`,
     `--install-links` (bnpm already installs `file:` folders that way).
+- Registry and account commands (#54): `bnpm view <pkg>[@version|@range|@tag] [field...]`
+  (also `info`, `show`; `--json`), `search`, `whoami`, `login` (npm's web login, or
+  `--auth-type legacy` with a user name and password; the token goes to `~/.npmrc`, readable
+  by its owner only), `logout` (revokes the token and removes it), `dist-tag ls|add|rm`,
+  `deprecate <pkg>[@range] "<message>"` (`""` lifts it), `owner ls|add|rm` and
+  `unpublish <pkg>@<version>` (the whole package only with `--force`). Writes take `--otp`.
+  `tests/registry.sh` checks them against a local Verdaccio; npm's web login and
+  `owner add/rm` follow the npm client's requests but are not tested, as Verdaccio has
+  neither.
 
 ### Fixed
 
@@ -59,6 +68,9 @@ a minor or patch release may contain breaking changes, which are listed under **
   full install resolved them again. The lockfile now always describes devDependencies too,
   as npm's does; `--prod` only changes what is put in `node_modules`. A lockfile an earlier
   `install --prod` wrote still works with `ci --prod`, and a plain install completes it.
+- macOS: `bnpm audit` and `bnpm publish` crashed (segmentation fault) since 0.4.0, which
+  loads libcurl only when the network is needed: their requests did not load it. Every request
+  now loads it first.
 - With `lockfile=false` / `package-lock=false` in .npmrc, an install with `node_modules`
   already in place still wrote `bnpm-lock.json` (from the copy `node_modules` keeps).
 

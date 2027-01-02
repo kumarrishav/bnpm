@@ -35,9 +35,16 @@ priv const HELP: str = """
                                   bnpm setup puts ~/.bnpm/bin on PATH
       bnpm -r | --filter <sel> <cmd>  run in every (or the selected) workspace member
 
-    Publish
+    Publish and the registry
       bnpm pack [--dry-run]       build the package tarball
       bnpm publish [--tag t] [--access a] [--dry-run]
+      bnpm view <pkg>[@v] [field] show a package (also info, show); --json
+      bnpm search <words>         search the registry
+      bnpm login | logout | whoami  log in (web, or --auth-type legacy), out, or show who
+      bnpm dist-tag ls|add|rm     list or move tags (add <pkg>@<version> <tag>)
+      bnpm deprecate <pkg>[@range] "<message>"   ("" lifts it)
+      bnpm owner ls|add|rm        list, add or remove a package's owners
+      bnpm unpublish <pkg>@<version> (or <pkg> --force for every version); --otp <code>
 
     Project and store
       bnpm init                   create a package.json

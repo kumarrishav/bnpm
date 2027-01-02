@@ -128,6 +128,15 @@ priv fn dispatch(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, 
         return 0
     }
     if c == "pkg" { return cmd_pkg(o)? }
+    if c == "view" { return cmd_view(o)? }
+    if c == "search" { return cmd_search(o)? }
+    if c == "whoami" { return cmd_whoami(o)? }
+    if c == "login" { return cmd_login(o)? }
+    if c == "logout" { return cmd_logout(o)? }
+    if c == "dist-tag" { return cmd_dist_tag(o)? }
+    if c == "deprecate" { return cmd_deprecate(o)? }
+    if c == "owner" { return cmd_owner(o)? }
+    if c == "unpublish" { return cmd_unpublish(o)? }
     if c == "config" { return cmd_config(o)? }
     // like pnpm and bun: an unknown command that names a script runs it
     let root = project_root(o)?

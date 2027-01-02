@@ -420,4 +420,13 @@ cd "$work/ul/app"; echo '{"name":"app","version":"1.0.0","dependencies":{"ms":"2
 if "$bin" unlink ms >/dev/null 2>&1; then fail "unlink of a package that is not linked should fail"; fi
 (cd "$work/ul/lib" && "$bin" unlink >/dev/null) || fail "unlink in the linked package"; ok
 
+step "view, info, search, whoami and audit against the registry"
+cd "$work/single"
+[ "$("$bin" view ms@2.1.3 version)" = 2.1.3 ] || fail "view ms@2.1.3 version"
+[ "$("$bin" info ms@^2.1.0 dist.tarball)" = https://registry.npmjs.org/ms/-/ms-2.1.3.tgz ] || fail "info dist.tarball"
+"$bin" view ms versions | grep -q '"2.1.3"' || fail "view versions"
+"$bin" search left-pad | grep -q left-pad || fail "search"
+if HOME="$work/nologin" "$bin" whoami >/dev/null 2>&1; then fail "whoami without a login should fail"; fi
+rc=0; "$bin" audit >/dev/null 2>&1 || rc=$?; [ $rc -le 1 ] || fail "audit crashed (exit $rc)"; ok
+
 echo "e2e: $pass checks passed"

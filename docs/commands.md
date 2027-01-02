@@ -18,6 +18,13 @@ Each bnpm command next to its pnpm, Bun and npm equivalent.
 | Every / selected workspace member | `bnpm -r <cmd>`, `bnpm --filter <sel> <cmd>` | `pnpm -r`, `--filter` | `bun --filter` | `npm -ws` |
 | Security audit | `bnpm audit [--json] [--audit-level L]` | `pnpm audit` | `bun audit` | `npm audit` |
 | Build the package tarball | `bnpm pack [--dry-run]` | `pnpm pack` | `bun pm pack` | `npm pack` |
+| Show a package's details | `bnpm view <pkg>[@v] [field]` (`info`, `show`) | `pnpm view` | `bun pm view` | `npm view` |
+| Search the registry | `bnpm search <words>` | `pnpm search` | — | `npm search` |
+| Log in, out, who am I | `bnpm login` (`--auth-type legacy`), `bnpm logout`, `bnpm whoami` | `pnpm login` | — | `npm login` |
+| Move a dist-tag | `bnpm dist-tag ls\|add\|rm` | `pnpm dist-tag` | — | `npm dist-tag` |
+| Deprecate versions | `bnpm deprecate <pkg>[@range] "<msg>"` | `pnpm deprecate` | — | `npm deprecate` |
+| Package owners | `bnpm owner ls\|add\|rm` | `pnpm owner` | — | `npm owner` |
+| Unpublish | `bnpm unpublish <pkg>@<v>` (`<pkg> --force`) | `pnpm unpublish` | — | `npm unpublish` |
 | Publish (experimental) | `bnpm publish [--tag t] [--access a] [--dry-run]` | `pnpm publish` | `bun publish` | `npm publish` |
 | Allow / deny dependency builds | `bnpm approve-builds <pkg>... [!pkg] [--all]` | `pnpm approve-builds` | `bun pm trust` | `npm approve-scripts` |
 | Patch a dependency | `bnpm patch <pkg>` then `bnpm patch-commit <dir>` | `pnpm patch` | `bun patch` | (patch-package) |

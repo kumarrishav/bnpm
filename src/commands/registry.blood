@@ -1,0 +1,566 @@
+/// Registry and account commands (#54): view / info / show, search, whoami, login, logout,
+/// dist-tag, deprecate, owner, unpublish. One request each, with the .npmrc token of the
+/// registry that serves the package (sent only over https, or http to this machine).
+namespace bnpm
+
+priv struct Reg {
+    /// the registry URL, no trailing slash
+    url: str
+    token: str
+}
+
+/// The registry serving `name` (its scope's, else --registry / .npmrc / BNPM_REGISTRY / npm's)
+/// and the .npmrc token for it (NPM_TOKEN for the default registry when .npmrc has none).
+priv fn reg_for(root: str, o: Opts, name: str) -> Reg needs { std.sys.Fs, std.sys.Env } fails { CliError } {
+    let rc = load_npmrc_for(root, o)
+    let default = effective_registry(rc)
+    let base = bnpm.npmrc.registry_for(rc, "$default/", name)
+    let url = if base.ends_with("/") { base[0..base.len() - 1].clone() } else { base }
+    let token = bnpm.npmrc.token_for(rc, url)
+    if token.is_empty() && url == default { token = std.sys.Env.var("NPM_TOKEN") ?? "" }
+    Reg { url, token }
+}
+
+/// One request: (status, body). Plain-http and token policy errors become messages.
+priv fn registry_req(method: str, url: str, body: str, token: str, otp: str) -> (i64, str) needs { bnpm.sys.Native } fails { CliError } {
+    let status = bnpm.sys.Native.http_req(method, url, body, token, otp)
+    if status == -6 { fail CliError { what: "refusing to send your token to $url over plain http (http is fine only on this machine)" } }
+    if status == -9 { fail CliError { what: "--offline: this command needs the registry" } }
+    if status == -3 { fail CliError { what: "$url is not allowed (plain http is only for this machine and bnpm-allow-http hosts)" } }
+    let n = bnpm.sys.Native.http_len()
+    let out: Vec<u8> = Vec.filled(if n > 0 { n.to_u64() } else { 0 }, 0u8)
+    if n > 0 { let _ = bnpm.sys.Native.http_take(mut out) }
+    (status, std.text.from_utf8_slice(out) ?? "")
+}
+
+/// The error for a failed request, in terms the user can act on.
+priv fn registry_error(what: str, status: i64, body: str, reg: Reg) -> CliError {
+    if status == 401 && (body.contains("one-time pass") || body.contains("OTP")) { return CliError { what: "$what: this account needs a one-time password: run it again with --otp <code>" } }
+    if status == 401 { return CliError { what: "$what: not logged in to ${reg.url}${if reg.token.is_empty() { " (bnpm login)" } else { " (the token in .npmrc was refused)" }}" } }
+    if status == 403 { return CliError { what: "$what: forbidden (403)${if body.is_empty() { "" } else { ": ${short_msg(body)}" }}" } }
+    if status == 404 { return CliError { what: "$what: not found (404)" } }
+    CliError { what: "$what failed: ${bnpm.install.status_text(status)}${if body.is_empty() { "" } else { ": ${short_msg(body)}" }}" }
+}
+
+/// A registry error body in one line: its "error" / "message" field, else the start of it.
+priv fn short_msg(body: str) -> str {
+    // a JSON body's "error" or "message" field, else the body as it is
+    let m = ""
+    if jroot(body) is .Some(r) {
+        if jget(body, r, ["error"]) is .Some(e) { m = json_text(e) } else if jget(body, r, ["message"]) is .Some(e) { m = json_text(e) }
+    }
+    let s = if m.is_empty() { body.trim().replace("\n", " ") } else { m }
+    if s.len() > 200 { "${s[0..200]}..." } else { s }
+}
+
+priv fn is_version(s: str) -> bool { try { let _ = bnpm.semver.Version.parse(s)?; true } catch { bnpm.semver.BadSemver { .. } => false } }
+
+/// A string field of a registry answer ("" when absent); an answer that is not JSON is an error.
+priv fn answer_str(body: str, key: str, what: str) -> str fails { CliError } {
+    try { std.json.Cursor.new(body).str_or(key, "")? } catch { std.json.Bad { .. } => fail CliError { what: "$what: the registry's answer is not readable JSON" } }
+}
+
+/// `@scope/name` -> `@scope%2fname`, as registries want it in a path.
+priv fn esc_name(name: str) -> str { name.replace("/", "%2f") }
+
+priv fn url_enc(s: str) -> str {
+    let hex = "0123456789ABCDEF"
+    let out = ""
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.' || b == '~' {
+            out.push(s[i..i + 1].clone())
+        } else {
+            out.push("%${hex[(b >> 4).to_u64()..(b >> 4).to_u64() + 1]}${hex[(b & 15).to_u64()..(b & 15).to_u64() + 1]}")
+        }
+    }
+    out
+}
+
+/// A JSON string value (with its quotes) as text; anything else as it is.
+priv fn json_text(raw: str) -> str {
+    if !raw.starts_with("\"") { return raw.clone() }
+    try { std.json.Cursor.new(raw).as_str()? } catch { std.json.Bad { .. } => raw.clone() }
+}
+
+/// The package document, with the token (private packages need it).
+priv fn packument(reg: Reg, name: str, what: str) -> str needs { bnpm.sys.Native } fails { CliError } {
+    let (status, body) = registry_req("GET", "${reg.url}/${esc_name(name)}", "", reg.token, "")?
+    if status != 200 { fail registry_error(what, status, body, reg) }
+    if jroot(body).is_none() { fail CliError { what: "$what: the registry's answer is not a JSON object" } }
+    body
+}
+
+/// The keys of the object at `path` in the document.
+priv fn object_keys(doc: str, path: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(r) = jroot(doc) else { return out }
+    let raw = jget(doc, r, path) ?? return out
+    if !raw.starts_with("{") { return out }
+    for m in jmembers(raw, 0) { out.push(m.key.clone()) }
+    out
+}
+
+/// The version `spec` names in the document: a dist-tag, an exact version, or the highest
+/// version a range accepts.
+priv fn pick_version(doc: str, name: str, spec: str) -> str fails { CliError } {
+    let .Some(r) = jroot(doc) else { fail CliError { what: "$name: unreadable package document" } }
+    if jget(doc, r, ["dist-tags", spec.clone()]) is .Some(t) { return json_text(t) }
+    let versions = object_keys(doc, ["versions"])
+    if versions.contains(spec) { return spec.clone() }
+    let range = try { bnpm.semver.Range.parse(spec)? } catch { bnpm.semver.BadSemver { .. } => fail CliError { what: "$name has no version or tag \"$spec\"" } }
+    let best = ""
+    let best_v = bnpm.semver.Version { major: 0, minor: 0, patch: 0 }
+    for v in versions {
+        let pv = try { bnpm.semver.Version.parse(v)? } catch { bnpm.semver.BadSemver { .. } => continue }
+        if range.test(pv) && (best.is_empty() || pv.cmp(best_v) == .Greater) {
+            best = v.clone()
+            best_v = pv
+        }
+    }
+    if best.is_empty() { fail CliError { what: "no version of $name matches \"$spec\"" } }
+    best
+}
+
+// ------------------------------------------------------------------ view / info / show
+
+/// `bnpm view <pkg>[@spec] [field...]` (also info, show): a summary of that version, or the
+/// fields asked for (`version`, `versions`, `dist-tags`, `dist.tarball`, `dependencies`, ...),
+/// strings as text and everything else as JSON; --json prints JSON.
+priv fn cmd_view(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, bnpm.sys.Native } fails { CliError } {
+    let root = config_root(o)
+    let spec0 = if o.adds.is_empty() {
+        // like npm: the current package
+        let p = load_project(root)?
+        if p.name.is_empty() { fail CliError { what: "usage: bnpm view <package>[@version|@range|@tag] [field...]" } }
+        p.name.clone()
+    } else { o.adds[0].clone() }
+    let (name, spec) = split_add(spec0)
+    if !bnpm.meta.valid_name(name) { fail CliError { what: "invalid package name \"$name\"" } }
+    let reg = reg_for(root, o, name)?
+    apply_http_policy(load_npmrc_for(root, o))?
+    let doc = packument(reg, name, "bnpm view $name")?
+    let version = pick_version(doc, name, spec)?
+    let .Some(r) = jroot(doc) else { return 1 }
+    let vdoc = jget(doc, r, ["versions", version.clone()]) ?? "{}"
+    let fields = if o.adds.len() > 1 { o.adds[1..].to_vec() } else { [] }
+    if fields.is_empty() {
+        if o.json { std.sys.Stdio.write_out("$vdoc\n") ?? (); return 0 }
+        std.sys.Stdio.write_out(view_summary(doc, vdoc, name, version)) ?? ()
+        return 0
+    }
+    let out = ""
+    for f in fields {
+        let value = view_field(doc, vdoc, f)
+        let shown = if o.json || fields.len() > 1 { value.clone() } else { json_text(value) }
+        out.push(if fields.len() > 1 { "$f = $shown\n" } else { "$shown\n" })
+    }
+    std.sys.Stdio.write_out(out) ?? ()
+    0
+}
+
+/// A field of the version document, else of the package document (`versions` is the list of
+/// versions, as npm shows it); "" when neither has it.
+priv fn view_field(doc: str, vdoc: str, f: str) -> str {
+    let path: Vec<str> = []
+    for s in f.split(".") { path.push(s.clone()) }
+    if f == "versions" {
+        let vs = object_keys(doc, ["versions"])
+        let out = "["
+        for i in 0..vs.len() { out.push("${if i > 0 { ", " } else { "" }}${jquote(vs[i])}") }
+        return "$out]"
+    }
+    if jroot(vdoc) is .Some(vr) { if jget(vdoc, vr, path) is .Some(v) { return v } }
+    if jroot(doc) is .Some(r) { if jget(doc, r, path) is .Some(v) { return v } }
+    ""
+}
+
+priv fn view_summary(doc: str, vdoc: str, name: str, version: str) -> str {
+    let vr = jroot(vdoc) ?? 0
+    let r = jroot(doc) ?? 0
+    let license = json_text(jget(vdoc, vr, ["license"]) ?? "\"\"")
+    let deps = object_keys(vdoc, ["dependencies"])
+    let out = "$name@$version | ${if license.is_empty() { "no license" } else { license }} | deps: ${deps.len()} | versions: ${object_keys(doc, ["versions"]).len()}\n"
+    let desc = json_text(jget(vdoc, vr, ["description"]) ?? "\"\"")
+    if !desc.is_empty() { out.push("$desc\n") }
+    let home = json_text(jget(vdoc, vr, ["homepage"]) ?? "\"\"")
+    if !home.is_empty() { out.push("$home\n") }
+    if jget(vdoc, vr, ["deprecated"]) is .Some(d) { out.push("\nDEPRECATED: ${json_text(d)}\n") }
+    out.push("\ndist\n.tarball: ${json_text(jget(vdoc, vr, ["dist", "tarball"]) ?? "\"\"")}\n")
+    let integrity = json_text(jget(vdoc, vr, ["dist", "integrity"]) ?? "\"\"")
+    if !integrity.is_empty() { out.push(".integrity: $integrity\n") }
+    if !deps.is_empty() {
+        out.push("\ndependencies:\n")
+        for d in deps { out.push("$d: ${json_text(jget(vdoc, vr, ["dependencies", d.clone()]) ?? "\"\"")}\n") }
+    }
+    let tags = object_keys(doc, ["dist-tags"])
+    if !tags.is_empty() {
+        out.push("\ndist-tags:\n")
+        for t in tags { out.push("$t: ${json_text(jget(doc, r, ["dist-tags", t.clone()]) ?? "\"\"")}\n") }
+    }
+    if jget(doc, r, ["time", version.clone()]) is .Some(t) { out.push("\npublished ${json_text(t)}\n") }
+    out
+}
+
+// ------------------------------------------------------------------ search
+
+/// `bnpm search <words>`: the registry's search, as npm shows it (name, version, date,
+/// description); --json prints the registry's answer.
+priv fn cmd_search(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, bnpm.sys.Native } fails { CliError } {
+    if o.adds.is_empty() { fail CliError { what: "usage: bnpm search <words>..." } }
+    let root = config_root(o)
+    let reg = reg_for(root, o, "")?
+    apply_http_policy(load_npmrc_for(root, o))?
+    let (status, body) = registry_req("GET", "${reg.url}/-/v1/search?text=${url_enc(std.text.join(o.adds, " "))}&size=20", "", "", "")?
+    if status != 200 { fail registry_error("bnpm search", status, body, reg) }
+    if o.json { std.sys.Stdio.write_out("$body\n") ?? (); return 0 }
+    let out = ""
+    try {
+        let c = std.json.Cursor.new(body)
+        let objs = c.field("objects")?
+        while objs.next_elem()? is .Some(it) {
+            let p = it.field("package")?
+            let date = p.str_or("date", "")?
+            let desc = p.str_or("description", "")?.replace("\n", " ")
+            out.push("${p.str_or("name", "")?}  ${p.str_or("version", "")?}  ${if date.len() >= 10 { date[0..10].clone() } else { date }}\n")
+            if !desc.is_empty() { out.push("  ${if desc.len() > 100 { "${desc[0..100]}..." } else { desc }}\n") }
+        }
+    } catch { std.json.Bad { .. } => fail CliError { what: "bnpm search: unreadable answer from ${reg.url}" } }
+    std.sys.Stdio.write_out(if out.is_empty() { "No packages found.\n" } else { out }) ?? ()
+    0
+}
+
+// ------------------------------------------------------------------ whoami / login / logout
+
+/// `//host/path/` for a registry URL: the key prefix .npmrc tokens use.
+priv fn npmrc_prefix(url: str) -> str {
+    let s = if url.starts_with("https:") { url[6..].clone() } else if url.starts_with("http:") { url[5..].clone() } else { url.clone() }
+    if s.ends_with("/") { s } else { "$s/" }
+}
+
+priv fn whoami_name(reg: Reg) -> str needs { bnpm.sys.Native } fails { CliError } {
+    if reg.token.is_empty() { fail CliError { what: "not logged in to ${reg.url} (bnpm login)" } }
+    let (status, body) = registry_req("GET", "${reg.url}/-/whoami", "", reg.token, "")?
+    if status != 200 { fail registry_error("bnpm whoami", status, body, reg) }
+    answer_str(body, "username", "bnpm")?
+}
+
+priv fn cmd_whoami(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, bnpm.sys.Native } fails { CliError } {
+    let root = config_root(o)
+    let reg = reg_for(root, o, "")?
+    apply_http_policy(load_npmrc_for(root, o))?
+    std.sys.Stdio.write_out("${whoami_name(reg)?}\n") ?? ()
+    0
+}
+
+/// One line typed at the terminal (the password without echo).
+priv fn prompt(label: str, hidden: bool) -> str needs { std.sys.Stdio, bnpm.sys.Native } {
+    std.sys.Stdio.write_out(label) ?? ()
+    if hidden { let _ = bnpm.sys.Native.run(".", "stty -echo 2>/dev/null", "") }
+    // one byte at a time up to the newline, so piped answers (name, then password) stay apart
+    let line = std.bytes.Bytes.new()
+    while true {
+        let one = std.bytes.Bytes.new()
+        let n = try { std.sys.Stdio.read_in_max(mut one, 1)? } catch { std.sys.IoError { .. } => 0 }
+        if n == 0 || one.len() == 0 || one.byte(0) == '\n' { break }
+        line.push_byte(one.byte(0))
+    }
+    // a password with non-ASCII characters stays whole: bytes first, text at the end
+    let text = line.to_str() ?? ""
+    if hidden {
+        let _ = bnpm.sys.Native.run(".", "stty echo 2>/dev/null", "")
+        std.sys.Stdio.write_out("\n") ?? ()
+    }
+    text.trim().clone()
+}
+
+/// `bnpm login`: npm's web login (open the link it prints; bnpm waits for the registry to hand
+/// over the token), or with --auth-type legacy (or a registry without web login) a user name
+/// and password. The token goes to ~/.npmrc as //host/:_authToken, readable by its owner only.
+priv fn cmd_login(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, bnpm.sys.Native } fails { CliError } {
+    let root = config_root(o)
+    let reg = reg_for(root, o, "")?
+    apply_http_policy(load_npmrc_for(root, o))?
+    if o.auth_type != "" && o.auth_type != "web" && o.auth_type != "legacy" { fail CliError { what: "--auth-type ${o.auth_type}: use web or legacy" } }
+    let token = ""
+    if o.auth_type != "legacy" {
+        let (status, body) = registry_req("POST", "${reg.url}/-/v1/login", "{}", "", "")?
+        if status == 200 {
+            let login_url = answer_str(body, "loginUrl", "bnpm login")?
+            let done_url = answer_str(body, "doneUrl", "bnpm login")?
+            if login_url.is_empty() || done_url.is_empty() { fail CliError { what: "bnpm login: unreadable answer from ${reg.url}" } }
+            std.sys.Stdio.write_out("Log in at:\n  $login_url\nWaiting for the registry (Ctrl-C to stop)...\n") ?? ()
+            let tries: u64 = 0
+            while token.is_empty() {
+                let (s2, b2) = registry_req("GET", done_url, "", "", "")?
+                if s2 == 200 {
+                    token = answer_str(b2, "token", "bnpm")?
+                    if token.is_empty() { fail CliError { what: "bnpm login: the registry answered without a token" } }
+                } else if s2 == 202 {
+                    tries += 1
+                    if tries > 300 { fail CliError { what: "bnpm login: timed out waiting for the login (10 minutes)" } }
+                    let _ = bnpm.sys.Native.run(".", "sleep 2", "")
+                } else {
+                    fail registry_error("bnpm login", s2, b2, reg)
+                }
+            }
+        } else if o.auth_type == "web" || (status != 404 && status != 405 && status != 400 && status != 501) {
+            fail registry_error("bnpm login", status, body, reg)
+        }
+    }
+    if token.is_empty() {
+        // legacy: CouchDB-style user document with the password; registries answer with a token
+        let user = if o.adds.is_empty() { prompt("Username: ", false) } else { o.adds[0].clone() }
+        if user.is_empty() { fail CliError { what: "bnpm login: no user name" } }
+        let password = prompt("Password: ", true)
+        if password.is_empty() { fail CliError { what: "bnpm login: no password" } }
+        let body = "{\"_id\":${jquote("org.couchdb.user:$user")},\"name\":${jquote(user)},\"password\":${jquote(password)},\"type\":\"user\",\"roles\":[],\"date\":\"1970-01-01T00:00:00.000Z\"}"
+        let (status, resp) = registry_req("PUT", "${reg.url}/-/user/org.couchdb.user:${url_enc(user)}", body, "", o.otp)?
+        if status < 200 || status >= 300 { fail registry_error("bnpm login", status, resp, reg) }
+        token = answer_str(resp, "token", "bnpm")?
+        if token.is_empty() { fail CliError { what: "bnpm login: ${reg.url} accepted the login but sent no token" } }
+    }
+    let file = user_npmrc()
+    let text = read_text(file) ?? ""
+    let edited = npmrc_edit(text, "${npmrc_prefix(reg.url)}:_authToken", .Some(token.clone()))
+    if bnpm.sys.Native.kind(file) == 0 {
+        if bnpm.sys.Native.write_file(file, edited, 384) != 0 { fail CliError { what: "cannot write $file" } }
+    } else {
+        let _ = try { std.sys.Fs.write_atomic(file, edited)? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot write $file" } }
+        let _ = bnpm.sys.Native.chmod(file, 384)
+    }
+    let who = try { whoami_name(Reg { url: reg.url.clone(), token: token.clone() })? } catch {
+        CliError { what } => {
+            // the token is saved; only the name to show is missing
+            std.sys.Stdio.eprintln("warn: logged in, but could not ask for the user name: $what")
+            ""
+        }
+    }
+    std.sys.Stdio.write_out("Logged in to ${reg.url}${if who.is_empty() { "" } else { " as $who" }} (token saved in $file)\n") ?? ()
+    0
+}
+
+/// `bnpm logout`: revokes the token with the registry and removes it from the .npmrc that has it.
+priv fn cmd_logout(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, bnpm.sys.Native } fails { CliError } {
+    let root = config_root(o)
+    let reg = reg_for(root, o, "")?
+    apply_http_policy(load_npmrc_for(root, o))?
+    let key = "${npmrc_prefix(reg.url)}:_authToken"
+    let found = ""
+    for f in [user_npmrc(), "$root/.npmrc"] {
+        for kv in npmrc_pairs(read_text(f) ?? "") { if kv.0 == key && found.is_empty() { found = f.clone() } }
+    }
+    if found.is_empty() { fail CliError { what: "not logged in to ${reg.url} (no $key in ~/.npmrc or the project's .npmrc)" } }
+    let (status, _) = registry_req("DELETE", "${reg.url}/-/user/token/${url_enc(reg.token)}", "", reg.token, "")?
+    if status < 200 || status >= 300 { std.sys.Stdio.eprintln("warn: ${reg.url} did not confirm the token was revoked (${bnpm.install.status_text(status)}); it is removed from $found") }
+    let text = read_text(found) ?? ""
+    let _ = try { std.sys.Fs.write_atomic(found, npmrc_edit(text, key, Option<str>.None))? } catch { std.sys.IoError { .. } => fail CliError { what: "cannot write $found" } }
+    std.sys.Stdio.write_out("Logged out of ${reg.url}\n") ?? ()
+    0
+}
+
+// ------------------------------------------------------------------ dist-tag
+
+/// `bnpm dist-tag ls [pkg]`, `dist-tag add <pkg>@<version> [tag]` (--tag works too),
+/// `dist-tag rm <pkg> <tag>`.
+priv fn cmd_dist_tag(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, bnpm.sys.Native } fails { CliError } {
+    let usage = "usage: bnpm dist-tag ls [pkg] | add <pkg>@<version> [tag] | rm <pkg> <tag>"
+    if o.adds.is_empty() { fail CliError { what: usage } }
+    let root = config_root(o)
+    let sub = o.adds[0].clone()
+    apply_http_policy(load_npmrc_for(root, o))?
+    if sub == "ls" || sub == "list" {
+        let name = if o.adds.len() > 1 { split_add(o.adds[1]).0 } else { load_project(root)?.name.clone() }
+        if name.is_empty() { fail CliError { what: usage } }
+        let reg = reg_for(root, o, name)?
+        let (status, body) = registry_req("GET", "${reg.url}/-/package/${esc_name(name)}/dist-tags", "", reg.token, "")?
+        if status != 200 { fail registry_error("bnpm dist-tag ls $name", status, body, reg) }
+        let out = ""
+        if jroot(body) is .Some(r) { for m in jmembers(body, r) { out.push("${m.key}: ${json_text(body[m.value..m.end].clone())}\n") } }
+        std.sys.Stdio.write_out(out) ?? ()
+        return 0
+    }
+    if sub == "add" {
+        if o.adds.len() < 2 { fail CliError { what: usage } }
+        let (name, version) = split_add(o.adds[1])
+        if version == "latest" && !o.adds[1].ends_with("@latest") { fail CliError { what: "bnpm dist-tag add: name the version (<pkg>@<version>)" } }
+        let tag = if o.adds.len() > 2 { o.adds[2].clone() } else { o.tag.clone() }
+        if is_version(tag) { fail CliError { what: "bnpm dist-tag add: \"$tag\" looks like a version, not a tag" } }
+        let reg = reg_for(root, o, name)?
+        let doc = packument(reg, name, "bnpm dist-tag add")?
+        if !object_keys(doc, ["versions"]).contains(version) { fail CliError { what: "$name has no version $version" } }
+        let (status, body) = registry_req("PUT", "${reg.url}/-/package/${esc_name(name)}/dist-tags/${url_enc(tag)}", jquote(version), reg.token, o.otp)?
+        if status < 200 || status >= 300 { fail registry_error("bnpm dist-tag add", status, body, reg) }
+        std.sys.Stdio.write_out("+$tag: $name@$version\n") ?? ()
+        return 0
+    }
+    if sub == "rm" || sub == "remove" {
+        if o.adds.len() < 3 { fail CliError { what: usage } }
+        let name = split_add(o.adds[1]).0
+        let tag = o.adds[2].clone()
+        if tag == "latest" { fail CliError { what: "bnpm dist-tag rm: the latest tag cannot be removed (point it at another version with dist-tag add)" } }
+        let reg = reg_for(root, o, name)?
+        let (status, body) = registry_req("DELETE", "${reg.url}/-/package/${esc_name(name)}/dist-tags/${url_enc(tag)}", "", reg.token, o.otp)?
+        if status < 200 || status >= 300 { fail registry_error("bnpm dist-tag rm", status, body, reg) }
+        std.sys.Stdio.write_out("-$tag: $name\n") ?? ()
+        return 0
+    }
+    fail CliError { what: usage }
+}
+
+// ------------------------------------------------------------------ deprecate
+
+/// `bnpm deprecate <pkg>[@range] <message>`: marks the versions the range accepts (all without
+/// one) as deprecated; an empty message ("") lifts it, as npm does.
+priv fn cmd_deprecate(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, bnpm.sys.Native } fails { CliError } {
+    if o.adds.len() != 2 { fail CliError { what: "usage: bnpm deprecate <pkg>[@range] \"<message>\" (\"\" lifts it)" } }
+    let root = config_root(o)
+    apply_http_policy(load_npmrc_for(root, o))?
+    let arg = o.adds[0].clone()
+    let (name, range0) = split_add(arg)
+    let range = if range0 == "latest" && !arg.ends_with("@latest") { "*" } else { range0 }
+    let reg = reg_for(root, o, name)?
+    let doc = packument(reg, name, "bnpm deprecate")?
+    let r = try { bnpm.semver.Range.parse(range)? } catch { bnpm.semver.BadSemver { .. } => fail CliError { what: "bnpm deprecate: \"$range\" is not a version range" } }
+    let changed: u64 = 0
+    for v in object_keys(doc, ["versions"]) {
+        let pv = try { bnpm.semver.Version.parse(v)? } catch { bnpm.semver.BadSemver { .. } => continue }
+        if !r.test(pv) && range != v { continue }
+        let .Some(root_at) = jroot(doc) else { break }
+        let .Some(vs_open) = jsection(doc, "versions") else { break }
+        let vsep = member_sep(doc, root_at, "\n")
+        for m in jmembers(doc, vs_open) {
+            if m.key != v || doc.byte(m.value) != '{' { continue }
+            doc = jset(doc, m.value, member_sep(doc, vs_open, vsep), "deprecated", jquote(o.adds[1]))
+            changed += 1
+            break
+        }
+    }
+    if changed == 0 { fail CliError { what: "no version of $name matches \"$range\"" } }
+    let (status, body) = registry_req("PUT", "${reg.url}/${esc_name(name)}", doc, reg.token, o.otp)?
+    if status < 200 || status >= 300 { fail registry_error("bnpm deprecate", status, body, reg) }
+    std.sys.Stdio.write_out("${if o.adds[1].is_empty() { "Lifted the deprecation of" } else { "Deprecated" }} $changed version${if changed == 1 { "" } else { "s" }} of $name\n") ?? ()
+    0
+}
+
+// ------------------------------------------------------------------ owner
+
+priv fn maintainers(doc: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let ok: bool = try {
+        let c = std.json.Cursor.new(doc)
+        if c.opt_field("maintainers")? is .Some(ms0) {
+            let ms = ms0
+            while ms.next_elem()? is .Some(m) { out.push((m.str_or("name", "")?, m.str_or("email", "")?)) }
+        }
+        true
+    } catch { std.json.Bad { .. } => false }
+    // packument() already refused a document that is not JSON; a malformed list reads as empty
+    if !ok { out.clear() }
+    out
+}
+
+/// `bnpm owner ls [pkg]`, `owner add <user> <pkg>`, `owner rm <user> <pkg>`.
+priv fn cmd_owner(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, bnpm.sys.Native } fails { CliError } {
+    let usage = "usage: bnpm owner ls [pkg] | add <user> <pkg> | rm <user> <pkg>"
+    if o.adds.is_empty() { fail CliError { what: usage } }
+    let root = config_root(o)
+    apply_http_policy(load_npmrc_for(root, o))?
+    let sub = o.adds[0].clone()
+    if sub == "ls" || sub == "list" {
+        let name = if o.adds.len() > 1 { split_add(o.adds[1]).0 } else { load_project(root)?.name.clone() }
+        if name.is_empty() { fail CliError { what: usage } }
+        let reg = reg_for(root, o, name)?
+        let out = ""
+        for m in maintainers(packument(reg, name, "bnpm owner ls")?) { out.push("${m.0}${if m.1.is_empty() { "" } else { " <${m.1}>" }}\n") }
+        std.sys.Stdio.write_out(out) ?? ()
+        return 0
+    }
+    if (sub != "add" && sub != "rm" && sub != "remove") || o.adds.len() != 3 { fail CliError { what: usage } }
+    let user = o.adds[1].clone()
+    let name = split_add(o.adds[2]).0
+    let reg = reg_for(root, o, name)?
+    let doc = packument(reg, name, "bnpm owner $sub")?
+    let rev = answer_str(doc, "_rev", "bnpm")?
+    if rev.is_empty() { fail CliError { what: "bnpm owner: ${reg.url} did not send the package's revision" } }
+    let list = maintainers(doc)
+    let next: Vec<(str, str)> = []
+    if sub == "add" {
+        for m in list { if m.0 == user { std.sys.Stdio.write_out("$user already owns $name\n") ?? (); return 0 } }
+        let (status, body) = registry_req("GET", "${reg.url}/-/user/org.couchdb.user:${url_enc(user)}", "", reg.token, "")?
+        if status != 200 { fail registry_error("bnpm owner add: user $user", status, body, reg) }
+        let email = answer_str(body, "email", "bnpm")?
+        for m in list { next.push(m.clone()) }
+        next.push((user.clone(), email))
+    } else {
+        let had = false
+        for m in list { if m.0 == user { had = true } else { next.push(m.clone()) } }
+        if !had { fail CliError { what: "$user does not own $name" } }
+        if next.is_empty() { fail CliError { what: "bnpm owner rm: $user is the only owner of $name" } }
+    }
+    let arr = "["
+    for i in 0..next.len() { arr.push("${if i > 0 { "," } else { "" }}{\"name\":${jquote(next[i].0)},\"email\":${jquote(next[i].1)}}") }
+    let body = "{\"_id\":${jquote(name)},\"_rev\":${jquote(rev)},\"maintainers\":$arr]}"
+    let (status, resp) = registry_req("PUT", "${reg.url}/${esc_name(name)}/-rev/${url_enc(rev)}", body, reg.token, o.otp)?
+    if status < 200 || status >= 300 { fail registry_error("bnpm owner $sub", status, resp, reg) }
+    std.sys.Stdio.write_out("${if sub == "add" { "+" } else { "-" }} $user ($name)\n") ?? ()
+    0
+}
+
+// ------------------------------------------------------------------ unpublish
+
+/// `bnpm unpublish <pkg>@<version>` removes one version (a dist-tag that pointed at it goes;
+/// `latest` moves to the highest version left). `bnpm unpublish <pkg> --force` removes the whole
+/// package, as npm asks. The registry's own rules (npm: 72 hours, no dependents) still apply.
+priv fn cmd_unpublish(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, bnpm.sys.Native } fails { CliError } {
+    if o.adds.len() != 1 { fail CliError { what: "usage: bnpm unpublish <pkg>@<version> | <pkg> --force" } }
+    let root = config_root(o)
+    apply_http_policy(load_npmrc_for(root, o))?
+    let arg = o.adds[0].clone()
+    let (name, version0) = split_add(arg)
+    let whole = version0 == "latest" && !arg.ends_with("@latest")
+    let reg = reg_for(root, o, name)?
+    let doc = packument(reg, name, "bnpm unpublish")?
+    let rev = answer_str(doc, "_rev", "bnpm")?
+    if rev.is_empty() { fail CliError { what: "bnpm unpublish: ${reg.url} did not send the package's revision" } }
+    let versions = object_keys(doc, ["versions"])
+    if whole || (versions.len() == 1 && versions[0] == version0) {
+        if !o.force { fail CliError { what: "bnpm unpublish $name removes every version of it: run it again with --force if that is what you want" } }
+        let (status, body) = registry_req("DELETE", "${reg.url}/${esc_name(name)}/-rev/${url_enc(rev)}", "", reg.token, o.otp)?
+        if status < 200 || status >= 300 { fail registry_error("bnpm unpublish", status, body, reg) }
+        std.sys.Stdio.write_out("- $name\n") ?? ()
+        return 0
+    }
+    let version = version0
+    if !versions.contains(version) { fail CliError { what: "$name has no version $version" } }
+    let .Some(r) = jroot(doc) else { return 1 }
+    let tarball = json_text(jget(doc, r, ["versions", version.clone(), "dist", "tarball"]) ?? "\"\"")
+    // the document without that version (and its time), its tags moved or dropped
+    let edited = jdelete_path(doc, r, ["versions", version.clone()])
+    if jroot(edited) is .Some(r2) { edited = jdelete_path(edited, r2, ["time", version.clone()]) }
+    let left: Vec<str> = []
+    for v in versions { if v != version { left.push(v.clone()) } }
+    let highest = ""
+    let hv = bnpm.semver.Version { major: 0, minor: 0, patch: 0 }
+    for v in left {
+        let pv = try { bnpm.semver.Version.parse(v)? } catch { bnpm.semver.BadSemver { .. } => continue }
+        if pv.pre.is_empty() && (highest.is_empty() || pv.cmp(hv) == .Greater) { highest = v.clone(); hv = pv }
+    }
+    for t in object_keys(edited, ["dist-tags"]) {
+        let .Some(r3) = jroot(edited) else { break }
+        if json_text(jget(edited, r3, ["dist-tags", t.clone()]) ?? "\"\"") != version { continue }
+        edited = if t == "latest" && !highest.is_empty() { jset_path(edited, r3, "\n", ["dist-tags", "latest"], jquote(highest))? } else { jdelete_path(edited, r3, ["dist-tags", t.clone()]) }
+    }
+    let (status, body) = registry_req("PUT", "${reg.url}/${esc_name(name)}/-rev/${url_enc(rev)}", edited, reg.token, o.otp)?
+    if status < 200 || status >= 300 { fail registry_error("bnpm unpublish", status, body, reg) }
+    // then the tarball, at the new revision
+    if !tarball.is_empty() {
+        let doc2 = packument(reg, name, "bnpm unpublish")?
+        let rev2 = answer_str(doc2, "_rev", "bnpm")?
+        let file = tarball[(tarball.rfind("/") ?? 0) + 1..].clone()
+        let (s2, b2) = registry_req("DELETE", "${reg.url}/${esc_name(name)}/-/$file/-rev/${url_enc(rev2)}", "", reg.token, o.otp)?
+        if (s2 < 200 || s2 >= 300) && s2 != 404 { std.sys.Stdio.eprintln("warn: the version is unpublished, but removing its tarball failed: ${bnpm.install.status_text(s2)} ${short_msg(b2)}") }
+    }
+    std.sys.Stdio.write_out("- $name@$version\n") ?? ()
+    0
+}

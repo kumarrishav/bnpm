@@ -98,6 +98,15 @@ static int load_curl(void) {
 #define curl_multi_wakeup (*p_curl_multi_wakeup)
 #define curl_slist_free_all (*p_curl_slist_free_all)
 
+// Loads libcurl and initializes it once per process, for the install engine and the one-shot
+// requests alike (audit, publish, view, login, ...: on macOS these crashed when no install
+// had started the engine first, since libcurl became lazily loaded in 0.4.0).
+static int curl_state = 0; // 0 not tried, 1 ready, -1 failed
+static int ensure_curl(void) {
+    if (curl_state == 0) curl_state = (load_curl() == 0 && curl_global_init(CURL_GLOBAL_DEFAULT) == 0) ? 1 : -1;
+    return curl_state == 1 ? 0 : -1;
+}
+
 // ---------------------------------------------------------------- HTTP engine
 
 typedef struct Req {
@@ -706,9 +715,8 @@ static int engine_start(void) {
     clock_gettime(CLOCK_MONOTONIC, &G.t0);
     const char *et = getenv("BNPM_NET_TRACE");
     G.trace_net = et && et[0] == '1';
-    if (load_curl() != 0) return -4;
+    if (ensure_curl() != 0) return -4;
     double t_load = ms_since(&G.t0);
-    if (curl_global_init(CURL_GLOBAL_DEFAULT) != 0) return -1;
     if (G.trace_net) fprintf(stderr, "net: load libcurl %.1fms, global init %.1fms\n", t_load, ms_since(&G.t0) - t_load);
 
 #ifndef __APPLE__
@@ -1807,9 +1815,7 @@ static size_t on_post_body(char *d, size_t sz, size_t nm, void *ud) {
 // Returns the HTTP status (negative on transport failure); the body length via bn_http_len.
 int64_t bn_http_post(const uint8_t *url, size_t ul, const uint8_t *body, size_t bl) {
     if (ul == 0 || ul > 4096) return -1;
-#ifndef __APPLE__
-    if (load_curl() != 0) return -4;
-#endif
+    if (ensure_curl() != 0) return -4;
     char u[4097];
     memcpy(u, url, ul);
     u[ul] = 0;
@@ -1875,12 +1881,19 @@ int32_t bn_is_exec(const uint8_t *p, size_t n) {
     return stat(path, &st) == 0 && (st.st_mode & 0111) ? 1 : 0;
 }
 
-// One-shot authenticated PUT (publish). Same response handling as bn_http_post.
-int64_t bn_http_put(const uint8_t *url, size_t ul, const uint8_t *body, size_t bl, const uint8_t *tok, size_t tl) {
-    if (ul == 0 || ul > 4096 || tl > MAX_TOKEN) return -1;
-#ifndef __APPLE__
-    if (load_curl() != 0) return -4;
-#endif
+// One-shot registry request (publish, view, dist-tag, deprecate, owner, unpublish, login, ...):
+// method GET, PUT, POST or DELETE; an optional JSON body; an optional token (sent only over
+// https, or plain http to this machine); an optional one-time password (npm-otp header).
+// Returns the HTTP status (negative on transport failure); the body via bn_http_len/take.
+int64_t bn_http_req(const uint8_t *method, size_t ml, const uint8_t *url, size_t ul, const uint8_t *body, size_t bl,
+                    const uint8_t *tok, size_t tl, const uint8_t *otp, size_t ol) {
+    if (ul == 0 || ul > 4096 || tl > MAX_TOKEN || ml == 0 || ml > 7 || ol > 64) return -1;
+    char m[8];
+    memcpy(m, method, ml);
+    m[ml] = 0;
+    if (strcmp(m, "GET") && strcmp(m, "PUT") && strcmp(m, "POST") && strcmp(m, "DELETE")) return -1;
+    for (size_t i = 0; i < ol; i++) if (!isalnum(otp[i])) return -1;
+    if (ensure_curl() != 0) return -4;
     char u[4097];
     memcpy(u, url, ul);
     u[ul] = 0;
@@ -1890,19 +1903,28 @@ int64_t bn_http_put(const uint8_t *url, size_t ul, const uint8_t *body, size_t b
     post_len = 0;
     CURL *e = curl_easy_init();
     if (!e) return -2;
-    struct curl_slist *h = curl_slist_append(NULL, "Content-Type: application/json");
-    h = curl_slist_append(h, "Accept: application/json");
+    struct curl_slist *h = curl_slist_append(NULL, "Accept: application/json");
+    if (bl > 0) h = curl_slist_append(h, "Content-Type: application/json");
     char *auth = NULL;
     if (tl > 0) {
         auth = bearer_header(tok, tl);
         if (!auth) { curl_slist_free_all(h); curl_easy_cleanup(e); return -1; }
         h = curl_slist_append(h, auth);
     }
+    char otph[80];
+    if (ol > 0) {
+        snprintf(otph, sizeof otph, "npm-otp: %.*s", (int)ol, (const char *)otp);
+        h = curl_slist_append(h, otph);
+    }
     curl_easy_setopt(e, CURLOPT_URL, u);
-    curl_easy_setopt(e, CURLOPT_CUSTOMREQUEST, "PUT");
     curl_easy_setopt(e, CURLOPT_HTTPHEADER, h);
-    curl_easy_setopt(e, CURLOPT_POSTFIELDS, (const char *)body);
-    curl_easy_setopt(e, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)bl);
+    if (strcmp(m, "GET") == 0) {
+        curl_easy_setopt(e, CURLOPT_HTTPGET, 1L);
+    } else {
+        curl_easy_setopt(e, CURLOPT_CUSTOMREQUEST, m);
+        curl_easy_setopt(e, CURLOPT_POSTFIELDS, bl > 0 ? (const char *)body : "");
+        curl_easy_setopt(e, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)bl);
+    }
     curl_easy_setopt(e, CURLOPT_WRITEFUNCTION, on_post_body);
     curl_easy_setopt(e, CURLOPT_USERAGENT, "bnpm/" BNPM_VERSION " (blood)");
     curl_easy_setopt(e, CURLOPT_PROTOCOLS_STR, "https,http");
@@ -1910,12 +1932,18 @@ int64_t bn_http_put(const uint8_t *url, size_t ul, const uint8_t *body, size_t b
     curl_easy_setopt(e, CURLOPT_SSL_VERIFYHOST, 2L);
     apply_net(e, u);
     curl_easy_setopt(e, CURLOPT_TIMEOUT_MS, 120000L);
+    curl_easy_setopt(e, CURLOPT_ACCEPT_ENCODING, meta_encoding());
     long status = -5;
     if (curl_easy_perform(e) == CURLE_OK) curl_easy_getinfo(e, CURLINFO_RESPONSE_CODE, &status);
     curl_easy_cleanup(e);
     curl_slist_free_all(h);
     free(auth);
     return (int64_t)status;
+}
+
+// One-shot authenticated PUT (publish). Same response handling as bn_http_post.
+int64_t bn_http_put(const uint8_t *url, size_t ul, const uint8_t *body, size_t bl, const uint8_t *tok, size_t tl) {
+    return bn_http_req((const uint8_t *)"PUT", 3, url, ul, body, bl, tok, tl, NULL, 0);
 }
 
 // Gives a large per-thread inflate buffer back to the kernel after use, so two workers that
